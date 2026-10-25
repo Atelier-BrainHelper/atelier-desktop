@@ -1,0 +1,25 @@
+[package]
+name = "atelier-desktop"
+description = "The Atelier desktop app (macOS, Linux, Windows), built with GPUI."
+version = "0.0.1"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[[bin]]
+name = "atelier"
+path = "src/main.rs"
+
+[dependencies]
+# The core, cloned next to this repository (see ADR 0002 in the docs
+# repository). It will point to a tagged git version once we release.
+atelier-core = { path = "../core" }
+# `runtime_shaders`: Metal shaders are compiled at launch, so the full Xcode
+# is not needed (the Command Line Tools are enough).
+gpui = { version = "0.2.2", features = ["runtime_shaders"] }
+unicode-segmentation = "1.12"
+
+# Dependencies (GPUI) are optimized even in debug builds, so the app stays
+# smooth while we develop, and our own code still compiles fast.
+[profile.dev.package."*"]
+opt-level = 2
