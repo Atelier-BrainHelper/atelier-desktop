@@ -1,54 +1,36 @@
 //! The block editor (phase 0 prototype).
 //!
-//! ## How it works
-//!
 //! - One [`Editor`] owns the [`Page`] being edited and receives every keyboard
-//!   and IME event for the whole page. The cursor ([`Caret`]) lives in one
-//!   block at a time; a selection never spans several blocks (yet).
-//! - The editor itself contains **no editing rules**: when the user presses
-//!   Enter, it calls [`Page::split`] from `atelier-core` and moves the cursor
-//!   where the model says. This file is only about input and drawing.
-//! - Each block is drawn with a GPUI [`StyledText`] (which wraps long lines),
-//!   plus a transparent [`canvas`] on top of it. The canvas runs right after
-//!   the text has been laid out, so it knows where every character is: it
-//!   draws the cursor, and saves the layout so that mouse clicks, Up/Down
-//!   arrows and the IME popup can turn pixels into text offsets.
-//!
-//! ## GPUI in a nutshell
-//!
-//! GPUI (the UI framework of the Zed editor) works like this:
-//!
-//! - State lives in **entities** (here, `Editor`). You change state, then call
-//!   `cx.notify()` to say "redraw me".
-//! - On redraw, GPUI calls [`Render::render`], which builds a fresh tree of
-//!   elements (`div()`, text, canvas…) describing the screen. GPUI then lays
-//!   it out and paints it on the GPU, every frame, very fast.
-//! - Keyboard shortcuts are bound to **actions** (`Backspace`, `Enter`…), and
-//!   `on_action` connects each action to a method of the editor.
-//!
-//! ## Text offsets: UTF-8 and UTF-16
-//!
-//! The model uses UTF-8 byte offsets (Rust's native string format). The
-//! operating system's text input (IME) speaks UTF-16 offsets. The helpers in
-//! the "IME" section at the bottom convert between the two.
+//!   and text input event for the whole page. The cursor ([`Caret`]) lives in
+//!   one block at a time; a selection never spans several blocks (yet).
+//! - The editor contains **no editing rules**: when the user presses Enter, it
+//!   calls [`Page::split`] from `atelier-core` and moves the cursor where the
+//!   core says. This file is only about input and drawing.
+//! - Each block is drawn as wrapped text ([`StyledText`]) with a transparent
+//!   [`canvas`] on top. The canvas runs right after the text has been laid
+//!   out, so it knows where every character is: it draws the cursor, and
+//!   saves the layout so that mouse clicks, Up/Down arrows and the IME popup
+//!   can turn pixels into text offsets.
+//! - The core counts text positions in UTF-8 bytes; the operating system's
+//!   text input (IME) counts in UTF-16 units. The "IME" section at the bottom
+//!   converts between the two.
 
 use std::{cell::RefCell, ops::Range, rc::Rc};
 
-use atelier_core::{self as model, BlockKind, Caret, Page};
+use atelier_core::{
+    Block, BlockKind, Caret, Page, next_boundary, next_word_end, previous_boundary,
+    previous_word_start,
+};
 use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler,
-    EntityInputHandler, FocusHandle, Focusable, KeyBinding, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollHandle, SharedString, StrikethroughStyle,
-    StyledText, TextLayout, TextRun, UTF16Selection, UnderlineStyle, Window, actions, anchored,
-    canvas, deferred, div, fill, font, point, prelude::*, px, size,
+    EntityInputHandler, FocusHandle, Focusable, Font, Hsla, KeyBinding, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollHandle, SharedString,
+    StrikethroughStyle, StyledText, TextLayout, TextRun, UTF16Selection, UnderlineStyle, Window,
+    actions, anchored, canvas, deferred, div, fill, font, point, prelude::*, px, size,
 };
 
 use crate::theme;
 
-// `actions!` is a *macro* (note the `!`): code that writes code. For each name
-// below it generates a small type (e.g. `struct Backspace;`) that GPUI can
-// bind to a keyboard shortcut. The first argument, `editor`, is a namespace
-// used in settings files (`editor::Backspace`).
 actions!(
     editor,
     [
@@ -82,113 +64,157 @@ actions!(
         TurnIntoTodo,
         TurnIntoBulleted,
         TurnIntoNumbered,
-        TurnIntoQuote,
+        TurnIntoToggle,
         ShowCharacterPalette,
     ]
 );
 
-/// Registers the editor's keyboard shortcuts with GPUI.
+/// Registers the editor's keyboard shortcuts.
 ///
 /// Shortcuts use Cmd on macOS and Ctrl elsewhere; word-by-word movement uses
-/// Option on macOS and Ctrl elsewhere. They only apply where the focused
-/// element declares the `"Editor"` key context (see [`Editor`]'s `render`).
+/// Option on macOS and Ctrl elsewhere. They only apply inside the `"Editor"`
+/// key context (see [`Editor`]'s `render`).
 ///
 /// Later, every command will live in a single command registry (name,
 /// shortcut, icon) so that menus, the command palette and hover tooltips are
 /// generated from one place, as planned in `ARCHITECTURE.md`.
 pub fn bind_keys(cx: &mut App) {
-    let (m, word) = if cfg!(target_os = "macos") {
+    let (command_key, word_key) = if cfg!(target_os = "macos") {
         ("cmd", "alt")
     } else {
         ("ctrl", "ctrl")
     };
-    let ctx = Some("Editor");
+    let editor_context = Some("Editor");
     cx.bind_keys([
-        KeyBinding::new("backspace", Backspace, ctx),
-        KeyBinding::new("delete", Delete, ctx),
-        KeyBinding::new("left", Left, ctx),
-        KeyBinding::new("right", Right, ctx),
-        KeyBinding::new("up", Up, ctx),
-        KeyBinding::new("down", Down, ctx),
-        KeyBinding::new("shift-left", SelectLeft, ctx),
-        KeyBinding::new("shift-right", SelectRight, ctx),
-        KeyBinding::new(&format!("{word}-left"), WordLeft, ctx),
-        KeyBinding::new(&format!("{word}-right"), WordRight, ctx),
-        KeyBinding::new(&format!("{word}-shift-left"), SelectWordLeft, ctx),
-        KeyBinding::new(&format!("{word}-shift-right"), SelectWordRight, ctx),
-        KeyBinding::new("home", BlockStart, ctx),
-        KeyBinding::new("end", BlockEnd, ctx),
-        KeyBinding::new(&format!("{m}-left"), BlockStart, ctx),
-        KeyBinding::new(&format!("{m}-right"), BlockEnd, ctx),
-        KeyBinding::new(&format!("{m}-shift-left"), SelectToBlockStart, ctx),
-        KeyBinding::new(&format!("{m}-shift-right"), SelectToBlockEnd, ctx),
-        KeyBinding::new(&format!("{m}-a"), SelectAll, ctx),
-        KeyBinding::new("enter", Enter, ctx),
-        KeyBinding::new("escape", Escape, ctx),
-        KeyBinding::new(&format!("{m}-c"), Copy, ctx),
-        KeyBinding::new(&format!("{m}-x"), Cut, ctx),
-        KeyBinding::new(&format!("{m}-v"), Paste, ctx),
-        KeyBinding::new(&format!("{m}-enter"), ToggleTodo, ctx),
+        KeyBinding::new("backspace", Backspace, editor_context),
+        KeyBinding::new("delete", Delete, editor_context),
+        KeyBinding::new("left", Left, editor_context),
+        KeyBinding::new("right", Right, editor_context),
+        KeyBinding::new("up", Up, editor_context),
+        KeyBinding::new("down", Down, editor_context),
+        KeyBinding::new("shift-left", SelectLeft, editor_context),
+        KeyBinding::new("shift-right", SelectRight, editor_context),
+        KeyBinding::new(&format!("{word_key}-left"), WordLeft, editor_context),
+        KeyBinding::new(&format!("{word_key}-right"), WordRight, editor_context),
+        KeyBinding::new(
+            &format!("{word_key}-shift-left"),
+            SelectWordLeft,
+            editor_context,
+        ),
+        KeyBinding::new(
+            &format!("{word_key}-shift-right"),
+            SelectWordRight,
+            editor_context,
+        ),
+        KeyBinding::new("home", BlockStart, editor_context),
+        KeyBinding::new("end", BlockEnd, editor_context),
+        KeyBinding::new(&format!("{command_key}-left"), BlockStart, editor_context),
+        KeyBinding::new(&format!("{command_key}-right"), BlockEnd, editor_context),
+        KeyBinding::new(
+            &format!("{command_key}-shift-left"),
+            SelectToBlockStart,
+            editor_context,
+        ),
+        KeyBinding::new(
+            &format!("{command_key}-shift-right"),
+            SelectToBlockEnd,
+            editor_context,
+        ),
+        KeyBinding::new(&format!("{command_key}-a"), SelectAll, editor_context),
+        KeyBinding::new("enter", Enter, editor_context),
+        KeyBinding::new("escape", Escape, editor_context),
+        KeyBinding::new(&format!("{command_key}-c"), Copy, editor_context),
+        KeyBinding::new(&format!("{command_key}-x"), Cut, editor_context),
+        KeyBinding::new(&format!("{command_key}-v"), Paste, editor_context),
+        KeyBinding::new(&format!("{command_key}-enter"), ToggleTodo, editor_context),
         // "Turn into…": same shortcuts as Notion.
-        KeyBinding::new(&format!("{m}-alt-0"), TurnIntoText, ctx),
-        KeyBinding::new(&format!("{m}-alt-1"), TurnIntoHeading1, ctx),
-        KeyBinding::new(&format!("{m}-alt-2"), TurnIntoHeading2, ctx),
-        KeyBinding::new(&format!("{m}-alt-3"), TurnIntoHeading3, ctx),
-        KeyBinding::new(&format!("{m}-alt-4"), TurnIntoTodo, ctx),
-        KeyBinding::new(&format!("{m}-alt-5"), TurnIntoBulleted, ctx),
-        KeyBinding::new(&format!("{m}-alt-6"), TurnIntoNumbered, ctx),
-        KeyBinding::new(&format!("{m}-alt-7"), TurnIntoQuote, ctx),
-        KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, ctx),
+        KeyBinding::new(
+            &format!("{command_key}-alt-0"),
+            TurnIntoText,
+            editor_context,
+        ),
+        KeyBinding::new(
+            &format!("{command_key}-alt-1"),
+            TurnIntoHeading1,
+            editor_context,
+        ),
+        KeyBinding::new(
+            &format!("{command_key}-alt-2"),
+            TurnIntoHeading2,
+            editor_context,
+        ),
+        KeyBinding::new(
+            &format!("{command_key}-alt-3"),
+            TurnIntoHeading3,
+            editor_context,
+        ),
+        KeyBinding::new(
+            &format!("{command_key}-alt-4"),
+            TurnIntoTodo,
+            editor_context,
+        ),
+        KeyBinding::new(
+            &format!("{command_key}-alt-5"),
+            TurnIntoBulleted,
+            editor_context,
+        ),
+        KeyBinding::new(
+            &format!("{command_key}-alt-6"),
+            TurnIntoNumbered,
+            editor_context,
+        ),
+        KeyBinding::new(
+            &format!("{command_key}-alt-7"),
+            TurnIntoToggle,
+            editor_context,
+        ),
+        KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, editor_context),
     ]);
 }
 
 /// Text layout of each block from the last frame (`None` for a divider).
 ///
-/// Filled during painting, read by mouse and arrow-key handlers to convert
-/// between pixel positions and text offsets.
-///
-/// `Rc<RefCell<…>>` is shared, mutable ownership: `Rc` lets several owners
-/// (the editor and each block's paint closure) hold the same vector, and
-/// `RefCell` lets them modify it even though Rust normally forbids mutating
-/// shared data. It is checked at runtime instead of compile time.
-type Layouts = Rc<RefCell<Vec<Option<TextLayout>>>>;
+/// Shared between the editor and the paint step of each block: painting fills
+/// it, and the mouse and arrow-key handlers read it to convert between pixel
+/// positions and text offsets.
+type BlockLayouts = Rc<RefCell<Vec<Option<TextLayout>>>>;
 
 /// State of the `/` menu while it is open.
 struct SlashMenu {
     /// Block where `/` was typed.
-    block: usize,
+    block_index: usize,
     /// Byte offset of the `/` character. The text between it and the cursor
     /// is the search query (`/tod` → `"tod"`).
-    start: usize,
-    /// Index of the highlighted item in the filtered list.
-    selected: usize,
+    slash_offset: usize,
+    /// Position of the highlighted item in the filtered list.
+    highlighted_item: usize,
 }
 
 /// The editor of one page: owns the page, the cursor and the selection.
 pub struct Editor {
     /// The document being edited. Every change goes through its methods.
     page: Page,
-    /// GPUI's handle to know whether the editor has keyboard focus.
+    /// Tells whether the editor has keyboard focus.
     focus_handle: FocusHandle,
     /// Where the cursor is (block + byte offset).
     caret: Caret,
-    /// Other end of the selection, in the cursor's block. When
-    /// `anchor == caret.offset`, nothing is selected.
-    anchor: usize,
+    /// Other end of the selection, in the cursor's block. When it equals
+    /// `caret.offset`, nothing is selected.
+    selection_anchor: usize,
     /// Text being composed by the IME (dead keys for accents, Japanese
     /// input…). It is shown underlined until the user confirms it.
-    marked: Option<Range<usize>>,
+    marked_range: Option<Range<usize>>,
     /// Horizontal position kept during a series of Up/Down presses, so the
     /// cursor doesn't drift left when crossing short lines.
     preferred_x: Option<Pixels>,
     /// True while the mouse button is held down for a drag selection.
     is_selecting: bool,
     /// The `/` menu, when open.
-    slash: Option<SlashMenu>,
-    /// Layout of each block from the last frame. See [`Layouts`].
-    layouts: Layouts,
+    slash_menu: Option<SlashMenu>,
+    /// Layout of each block from the last frame.
+    block_layouts: BlockLayouts,
     /// Scroll position of the page.
-    scroll: ScrollHandle,
+    scroll_handle: ScrollHandle,
 }
 
 impl Editor {
@@ -199,41 +225,47 @@ impl Editor {
             page,
             focus_handle: cx.focus_handle(),
             caret,
-            anchor: caret.offset,
-            marked: None,
+            selection_anchor: caret.offset,
+            marked_range: None,
             preferred_x: None,
             is_selecting: false,
-            slash: None,
-            layouts: Rc::default(),
-            scroll: ScrollHandle::new(),
+            slash_menu: None,
+            block_layouts: Rc::default(),
+            scroll_handle: ScrollHandle::new(),
         }
     }
 
     // --- State helpers ------------------------------------------------------
 
     /// Text of the block that holds the cursor.
-    fn text(&self) -> &str {
+    fn caret_block_text(&self) -> &str {
         &self.page.blocks[self.caret.block].text
     }
 
     /// Selected byte range in the cursor's block (empty if no selection).
-    fn selection(&self) -> Range<usize> {
-        self.anchor.min(self.caret.offset)..self.anchor.max(self.caret.offset)
+    fn selected_range(&self) -> Range<usize> {
+        let start = self.selection_anchor.min(self.caret.offset);
+        let end = self.selection_anchor.max(self.caret.offset);
+        start..end
     }
 
     /// Layout of a block from the last frame, if it was drawn.
-    fn layout(&self, block: usize) -> Option<TextLayout> {
-        self.layouts.borrow().get(block).cloned().flatten()
+    fn block_layout(&self, block_index: usize) -> Option<TextLayout> {
+        self.block_layouts
+            .borrow()
+            .get(block_index)
+            .cloned()
+            .flatten()
     }
 
     /// Moves the cursor and clears the selection. This is the one place that
     /// resets transient state (IME composition, preferred column, `/` menu).
     fn set_caret(&mut self, caret: Caret, cx: &mut Context<Self>) {
         self.caret = caret;
-        self.anchor = caret.offset;
-        self.marked = None;
+        self.selection_anchor = caret.offset;
+        self.marked_range = None;
         self.preferred_x = None;
-        self.refresh_slash();
+        self.refresh_slash_menu();
         cx.notify();
     }
 
@@ -242,98 +274,101 @@ impl Editor {
     fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
         self.caret.offset = offset;
         self.preferred_x = None;
-        self.refresh_slash();
+        self.refresh_slash_menu();
         cx.notify();
     }
 
-    /// Nearest block above `block` that can hold the cursor (skips dividers).
-    fn prev_text_block(&self, block: usize) -> Option<usize> {
-        (0..block)
+    /// Nearest block above `block_index` that can hold the cursor (skips
+    /// dividers).
+    fn previous_text_block(&self, block_index: usize) -> Option<usize> {
+        (0..block_index)
             .rev()
-            .find(|&i| self.page.blocks[i].kind.has_text())
+            .find(|&index| self.page.blocks[index].kind.has_text())
     }
 
-    /// Nearest block below `block` that can hold the cursor (skips dividers).
-    fn next_text_block(&self, block: usize) -> Option<usize> {
-        (block + 1..self.page.blocks.len()).find(|&i| self.page.blocks[i].kind.has_text())
+    /// Nearest block below `block_index` that can hold the cursor (skips
+    /// dividers).
+    fn next_text_block(&self, block_index: usize) -> Option<usize> {
+        (block_index + 1..self.page.blocks.len())
+            .find(|&index| self.page.blocks[index].kind.has_text())
     }
 
     /// Deletes the selected text. Returns `true` if there was a selection.
     fn delete_selection(&mut self) -> bool {
-        let sel = self.selection();
-        if sel.is_empty() {
+        let selected_range = self.selected_range();
+        if selected_range.is_empty() {
             return false;
         }
-        if let Some(caret) = self.page.replace_text(self.caret.block, sel, "") {
+        if let Some(caret) = self.page.replace_text(self.caret.block, selected_range, "") {
             self.caret = caret;
         }
-        self.anchor = self.caret.offset;
+        self.selection_anchor = self.caret.offset;
         true
     }
 
     // --- Cursor movement ----------------------------------------------------
     //
-    // Each method below is an action handler: GPUI calls it when the matching
-    // shortcut is pressed. The `_: &Left` parameter is the action itself (we
-    // don't need its content, hence `_`).
+    // Each method below runs when the matching shortcut is pressed.
 
     fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
-        let sel = self.selection();
-        if !sel.is_empty() {
-            self.set_caret(Caret::new(self.caret.block, sel.start), cx);
+        let selected_range = self.selected_range();
+        if !selected_range.is_empty() {
+            self.set_caret(Caret::new(self.caret.block, selected_range.start), cx);
         } else if self.caret.offset > 0 {
-            let o = model::previous_boundary(self.text(), self.caret.offset);
-            self.set_caret(Caret::new(self.caret.block, o), cx);
-        } else if let Some(prev) = self.prev_text_block(self.caret.block) {
-            self.set_caret(Caret::new(prev, self.page.blocks[prev].text.len()), cx);
+            let offset = previous_boundary(self.caret_block_text(), self.caret.offset);
+            self.set_caret(Caret::new(self.caret.block, offset), cx);
+        } else if let Some(previous_index) = self.previous_text_block(self.caret.block) {
+            let end = self.page.blocks[previous_index].text.len();
+            self.set_caret(Caret::new(previous_index, end), cx);
         }
     }
 
     fn right(&mut self, _: &Right, _: &mut Window, cx: &mut Context<Self>) {
-        let sel = self.selection();
-        if !sel.is_empty() {
-            self.set_caret(Caret::new(self.caret.block, sel.end), cx);
-        } else if self.caret.offset < self.text().len() {
-            let o = model::next_boundary(self.text(), self.caret.offset);
-            self.set_caret(Caret::new(self.caret.block, o), cx);
-        } else if let Some(next) = self.next_text_block(self.caret.block) {
-            self.set_caret(Caret::new(next, 0), cx);
+        let selected_range = self.selected_range();
+        if !selected_range.is_empty() {
+            self.set_caret(Caret::new(self.caret.block, selected_range.end), cx);
+        } else if self.caret.offset < self.caret_block_text().len() {
+            let offset = next_boundary(self.caret_block_text(), self.caret.offset);
+            self.set_caret(Caret::new(self.caret.block, offset), cx);
+        } else if let Some(next_index) = self.next_text_block(self.caret.block) {
+            self.set_caret(Caret::new(next_index, 0), cx);
         }
     }
 
     fn select_left(&mut self, _: &SelectLeft, _: &mut Window, cx: &mut Context<Self>) {
-        self.select_to(model::previous_boundary(self.text(), self.caret.offset), cx);
+        let offset = previous_boundary(self.caret_block_text(), self.caret.offset);
+        self.select_to(offset, cx);
     }
 
     fn select_right(&mut self, _: &SelectRight, _: &mut Window, cx: &mut Context<Self>) {
-        self.select_to(model::next_boundary(self.text(), self.caret.offset), cx);
+        let offset = next_boundary(self.caret_block_text(), self.caret.offset);
+        self.select_to(offset, cx);
     }
 
-    fn word_left(&mut self, _: &WordLeft, w: &mut Window, cx: &mut Context<Self>) {
+    fn word_left(&mut self, _: &WordLeft, window: &mut Window, cx: &mut Context<Self>) {
         if self.caret.offset == 0 {
-            return self.left(&Left, w, cx);
+            return self.left(&Left, window, cx);
         }
-        let o = model::previous_word_start(self.text(), self.caret.offset);
-        self.set_caret(Caret::new(self.caret.block, o), cx);
+        let offset = previous_word_start(self.caret_block_text(), self.caret.offset);
+        self.set_caret(Caret::new(self.caret.block, offset), cx);
     }
 
-    fn word_right(&mut self, _: &WordRight, w: &mut Window, cx: &mut Context<Self>) {
-        if self.caret.offset == self.text().len() {
-            return self.right(&Right, w, cx);
+    fn word_right(&mut self, _: &WordRight, window: &mut Window, cx: &mut Context<Self>) {
+        if self.caret.offset == self.caret_block_text().len() {
+            return self.right(&Right, window, cx);
         }
-        let o = model::next_word_end(self.text(), self.caret.offset);
-        self.set_caret(Caret::new(self.caret.block, o), cx);
+        let offset = next_word_end(self.caret_block_text(), self.caret.offset);
+        self.set_caret(Caret::new(self.caret.block, offset), cx);
     }
 
     fn select_word_left(&mut self, _: &SelectWordLeft, _: &mut Window, cx: &mut Context<Self>) {
-        self.select_to(
-            model::previous_word_start(self.text(), self.caret.offset),
-            cx,
-        );
+        let offset = previous_word_start(self.caret_block_text(), self.caret.offset);
+        self.select_to(offset, cx);
     }
 
     fn select_word_right(&mut self, _: &SelectWordRight, _: &mut Window, cx: &mut Context<Self>) {
-        self.select_to(model::next_word_end(self.text(), self.caret.offset), cx);
+        let offset = next_word_end(self.caret_block_text(), self.caret.offset);
+        self.select_to(offset, cx);
     }
 
     fn block_start(&mut self, _: &BlockStart, _: &mut Window, cx: &mut Context<Self>) {
@@ -341,7 +376,8 @@ impl Editor {
     }
 
     fn block_end(&mut self, _: &BlockEnd, _: &mut Window, cx: &mut Context<Self>) {
-        self.set_caret(Caret::new(self.caret.block, self.text().len()), cx);
+        let end = self.caret_block_text().len();
+        self.set_caret(Caret::new(self.caret.block, end), cx);
     }
 
     fn select_to_block_start(
@@ -359,27 +395,28 @@ impl Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.select_to(self.text().len(), cx);
+        self.select_to(self.caret_block_text().len(), cx);
     }
 
     fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
-        self.anchor = 0;
-        self.select_to(self.text().len(), cx);
+        self.selection_anchor = 0;
+        self.select_to(self.caret_block_text().len(), cx);
     }
 
     fn up(&mut self, _: &Up, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(menu) = &mut self.slash {
-            menu.selected = menu.selected.saturating_sub(1);
+        if let Some(slash_menu) = &mut self.slash_menu {
+            slash_menu.highlighted_item = slash_menu.highlighted_item.saturating_sub(1);
             return cx.notify();
         }
         self.move_vertically(false, cx);
     }
 
     fn down(&mut self, _: &Down, _: &mut Window, cx: &mut Context<Self>) {
-        if self.slash.is_some() {
-            let count = self.slash_items().len();
-            if let Some(menu) = &mut self.slash {
-                menu.selected = (menu.selected + 1).min(count.saturating_sub(1));
+        if self.slash_menu.is_some() {
+            let item_count = self.slash_menu_items().len();
+            if let Some(slash_menu) = &mut self.slash_menu {
+                slash_menu.highlighted_item =
+                    (slash_menu.highlighted_item + 1).min(item_count.saturating_sub(1));
             }
             return cx.notify();
         }
@@ -393,51 +430,58 @@ impl Editor {
     /// It works on pixels: take the cursor's position on screen, aim half a
     /// line above or one and a half lines below, and ask the layout which
     /// character is there.
-    fn move_vertically(&mut self, down: bool, cx: &mut Context<Self>) {
-        let block = self.caret.block;
-        let Some(layout) = self.layout(block) else {
+    fn move_vertically(&mut self, moving_down: bool, cx: &mut Context<Self>) {
+        let block_index = self.caret.block;
+        let Some(layout) = self.block_layout(block_index) else {
             return;
         };
-        let Some(pos) = layout.position_for_index(self.caret.offset) else {
+        let Some(caret_position) = layout.position_for_index(self.caret.offset) else {
             return;
         };
         let line_height = layout.line_height();
-        let x = self.preferred_x.unwrap_or(pos.x);
-        let bounds = layout.bounds();
-        let target_y = if down {
-            pos.y + line_height * 1.5
+        let target_x = self.preferred_x.unwrap_or(caret_position.x);
+        let block_bounds = layout.bounds();
+        let target_y = if moving_down {
+            caret_position.y + line_height * 1.5
         } else {
-            pos.y - line_height * 0.5
+            caret_position.y - line_height * 0.5
         };
 
-        let caret = if target_y > bounds.top() && target_y < bounds.bottom() {
-            Caret::new(block, self.index_in(block, point(x, target_y)))
+        let target_inside_block = target_y > block_bounds.top() && target_y < block_bounds.bottom();
+        let new_caret = if target_inside_block {
+            let offset = self.offset_at_position(block_index, point(target_x, target_y));
+            Caret::new(block_index, offset)
         } else {
-            let neighbour = if down {
-                self.next_text_block(block)
+            let neighbour = if moving_down {
+                self.next_text_block(block_index)
             } else {
-                self.prev_text_block(block)
+                self.previous_text_block(block_index)
             };
-            match (neighbour, down) {
-                (Some(n), _) => {
-                    let y = self.layout(n).map(|l| {
-                        let b = l.bounds();
-                        if down {
-                            b.top() + l.line_height() * 0.5
+            match neighbour {
+                Some(neighbour_index) => {
+                    let neighbour_line_y = self.block_layout(neighbour_index).map(|neighbour| {
+                        let neighbour_bounds = neighbour.bounds();
+                        if moving_down {
+                            neighbour_bounds.top() + neighbour.line_height() * 0.5
                         } else {
-                            b.bottom() - l.line_height() * 0.5
+                            neighbour_bounds.bottom() - neighbour.line_height() * 0.5
                         }
                     });
-                    let offset = y.map(|y| self.index_in(n, point(x, y))).unwrap_or(0);
-                    Caret::new(n, offset)
+                    let offset = neighbour_line_y
+                        .map(|line_y| {
+                            self.offset_at_position(neighbour_index, point(target_x, line_y))
+                        })
+                        .unwrap_or(0);
+                    Caret::new(neighbour_index, offset)
                 }
-                // Already on the first or last line: go to the start or end.
-                (None, false) => Caret::new(block, 0),
-                (None, true) => Caret::new(block, self.text().len()),
+                // Already on the first or last line of the page: go to the
+                // start or the end of the block.
+                None if moving_down => Caret::new(block_index, self.caret_block_text().len()),
+                None => Caret::new(block_index, 0),
             }
         };
-        self.set_caret(caret, cx);
-        self.preferred_x = Some(x);
+        self.set_caret(new_caret, cx);
+        self.preferred_x = Some(target_x);
     }
 
     // --- Editing ------------------------------------------------------------
@@ -447,18 +491,19 @@ impl Editor {
 
     fn backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
         if self.delete_selection() {
+            // The selection was the thing to delete.
         } else if self.caret.offset == 0 {
             match self.page.backspace_at_start(self.caret.block) {
-                Some(c) => self.caret = c,
+                Some(new_caret) => self.caret = new_caret,
                 None => return,
             }
         } else {
-            let start = model::previous_boundary(self.text(), self.caret.offset);
-            if let Some(caret) =
+            let start = previous_boundary(self.caret_block_text(), self.caret.offset);
+            if let Some(new_caret) =
                 self.page
                     .replace_text(self.caret.block, start..self.caret.offset, "")
             {
-                self.caret = caret;
+                self.caret = new_caret;
             }
         }
         self.set_caret(self.caret, cx);
@@ -466,56 +511,59 @@ impl Editor {
 
     fn delete(&mut self, _: &Delete, _: &mut Window, cx: &mut Context<Self>) {
         if self.delete_selection() {
-        } else if self.caret.offset == self.text().len() {
+            // The selection was the thing to delete.
+        } else if self.caret.offset == self.caret_block_text().len() {
             match self.page.delete_at_end(self.caret.block) {
-                Some(c) => self.caret = c,
+                Some(new_caret) => self.caret = new_caret,
                 None => return,
             }
         } else {
-            let end = model::next_boundary(self.text(), self.caret.offset);
-            if let Some(caret) =
+            let end = next_boundary(self.caret_block_text(), self.caret.offset);
+            if let Some(new_caret) =
                 self.page
                     .replace_text(self.caret.block, self.caret.offset..end, "")
             {
-                self.caret = caret;
+                self.caret = new_caret;
             }
         }
         self.set_caret(self.caret, cx);
     }
 
     fn enter(&mut self, _: &Enter, _: &mut Window, cx: &mut Context<Self>) {
-        if self.slash.is_some() {
-            return self.confirm_slash(None, cx);
+        if self.slash_menu.is_some() {
+            return self.confirm_slash_menu(None, cx);
         }
         self.delete_selection();
-        let caret = self.page.split(self.caret);
-        self.set_caret(caret, cx);
+        let new_caret = self.page.split(self.caret);
+        self.set_caret(new_caret, cx);
     }
 
     fn escape(&mut self, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
-        if self.slash.take().is_none() {
-            self.anchor = self.caret.offset;
+        // First Escape closes the `/` menu; otherwise it clears the selection.
+        if self.slash_menu.take().is_none() {
+            self.selection_anchor = self.caret.offset;
         }
         cx.notify();
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        let sel = self.selection();
-        if !sel.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(self.text()[sel].to_string()));
+        let selected_range = self.selected_range();
+        if !selected_range.is_empty() {
+            let selected_text = self.caret_block_text()[selected_range].to_string();
+            cx.write_to_clipboard(ClipboardItem::new_string(selected_text));
         }
     }
 
-    fn cut(&mut self, _: &Cut, w: &mut Window, cx: &mut Context<Self>) {
-        self.copy(&Copy, w, cx);
+    fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
+        self.copy(&Copy, window, cx);
         if self.delete_selection() {
             self.set_caret(self.caret, cx);
         }
     }
 
-    fn paste(&mut self, _: &Paste, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            self.replace_text_in_range(None, &text, w, cx);
+    fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(pasted_text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+            self.replace_text_in_range(None, &pasted_text, window, cx);
         }
     }
 
@@ -526,9 +574,9 @@ impl Editor {
 
     /// "Turn into…" shortcuts (Cmd+Option+0…7). The cursor stays in place,
     /// except for a divider, which sends it to the new paragraph below.
-    fn turn_into(&mut self, kind: BlockKind, cx: &mut Context<Self>) {
-        match self.page.turn_into(self.caret.block, kind) {
-            Some(caret) if kind == BlockKind::Divider => self.set_caret(caret, cx),
+    fn turn_into(&mut self, new_kind: BlockKind, cx: &mut Context<Self>) {
+        match self.page.turn_into(self.caret.block, new_kind) {
+            Some(new_caret) if new_kind == BlockKind::Divider => self.set_caret(new_caret, cx),
             Some(_) => cx.notify(),
             // The title can't change type: nothing happened.
             None => {}
@@ -538,10 +586,10 @@ impl Editor {
     fn show_character_palette(
         &mut self,
         _: &ShowCharacterPalette,
-        w: &mut Window,
+        window: &mut Window,
         _: &mut Context<Self>,
     ) {
-        w.show_character_palette();
+        window.show_character_palette();
     }
 
     // --- The `/` menu ---------------------------------------------------------
@@ -550,69 +598,75 @@ impl Editor {
     // (`/tit` → headings), arrows move the highlight, Enter applies it.
 
     /// Text typed after the `/`, used to filter the menu.
-    fn slash_query(&self) -> Option<&str> {
-        let menu = self.slash.as_ref()?;
-        self.text().get(menu.start + 1..self.caret.offset)
+    fn slash_menu_query(&self) -> Option<&str> {
+        let slash_menu = self.slash_menu.as_ref()?;
+        self.caret_block_text()
+            .get(slash_menu.slash_offset + 1..self.caret.offset)
     }
 
     /// Block types matching the current query, in menu order.
-    fn slash_items(&self) -> Vec<BlockKind> {
-        let query = self.slash_query().unwrap_or("").to_lowercase();
+    fn slash_menu_items(&self) -> Vec<BlockKind> {
+        let query = self.slash_menu_query().unwrap_or("").to_lowercase();
         BlockKind::MENU
             .into_iter()
-            .filter(|k| {
+            .filter(|kind| {
                 query.is_empty()
-                    || k.label().to_lowercase().contains(&query)
-                    || k.keywords().contains(&query)
+                    || kind.label().to_lowercase().contains(&query)
+                    || kind.keywords().contains(&query)
             })
             .collect()
     }
 
     /// Closes the `/` menu when it no longer makes sense: the cursor left it,
     /// the `/` was deleted, or nothing matches the query any more.
-    fn refresh_slash(&mut self) {
-        let Some(menu) = &self.slash else { return };
-        let still_valid = menu.block == self.caret.block
-            && self.caret.offset > menu.start
-            && self.text().get(menu.start..menu.start + 1) == Some("/")
-            && !self.slash_items().is_empty();
+    fn refresh_slash_menu(&mut self) {
+        let Some(slash_menu) = &self.slash_menu else {
+            return;
+        };
+        let slash_offset = slash_menu.slash_offset;
+        let still_valid = slash_menu.block_index == self.caret.block
+            && self.caret.offset > slash_offset
+            && self.caret_block_text().get(slash_offset..slash_offset + 1) == Some("/")
+            && !self.slash_menu_items().is_empty();
         if still_valid {
-            let count = self.slash_items().len();
-            if let Some(menu) = &mut self.slash {
-                menu.selected = menu.selected.min(count - 1);
+            let item_count = self.slash_menu_items().len();
+            if let Some(slash_menu) = &mut self.slash_menu {
+                slash_menu.highlighted_item = slash_menu.highlighted_item.min(item_count - 1);
             }
         } else {
-            self.slash = None;
+            self.slash_menu = None;
         }
     }
 
-    /// Applies the chosen menu item (`index`, or the highlighted one). The
-    /// `/query` text is removed; an empty block changes type, a block with
+    /// Applies the chosen menu item (`clicked_item`, or the highlighted one).
+    /// The `/query` text is removed; an empty block changes type, a block with
     /// text gets a new block of that type below it (as in Notion).
-    fn confirm_slash(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
-        let items = self.slash_items();
-        let Some(menu) = self.slash.take() else {
+    fn confirm_slash_menu(&mut self, clicked_item: Option<usize>, cx: &mut Context<Self>) {
+        let items = self.slash_menu_items();
+        let Some(slash_menu) = self.slash_menu.take() else {
             return;
         };
-        let Some(&kind) = items.get(index.unwrap_or(menu.selected)) else {
+        let Some(&chosen_kind) = items.get(clicked_item.unwrap_or(slash_menu.highlighted_item))
+        else {
             return;
         };
-        let block = menu.block;
+        let block_index = slash_menu.block_index;
         self.page
-            .replace_text(block, menu.start..self.caret.offset, "");
-        let changed = if self.page.blocks[block].text.is_empty() {
-            match self.page.turn_into(block, kind) {
-                Some(c) if kind == BlockKind::Divider => Some(c),
-                Some(_) => Some(Caret::new(block, 0)),
+            .replace_text(block_index, slash_menu.slash_offset..self.caret.offset, "");
+        let caret_after_change = if self.page.blocks[block_index].text.is_empty() {
+            match self.page.turn_into(block_index, chosen_kind) {
+                Some(new_caret) if chosen_kind == BlockKind::Divider => Some(new_caret),
+                Some(_) => Some(Caret::new(block_index, 0)),
                 // An empty title can't change type: add the block below it.
-                None => self.page.insert_block_after(block, kind),
+                None => self.page.insert_block_after(block_index, chosen_kind),
             }
         } else {
-            self.page.insert_block_after(block, kind)
+            self.page.insert_block_after(block_index, chosen_kind)
         };
         // Whatever happened, the `/query` text is gone: put the cursor where
-        // the model says, or back where the `/` was.
-        self.set_caret(changed.unwrap_or(Caret::new(block, menu.start)), cx);
+        // the core says, or back where the `/` was.
+        let fallback = Caret::new(block_index, slash_menu.slash_offset);
+        self.set_caret(caret_after_change.unwrap_or(fallback), cx);
     }
 
     // --- Mouse -----------------------------------------------------------------
@@ -620,64 +674,66 @@ impl Editor {
     /// Text offset of the character closest to a point on screen, inside a
     /// given block. Points above or below the block are clamped to its first
     /// or last line, which is what a drag selection needs.
-    fn index_in(&self, block: usize, position: Point<Pixels>) -> usize {
-        let Some(layout) = self.layout(block) else {
+    fn offset_at_position(&self, block_index: usize, position: Point<Pixels>) -> usize {
+        let Some(layout) = self.block_layout(block_index) else {
             return 0;
         };
-        let b = layout.bounds();
-        let y = if position.y < b.top() {
-            b.top()
-        } else if position.y >= b.bottom() {
-            b.bottom() - px(1.)
+        let block_bounds = layout.bounds();
+        let clamped_y = if position.y < block_bounds.top() {
+            block_bounds.top()
+        } else if position.y >= block_bounds.bottom() {
+            block_bounds.bottom() - px(1.)
         } else {
             position.y
         };
-        let index = layout
-            .index_for_position(point(position.x, y))
-            .unwrap_or_else(|i| i);
+        let offset = layout
+            .index_for_position(point(position.x, clamped_y))
+            .unwrap_or_else(|closest_offset| closest_offset);
         // An empty block shows placeholder text: clamp to the real text.
-        index.min(self.page.blocks[block].text.len())
+        offset.min(self.page.blocks[block_index].text.len())
     }
 
     /// Mouse press on a block: 1 click places the cursor (Shift extends the
     /// selection), 2 clicks select a word, 3 clicks select the whole block.
     fn on_block_mouse_down(
         &mut self,
-        block: usize,
+        block_index: usize,
         event: &MouseDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus_handle);
-        if !self.page.blocks[block].kind.has_text() {
+        if !self.page.blocks[block_index].kind.has_text() {
             return;
         }
-        let index = self.index_in(block, event.position);
-        let text = &self.page.blocks[block].text;
+        let clicked_offset = self.offset_at_position(block_index, event.position);
+        let text = &self.page.blocks[block_index].text;
         self.is_selecting = true;
         match event.click_count {
             2 => {
-                let start = model::previous_word_start(text, model::next_boundary(text, index));
-                let end = model::next_word_end(text, start);
-                self.set_caret(Caret::new(block, end), cx);
-                self.anchor = start;
+                let word_start = previous_word_start(text, next_boundary(text, clicked_offset));
+                let word_end = next_word_end(text, word_start);
+                self.set_caret(Caret::new(block_index, word_end), cx);
+                self.selection_anchor = word_start;
             }
-            n if n >= 3 => {
-                let end = text.len();
-                self.set_caret(Caret::new(block, end), cx);
-                self.anchor = 0;
+            click_count if click_count >= 3 => {
+                let text_end = text.len();
+                self.set_caret(Caret::new(block_index, text_end), cx);
+                self.selection_anchor = 0;
             }
-            _ if event.modifiers.shift && block == self.caret.block => self.select_to(index, cx),
-            _ => self.set_caret(Caret::new(block, index), cx),
+            _ if event.modifiers.shift && block_index == self.caret.block => {
+                self.select_to(clicked_offset, cx)
+            }
+            _ => self.set_caret(Caret::new(block_index, clicked_offset), cx),
         }
     }
 
     /// Extends the selection while dragging with the button held down.
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.is_selecting && event.pressed_button == Some(MouseButton::Left) {
-            let index = self.index_in(self.caret.block, event.position);
-            if index != self.caret.offset {
-                self.select_to(index, cx);
+            let offset = self.offset_at_position(self.caret.block, event.position);
+            if offset != self.caret.offset {
+                self.select_to(offset, cx);
             }
         }
     }
@@ -695,28 +751,32 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus_handle);
-        let last = self.page.blocks.last().unwrap();
-        if !(last.kind == BlockKind::Paragraph && last.text.is_empty()) {
-            self.page
-                .blocks
-                .push(model::Block::new(BlockKind::Paragraph, ""));
+        let last_block = self
+            .page
+            .blocks
+            .last()
+            .expect("a page always has its title");
+        let last_is_empty_paragraph =
+            last_block.kind == BlockKind::Paragraph && last_block.text.is_empty();
+        if !last_is_empty_paragraph {
+            self.page.blocks.push(Block::new(BlockKind::Paragraph, ""));
         }
         self.set_caret(Caret::new(self.page.blocks.len() - 1, 0), cx);
     }
 
     // --- Drawing -------------------------------------------------------------
 
-    /// Builds the elements for block `i`: an optional marker (bullet, number,
-    /// checkbox), the text, the transparent canvas that draws the cursor, and
-    /// the `/` menu when it is open in this block.
+    /// Builds the elements of one block: an optional marker (bullet, number,
+    /// checkbox, arrow, icon), the text, the transparent canvas that draws
+    /// the cursor, and the `/` menu when it is open in this block.
     fn render_block(
         &self,
-        i: usize,
-        focused: bool,
+        block_index: usize,
+        editor_focused: bool,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let block = &self.page.blocks[i];
+        let block = &self.page.blocks[block_index];
         let kind = block.kind;
 
         if kind == BlockKind::Divider {
@@ -726,60 +786,61 @@ impl Editor {
                 .into_any_element();
         }
 
-        let m = theme::metrics(kind);
-        let has_caret = focused && i == self.caret.block;
-        let checked = matches!(kind, BlockKind::Todo { checked: true });
+        let metrics = theme::metrics(kind);
+        let has_caret = editor_focused && block_index == self.caret.block;
+        let is_ticked_todo = matches!(kind, BlockKind::Todo { checked: true });
 
-        let (display, color): (SharedString, _) = if block.text.is_empty() {
+        let (displayed_text, text_color): (SharedString, _) = if block.text.is_empty() {
             (placeholder(kind, has_caret).into(), theme::placeholder())
-        } else if checked {
+        } else if is_ticked_todo {
             (block.text.clone().into(), theme::text_muted())
         } else {
             (block.text.clone().into(), theme::text())
         };
 
-        let mut base_font = font(window.text_style().font_family.clone());
-        base_font.weight = m.weight;
-        let is_text = !block.text.is_empty();
+        let mut block_font = font(window.text_style().font_family.clone());
+        block_font.weight = metrics.weight;
+        let shows_real_text = has_caret && !block.text.is_empty();
         let runs = text_runs(
-            display.len(),
-            base_font,
-            color,
-            (has_caret && is_text).then(|| self.selection()),
-            if has_caret && is_text {
-                self.marked.clone()
-            } else {
-                None
-            },
-            checked,
+            displayed_text.len(),
+            block_font,
+            text_color,
+            shows_real_text.then(|| self.selected_range()),
+            shows_real_text.then(|| self.marked_range.clone()).flatten(),
+            is_ticked_todo,
         );
-        let styled = StyledText::new(display).with_runs(runs);
+        let styled_text = StyledText::new(displayed_text).with_runs(runs);
 
-        // The canvas is a sibling placed *after* the text, so it is processed
-        // after the text has been laid out: the layout is ready to use.
-        // `move` closures take ownership of the variables they use, because
-        // they run later, during painting, after this function has returned.
-        let layout = styled.layout().clone();
-        let layouts = self.layouts.clone();
-        let draw_caret = has_caret && self.selection().is_empty();
+        // The canvas is placed after the text, so it is processed once the
+        // text has been laid out: the layout is ready to use when it paints.
+        let text_layout = styled_text.layout().clone();
+        let block_layouts = self.block_layouts.clone();
+        let draws_caret = has_caret && self.selected_range().is_empty();
         let caret_offset = self.caret.offset;
-        let focus = self.focus_handle.clone();
-        let entity = cx.entity();
-        let overlay = canvas(
+        let focus_handle = self.focus_handle.clone();
+        let editor = cx.entity();
+        let caret_overlay = canvas(
             move |_, _, _| {
-                if let Some(slot) = layouts.borrow_mut().get_mut(i) {
-                    *slot = Some(layout.clone());
+                if let Some(saved_layout) = block_layouts.borrow_mut().get_mut(block_index) {
+                    *saved_layout = Some(text_layout.clone());
                 }
-                layout
+                text_layout
             },
-            move |bounds, layout, window, cx| {
+            move |bounds, text_layout, window, cx| {
                 if has_caret {
-                    window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx);
+                    window.handle_input(
+                        &focus_handle,
+                        ElementInputHandler::new(bounds, editor),
+                        cx,
+                    );
                 }
-                if draw_caret && let Some(p) = layout.position_for_index(caret_offset) {
-                    let height = layout.line_height() - px(4.);
+                if draws_caret
+                    && let Some(caret_position) = text_layout.position_for_index(caret_offset)
+                {
+                    let caret_height = text_layout.line_height() - px(4.);
+                    let caret_origin = point(caret_position.x, caret_position.y + px(2.));
                     window.paint_quad(fill(
-                        Bounds::new(point(p.x, p.y + px(2.)), size(px(2.), height)),
+                        Bounds::new(caret_origin, size(px(2.), caret_height)),
                         theme::caret(),
                     ));
                 }
@@ -790,38 +851,47 @@ impl Editor {
         .left_0()
         .size_full();
 
-        let text = div()
+        let text_area = div()
             .relative()
             .flex_1()
             .min_w_0()
-            .child(styled)
-            .child(overlay);
+            .child(styled_text)
+            .child(caret_overlay);
 
         let row = div()
             .flex()
             .flex_row()
-            .text_size(m.font_size)
-            .line_height(m.line_height)
-            .when_some(self.marker(i, kind, m.line_height, cx), |row, marker| {
-                row.child(marker)
-            })
-            .child(text)
+            .text_size(metrics.font_size)
+            .line_height(metrics.line_height)
+            .when_some(
+                self.render_marker(block_index, kind, metrics.line_height, cx),
+                |row, marker| row.child(marker),
+            )
+            .child(text_area)
             .when(kind == BlockKind::Quote, |row| {
                 row.border_l_3().border_color(theme::text()).pl(px(14.))
+            })
+            .when(kind == BlockKind::Callout, |row| {
+                row.bg(theme::callout_background())
+                    .rounded(px(4.))
+                    .px(px(12.))
+                    .py(px(12.))
             });
 
         div()
-            .id(("block", i))
-            .pt(m.space_above + px(1.))
+            .id(("block", block_index))
+            .pt(metrics.space_above + px(1.))
             .pb(px(1.))
             .cursor(CursorStyle::IBeam)
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, e, w, cx| this.on_block_mouse_down(i, e, w, cx)),
+                cx.listener(move |editor, event, window, cx| {
+                    editor.on_block_mouse_down(block_index, event, window, cx)
+                }),
             )
             .child(row)
-            .when(has_caret && self.slash.is_some(), |d| {
-                d.child(
+            .when(has_caret && self.slash_menu.is_some(), |block_element| {
+                block_element.child(
                     deferred(
                         anchored()
                             .snap_to_window_with_margin(px(8.))
@@ -833,11 +903,11 @@ impl Editor {
             .into_any_element()
     }
 
-    /// Left gutter of a block: bullet, number or checkbox. `None` for other
-    /// block types.
-    fn marker(
+    /// Left gutter of a block: bullet, number, checkbox, toggle arrow or
+    /// callout icon. `None` for block types without one.
+    fn render_marker(
         &self,
-        i: usize,
+        block_index: usize,
         kind: BlockKind,
         line_height: Pixels,
         cx: &mut Context<Self>,
@@ -855,53 +925,82 @@ impl Editor {
             BlockKind::Bulleted => Some(gutter().child("•").into_any_element()),
             BlockKind::Numbered => Some(
                 gutter()
-                    .child(format!("{}.", self.page.list_number(i)))
+                    .child(format!("{}.", self.page.list_number(block_index)))
                     .into_any_element(),
             ),
             BlockKind::Todo { checked } => Some(
                 gutter()
-                    .child(
-                        div()
-                            .id(("todo", i))
-                            .size(px(16.))
-                            .rounded(px(3.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_size(px(12.))
-                            .line_height(px(16.))
-                            .cursor(CursorStyle::PointingHand)
-                            .map(|d| {
-                                if checked {
-                                    d.bg(theme::accent())
-                                        .text_color(theme::surface())
-                                        .child("✓")
-                                } else {
-                                    d.border_1()
-                                        .border_color(theme::text())
-                                        .hover(|s| s.bg(theme::hover()))
-                                }
-                            })
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, _, cx| {
-                                    // Don't let the click also move the cursor.
-                                    cx.stop_propagation();
-                                    this.page.toggle_todo(i);
-                                    cx.notify();
-                                }),
-                            ),
-                    )
+                    .child(self.render_checkbox(block_index, checked, cx))
                     .into_any_element(),
             ),
-            _ => None,
+            // Folding comes with nested blocks; for now the arrow only shows
+            // what kind of block this is.
+            BlockKind::Toggle => Some(
+                gutter()
+                    .text_color(theme::text_muted())
+                    .child("▸")
+                    .into_any_element(),
+            ),
+            BlockKind::Callout => Some(gutter().child("💡").into_any_element()),
+            BlockKind::Title
+            | BlockKind::Paragraph
+            | BlockKind::Heading1
+            | BlockKind::Heading2
+            | BlockKind::Heading3
+            | BlockKind::Heading4
+            | BlockKind::Quote
+            | BlockKind::Divider => None,
         }
     }
 
-    /// The floating `/` menu. It is wrapped in `deferred(anchored(…))` by the
-    /// caller so it is painted above the following blocks.
+    /// The clickable checkbox of a to-do.
+    fn render_checkbox(
+        &self,
+        block_index: usize,
+        checked: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .id(("todo", block_index))
+            .size(px(16.))
+            .rounded(px(3.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(12.))
+            .line_height(px(16.))
+            .cursor(CursorStyle::PointingHand)
+            .map(|checkbox| {
+                if checked {
+                    checkbox
+                        .bg(theme::accent())
+                        .text_color(theme::surface())
+                        .child("✓")
+                } else {
+                    checkbox
+                        .border_1()
+                        .border_color(theme::text())
+                        .hover(|style| style.bg(theme::hover()))
+                }
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |editor, _, _, cx| {
+                    // Ticking the box must not also move the cursor.
+                    cx.stop_propagation();
+                    editor.page.toggle_todo(block_index);
+                    cx.notify();
+                }),
+            )
+    }
+
+    /// The floating `/` menu. The caller wraps it in `deferred(anchored(…))`
+    /// so it is painted above the following blocks.
     fn render_slash_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let selected = self.slash.as_ref().map_or(0, |m| m.selected);
+        let highlighted_item = self
+            .slash_menu
+            .as_ref()
+            .map_or(0, |slash_menu| slash_menu.highlighted_item);
         div()
             .id("slash-menu")
             .occlude()
@@ -924,70 +1023,81 @@ impl Editor {
                     .text_color(theme::text_muted())
                     .child("Basic blocks"),
             )
-            .children(self.slash_items().into_iter().enumerate().map(|(j, kind)| {
-                div()
-                    .id(("slash-item", j))
-                    .mx(px(4.))
-                    .px(px(10.))
-                    .py(px(4.))
-                    .rounded(px(4.))
-                    .flex()
-                    .justify_between()
-                    .cursor(CursorStyle::PointingHand)
-                    .when(j == selected, |d| d.bg(theme::hover()))
-                    .hover(|s| s.bg(theme::hover()))
-                    .child(kind.label())
-                    .child(
+            .children(
+                self.slash_menu_items()
+                    .into_iter()
+                    .enumerate()
+                    .map(|(item_index, kind)| {
                         div()
-                            .text_size(px(12.))
-                            .text_color(theme::text_muted())
-                            .child(markdown_hint(kind)),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.confirm_slash(Some(j), cx);
-                        }),
-                    )
-            }))
+                            .id(("slash-item", item_index))
+                            .mx(px(4.))
+                            .px(px(10.))
+                            .py(px(4.))
+                            .rounded(px(4.))
+                            .flex()
+                            .justify_between()
+                            .cursor(CursorStyle::PointingHand)
+                            .when(item_index == highlighted_item, |item| {
+                                item.bg(theme::hover())
+                            })
+                            .hover(|style| style.bg(theme::hover()))
+                            .child(kind.label())
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(theme::text_muted())
+                                    .child(kind.markdown_shortcut().unwrap_or_default()),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |editor, _, _, cx| {
+                                    cx.stop_propagation();
+                                    editor.confirm_slash_menu(Some(item_index), cx);
+                                }),
+                            )
+                    }),
+            )
     }
 }
 
-/// Splits a block's text into styled "runs" for GPUI.
-///
-/// A run is a stretch of text with one style. We cut the text wherever the
-/// style changes: the selection gets a background color, IME composition is
-/// underlined, and a ticked to-do is struck through.
+/// Splits a block's text into styled runs: stretches of text sharing one
+/// style. The text is cut wherever the style changes: the selection gets a
+/// background color, IME composition is underlined, and a ticked to-do is
+/// struck through.
 fn text_runs(
-    len: usize,
-    font: gpui::Font,
-    color: gpui::Hsla,
-    selection: Option<Range<usize>>,
-    marked: Option<Range<usize>>,
-    strike: bool,
+    text_length: usize,
+    font: Font,
+    color: Hsla,
+    selected_range: Option<Range<usize>>,
+    marked_range: Option<Range<usize>>,
+    struck_through: bool,
 ) -> Vec<TextRun> {
-    let mut cuts = vec![0, len];
-    for r in selection.iter().chain(marked.iter()) {
-        cuts.extend([r.start.min(len), r.end.min(len)]);
+    let mut style_changes = vec![0, text_length];
+    for range in selected_range.iter().chain(marked_range.iter()) {
+        style_changes.extend([range.start.min(text_length), range.end.min(text_length)]);
     }
-    cuts.sort_unstable();
-    cuts.dedup();
-    cuts.windows(2)
-        .map(|w| {
-            let start = w[0];
-            let inside = |r: &Option<Range<usize>>| r.as_ref().is_some_and(|r| r.contains(&start));
+    style_changes.sort_unstable();
+    style_changes.dedup();
+    style_changes
+        .windows(2)
+        .map(|run_bounds| {
+            let run_start = run_bounds[0];
+            let starts_inside = |range: &Option<Range<usize>>| {
+                range
+                    .as_ref()
+                    .is_some_and(|range| range.contains(&run_start))
+            };
             TextRun {
-                len: w[1] - start,
+                len: run_bounds[1] - run_start,
                 font: font.clone(),
                 color,
-                background_color: inside(&selection).then(theme::selection),
-                underline: inside(&marked).then(|| UnderlineStyle {
+                background_color: starts_inside(&selected_range).then(theme::selection),
+                underline: starts_inside(&marked_range).then(|| UnderlineStyle {
                     color: Some(color),
                     thickness: px(1.),
                     wavy: false,
                 }),
-                strikethrough: strike.then(|| StrikethroughStyle {
+                strikethrough: struck_through.then(|| StrikethroughStyle {
                     color: Some(color),
                     thickness: px(1.),
                 }),
@@ -1006,69 +1116,52 @@ fn placeholder(kind: BlockKind, has_caret: bool) -> &'static str {
         BlockKind::Heading1 => "Heading 1",
         BlockKind::Heading2 => "Heading 2",
         BlockKind::Heading3 => "Heading 3",
+        BlockKind::Heading4 => "Heading 4",
         BlockKind::Bulleted | BlockKind::Numbered => "List",
         BlockKind::Todo { .. } => "To-do",
+        BlockKind::Toggle => "Toggle",
         BlockKind::Quote => "Quote",
+        BlockKind::Callout => "Type something…",
         BlockKind::Divider => "",
-    }
-}
-
-/// Markdown shortcut shown on the right of each `/` menu item.
-fn markdown_hint(kind: BlockKind) -> &'static str {
-    match kind {
-        BlockKind::Heading1 => "#",
-        BlockKind::Heading2 => "##",
-        BlockKind::Heading3 => "###",
-        BlockKind::Bulleted => "-",
-        BlockKind::Numbered => "1.",
-        BlockKind::Todo { .. } => "[]",
-        BlockKind::Quote => ">",
-        BlockKind::Divider => "---",
-        _ => "",
     }
 }
 
 // --- IME (system text input) -----------------------------------------------
 //
-// Operating systems don't send "the user typed é". They talk to a text input
-// client through a protocol: "what text is around the cursor?", "replace this
-// range with that text", "mark this text as being composed", "where on screen
-// is this character?" (to place the candidate window for Japanese input).
-// GPUI exposes that protocol as the `EntityInputHandler` trait, implemented
-// below. All ranges in this protocol are in UTF-16 code units.
+// The operating system doesn't send "the user typed é". It asks the focused
+// editor questions ("what text is around the cursor?", "where on screen is
+// this character?") and gives orders ("replace this range", "mark this text
+// as being composed"). This is how accents, emoji and Japanese input work.
+// All ranges in these exchanges are in UTF-16 units.
 
 impl Editor {
-    /// Converts a UTF-8 byte offset in the current block to UTF-16 units.
+    /// Converts a UTF-8 byte offset in the cursor's block to UTF-16 units.
     fn offset_to_utf16(&self, offset: usize) -> usize {
-        self.text()[..offset.min(self.text().len())]
-            .encode_utf16()
-            .count()
+        let text = self.caret_block_text();
+        text[..offset.min(text.len())].encode_utf16().count()
     }
 
-    /// Converts a UTF-16 offset in the current block to a UTF-8 byte offset.
-    fn utf16_to_offset(&self, offset: usize) -> usize {
-        let mut utf16 = 0;
-        for (i, ch) in self.text().char_indices() {
-            if utf16 >= offset {
-                return i;
+    /// Converts a UTF-16 offset in the cursor's block to a UTF-8 byte offset.
+    fn utf16_to_offset(&self, utf16_offset: usize) -> usize {
+        let mut utf16_count = 0;
+        for (byte_offset, character) in self.caret_block_text().char_indices() {
+            if utf16_count >= utf16_offset {
+                return byte_offset;
             }
-            utf16 += ch.len_utf16();
+            utf16_count += character.len_utf16();
         }
-        self.text().len()
+        self.caret_block_text().len()
     }
 
-    fn range_to_utf16(&self, r: &Range<usize>) -> Range<usize> {
-        self.offset_to_utf16(r.start)..self.offset_to_utf16(r.end)
+    fn range_to_utf16(&self, range: &Range<usize>) -> Range<usize> {
+        self.offset_to_utf16(range.start)..self.offset_to_utf16(range.end)
     }
 
-    fn range_from_utf16(&self, r: &Range<usize>) -> Range<usize> {
-        self.utf16_to_offset(r.start)..self.utf16_to_offset(r.end)
+    fn range_from_utf16(&self, utf16_range: &Range<usize>) -> Range<usize> {
+        self.utf16_to_offset(utf16_range.start)..self.utf16_to_offset(utf16_range.end)
     }
 }
 
-/// A *trait* is a set of methods a type promises to provide, like an
-/// interface in other languages. GPUI calls these methods when the OS sends
-/// text input to the focused editor.
 impl EntityInputHandler for Editor {
     fn text_for_range(
         &mut self,
@@ -1079,7 +1172,7 @@ impl EntityInputHandler for Editor {
     ) -> Option<String> {
         let range = self.range_from_utf16(&range_utf16);
         actual_range.replace(self.range_to_utf16(&range));
-        Some(self.text()[range].to_string())
+        Some(self.caret_block_text()[range].to_string())
     }
 
     fn selected_text_range(
@@ -1089,17 +1182,19 @@ impl EntityInputHandler for Editor {
         _: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
         Some(UTF16Selection {
-            range: self.range_to_utf16(&self.selection()),
-            reversed: self.caret.offset < self.anchor,
+            range: self.range_to_utf16(&self.selected_range()),
+            reversed: self.caret.offset < self.selection_anchor,
         })
     }
 
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
-        self.marked.as_ref().map(|r| self.range_to_utf16(r))
+        self.marked_range
+            .as_ref()
+            .map(|marked_range| self.range_to_utf16(marked_range))
     }
 
     fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {
-        self.marked = None;
+        self.marked_range = None;
     }
 
     /// Called for every normal keystroke and for paste: replaces a range (or
@@ -1113,31 +1208,30 @@ impl EntityInputHandler for Editor {
         cx: &mut Context<Self>,
     ) {
         let range = range_utf16
-            .map(|r| self.range_from_utf16(&r))
-            .or(self.marked.clone())
-            .unwrap_or(self.selection());
-        // `let … else` : if the model refuses (the block can't hold text),
-        // there is nothing to do.
-        let Some(mut caret) = self
-            .page
-            .replace_text(self.caret.block, range.clone(), new_text)
+            .map(|utf16_range| self.range_from_utf16(&utf16_range))
+            .or(self.marked_range.clone())
+            .unwrap_or(self.selected_range());
+        // The core refuses text in blocks that can't hold any: nothing to do.
+        let Some(caret_after_typing) =
+            self.page
+                .replace_text(self.caret.block, range.clone(), new_text)
         else {
             return;
         };
-
-        if new_text == " "
-            && let Some(c) = self.page.apply_markdown_shortcut(caret)
-        {
-            caret = c;
-        }
+        // Markdown shortcuts are checked after every insertion: the core only
+        // reacts to an exact shortcut (`# `, `---`…) at the start of a paragraph.
+        let new_caret = self
+            .page
+            .apply_markdown_shortcut(caret_after_typing)
+            .unwrap_or(caret_after_typing);
         if new_text == "/" {
-            self.slash = Some(SlashMenu {
-                block: caret.block,
-                start: range.start,
-                selected: 0,
+            self.slash_menu = Some(SlashMenu {
+                block_index: new_caret.block,
+                slash_offset: range.start,
+                highlighted_item: 0,
             });
         }
-        self.set_caret(caret, cx);
+        self.set_caret(new_caret, cx);
     }
 
     /// Called while the IME is composing: the text is inserted but stays
@@ -1154,24 +1248,28 @@ impl EntityInputHandler for Editor {
             return;
         }
         let range = range_utf16
-            .map(|r| self.range_from_utf16(&r))
-            .or(self.marked.clone())
-            .unwrap_or(self.selection());
+            .map(|utf16_range| self.range_from_utf16(&utf16_range))
+            .or(self.marked_range.clone())
+            .unwrap_or(self.selected_range());
         self.page
             .replace_text(self.caret.block, range.clone(), new_text);
-        self.marked = (!new_text.is_empty()).then(|| range.start..range.start + new_text.len());
+        self.marked_range =
+            (!new_text.is_empty()).then(|| range.start..range.start + new_text.len());
 
         // The selection suggested by the IME is relative to the composed text.
-        let selected = new_selected_range_utf16
-            .map(|r| {
-                let composed: Vec<u16> = new_text.encode_utf16().collect();
-                let to_bytes =
-                    |u: usize| String::from_utf16_lossy(&composed[..u.min(composed.len())]).len();
-                range.start + to_bytes(r.start)..range.start + to_bytes(r.end)
+        let selected_in_composition = new_selected_range_utf16
+            .map(|selected_utf16| {
+                let composed_utf16: Vec<u16> = new_text.encode_utf16().collect();
+                let utf16_to_bytes = |utf16_units: usize| {
+                    let prefix = &composed_utf16[..utf16_units.min(composed_utf16.len())];
+                    String::from_utf16_lossy(prefix).len()
+                };
+                range.start + utf16_to_bytes(selected_utf16.start)
+                    ..range.start + utf16_to_bytes(selected_utf16.end)
             })
             .unwrap_or(range.start + new_text.len()..range.start + new_text.len());
-        self.anchor = selected.start;
-        self.caret.offset = selected.end;
+        self.selection_anchor = selected_in_composition.start;
+        self.caret.offset = selected_in_composition.end;
         cx.notify();
     }
 
@@ -1184,7 +1282,7 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let layout = self.layout(self.caret.block)?;
+        let layout = self.block_layout(self.caret.block)?;
         let range = self.range_from_utf16(&range_utf16);
         let start = layout.position_for_index(range.start)?;
         let end = layout.position_for_index(range.end).unwrap_or(start);
@@ -1196,12 +1294,12 @@ impl EntityInputHandler for Editor {
 
     fn character_index_for_point(
         &mut self,
-        point: Point<Pixels>,
+        position: Point<Pixels>,
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<usize> {
-        let index = self.index_in(self.caret.block, point);
-        Some(self.offset_to_utf16(index))
+        let offset = self.offset_at_position(self.caret.block, position);
+        Some(self.offset_to_utf16(offset))
     }
 }
 
@@ -1214,22 +1312,22 @@ impl Focusable for Editor {
 /// Builds the whole window content on every frame.
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let count = self.page.blocks.len();
-        *self.layouts.borrow_mut() = vec![None; count];
-        let focused = self.focus_handle.is_focused(window);
-        let blocks: Vec<_> = (0..count)
-            .map(|i| self.render_block(i, focused, window, cx))
+        let block_count = self.page.blocks.len();
+        *self.block_layouts.borrow_mut() = vec![None; block_count];
+        let editor_focused = self.focus_handle.is_focused(window);
+        let blocks: Vec<_> = (0..block_count)
+            .map(|block_index| self.render_block(block_index, editor_focused, window, cx))
             .collect();
-        let title = match self.page.title() {
+        let page_title = match self.page.title() {
             "" => "Untitled".to_string(),
-            t => t.to_string(),
+            title => title.to_string(),
         };
 
         div()
             .size_full()
             .flex()
             .flex_col()
-            .bg(theme::bg())
+            .bg(theme::background())
             .text_color(theme::text())
             .key_context("Editor")
             .track_focus(&self.focus_handle)
@@ -1257,32 +1355,30 @@ impl Render for Editor {
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::toggle_todo))
             .on_action(cx.listener(Self::show_character_palette))
-            .on_action(
-                cx.listener(|this, _: &TurnIntoText, _, cx| {
-                    this.turn_into(BlockKind::Paragraph, cx)
-                }),
-            )
-            .on_action(cx.listener(|this, _: &TurnIntoHeading1, _, cx| {
-                this.turn_into(BlockKind::Heading1, cx)
+            .on_action(cx.listener(|editor, _: &TurnIntoText, _, cx| {
+                editor.turn_into(BlockKind::Paragraph, cx)
             }))
-            .on_action(cx.listener(|this, _: &TurnIntoHeading2, _, cx| {
-                this.turn_into(BlockKind::Heading2, cx)
+            .on_action(cx.listener(|editor, _: &TurnIntoHeading1, _, cx| {
+                editor.turn_into(BlockKind::Heading1, cx)
             }))
-            .on_action(cx.listener(|this, _: &TurnIntoHeading3, _, cx| {
-                this.turn_into(BlockKind::Heading3, cx)
+            .on_action(cx.listener(|editor, _: &TurnIntoHeading2, _, cx| {
+                editor.turn_into(BlockKind::Heading2, cx)
             }))
-            .on_action(cx.listener(|this, _: &TurnIntoTodo, _, cx| {
-                this.turn_into(BlockKind::Todo { checked: false }, cx)
+            .on_action(cx.listener(|editor, _: &TurnIntoHeading3, _, cx| {
+                editor.turn_into(BlockKind::Heading3, cx)
             }))
-            .on_action(cx.listener(|this, _: &TurnIntoBulleted, _, cx| {
-                this.turn_into(BlockKind::Bulleted, cx)
+            .on_action(cx.listener(|editor, _: &TurnIntoTodo, _, cx| {
+                editor.turn_into(BlockKind::Todo { checked: false }, cx)
             }))
-            .on_action(cx.listener(|this, _: &TurnIntoNumbered, _, cx| {
-                this.turn_into(BlockKind::Numbered, cx)
+            .on_action(cx.listener(|editor, _: &TurnIntoBulleted, _, cx| {
+                editor.turn_into(BlockKind::Bulleted, cx)
             }))
-            .on_action(
-                cx.listener(|this, _: &TurnIntoQuote, _, cx| this.turn_into(BlockKind::Quote, cx)),
-            )
+            .on_action(cx.listener(|editor, _: &TurnIntoNumbered, _, cx| {
+                editor.turn_into(BlockKind::Numbered, cx)
+            }))
+            .on_action(cx.listener(|editor, _: &TurnIntoToggle, _, cx| {
+                editor.turn_into(BlockKind::Toggle, cx)
+            }))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
@@ -1297,14 +1393,14 @@ impl Render for Editor {
                     .pl(px(84.))
                     .text_size(px(13.))
                     .text_color(theme::text_muted())
-                    .child(title),
+                    .child(page_title),
             )
             .child(
                 div()
                     .id("page-scroll")
                     .flex_1()
                     .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
+                    .track_scroll(&self.scroll_handle)
                     .child(
                         div().w_full().flex().justify_center().child(
                             div()

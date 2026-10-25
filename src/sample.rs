@@ -50,12 +50,18 @@ fn welcome() -> Page {
         ),
         (
             Bulleted,
-            "⌘⌥0 to ⌘⌥7: Text, Heading 1-3, To-do, Bullets, Numbers, Quote",
+            "⌘⌥0 to ⌘⌥7: Text, Heading 1-3, To-do, Bullets, Numbers, Toggle",
         ),
         (Bulleted, "⌘Enter ticks or unticks a to-do"),
         (
             Bulleted,
             "⌥← / ⌥→ by word, ⌘← / ⌘→ start and end of block, double and triple click",
+        ),
+        (Heading4, "New block types"),
+        (Toggle, "A toggle list (folding comes with nested blocks)"),
+        (
+            Callout,
+            "A callout, to make a note stand out. Type \"/callout\" to add one.",
         ),
         (Divider, ""),
         (

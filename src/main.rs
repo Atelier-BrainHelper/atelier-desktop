@@ -28,9 +28,8 @@ actions!(atelier, [Quit]);
 fn main() {
     let page = sample::page_from_args();
 
-    // `run` takes a closure called once the app has launched. It never
-    // returns: the program ends when `cx.quit()` is called.
-
+    // Everything below runs once the app has launched. The program ends when
+    // the user quits (Cmd+Q, or closing the last window).
     Application::new().run(move |cx: &mut App| {
         editor::bind_keys(cx);
         let quit_keys = if cfg!(target_os = "macos") {

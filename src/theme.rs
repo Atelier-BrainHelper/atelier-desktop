@@ -9,7 +9,7 @@ use atelier_core::BlockKind;
 use gpui::{FontWeight, Hsla, Pixels, px, rgb, rgba};
 
 /// Window background.
-pub fn bg() -> Hsla {
+pub fn background() -> Hsla {
     rgb(0xffffff).into()
 }
 
@@ -58,6 +58,11 @@ pub fn surface() -> Hsla {
     rgb(0xffffff).into()
 }
 
+/// Background of callout blocks: a light warm grey, as in Notion.
+pub fn callout_background() -> Hsla {
+    rgb(0xf1f1ef).into()
+}
+
 /// Width of the text column in pixels (Notion's default page width).
 pub const PAGE_WIDTH: f32 = 708.;
 /// Width of the left gutter holding bullets, numbers and checkboxes.
@@ -76,19 +81,28 @@ pub struct BlockMetrics {
     pub space_above: Pixels,
 }
 
-/// Typography for each block type: (size, line height, weight, space above).
+/// Typography for each block type. Every type is listed, so a new type can't
+/// silently get the wrong size.
 pub fn metrics(kind: BlockKind) -> BlockMetrics {
-    let (size, line, weight, above) = match kind {
+    let (font_size, line_height, weight, space_above) = match kind {
         BlockKind::Title => (40., 48., FontWeight::BOLD, 0.),
         BlockKind::Heading1 => (30., 39., FontWeight::SEMIBOLD, 28.),
         BlockKind::Heading2 => (24., 31., FontWeight::SEMIBOLD, 20.),
         BlockKind::Heading3 => (20., 26., FontWeight::SEMIBOLD, 14.),
-        _ => (16., 24., FontWeight::NORMAL, 3.),
+        BlockKind::Heading4 => (17., 24., FontWeight::SEMIBOLD, 10.),
+        BlockKind::Paragraph
+        | BlockKind::Bulleted
+        | BlockKind::Numbered
+        | BlockKind::Todo { .. }
+        | BlockKind::Toggle
+        | BlockKind::Quote
+        | BlockKind::Callout
+        | BlockKind::Divider => (16., 24., FontWeight::NORMAL, 3.),
     };
     BlockMetrics {
-        font_size: px(size),
-        line_height: px(line),
+        font_size: px(font_size),
+        line_height: px(line_height),
         weight,
-        space_above: px(above),
+        space_above: px(space_above),
     }
 }
