@@ -29,11 +29,12 @@ use atelier_core::{
     next_word_end, previous_boundary, previous_word_start,
 };
 use gpui::{
-    AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler,
-    EntityInputHandler, FocusHandle, Focusable, Font, FontWeight, Hsla, KeyBinding, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollHandle, SharedString,
-    StrikethroughStyle, StyledText, TextLayout, TextRun, UTF16Selection, UnderlineStyle, Window,
-    actions, anchored, canvas, deferred, div, fill, font, point, prelude::*, px, size,
+    Action, AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler,
+    EntityInputHandler, FocusHandle, Focusable, Font, FontWeight, Hsla, KeyBinding,
+    KeyBindingContextPredicate, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    Point, ScrollHandle, SharedString, StrikethroughStyle, StyledText, TextLayout, TextRun,
+    UTF16Selection, UnderlineStyle, Window, actions, anchored, canvas, deferred, div, fill, font,
+    point, prelude::*, px, size,
 };
 
 use crate::navigation::NavigationHistory;
@@ -44,6 +45,9 @@ actions!(
     [
         Backspace,
         Delete,
+        DeleteWordBackward,
+        DeleteWordForward,
+        DeleteToBlockStart,
         Left,
         Right,
         Up,
@@ -81,9 +85,15 @@ actions!(
 
 /// Registers the editor's keyboard shortcuts.
 ///
-/// Shortcuts use Cmd on macOS and Ctrl elsewhere; word-by-word movement uses
-/// Option on macOS and Ctrl elsewhere. They only apply inside the `"Editor"`
-/// key context (see [`Editor`]'s `render`).
+/// Shortcuts use Cmd on macOS and Ctrl elsewhere; word-by-word movement and
+/// deletion use Option on macOS and Ctrl elsewhere. They only apply inside
+/// the `"Editor"` key context (see [`Editor`]'s `render`).
+///
+/// Shortcuts are written for a US (QWERTY) keyboard and adapted to the
+/// user's keyboard layout the way macOS adapts menu shortcuts: on a French
+/// AZERTY keyboard, Cmd+Option+1 is typed on the `&` key (the one labelled
+/// 1), and Cmd+[ becomes Cmd+^. The bindings must be registered again when
+/// the layout changes (see `main.rs`).
 ///
 /// Later, every command will live in a single command registry (name,
 /// shortcut, icon) so that menus, the command palette and hover tooltips are
@@ -95,95 +105,84 @@ pub fn bind_keys(cx: &mut App) {
     } else {
         ("ctrl", "ctrl")
     };
-    let editor_context = Some("Editor");
-    cx.bind_keys([
-        KeyBinding::new("backspace", Backspace, editor_context),
-        KeyBinding::new("delete", Delete, editor_context),
-        KeyBinding::new("left", Left, editor_context),
-        KeyBinding::new("right", Right, editor_context),
-        KeyBinding::new("up", Up, editor_context),
-        KeyBinding::new("down", Down, editor_context),
-        KeyBinding::new("shift-left", SelectLeft, editor_context),
-        KeyBinding::new("shift-right", SelectRight, editor_context),
-        KeyBinding::new(&format!("{word_key}-left"), WordLeft, editor_context),
-        KeyBinding::new(&format!("{word_key}-right"), WordRight, editor_context),
-        KeyBinding::new(
-            &format!("{word_key}-shift-left"),
-            SelectWordLeft,
-            editor_context,
+    let editor_context: Rc<KeyBindingContextPredicate> =
+        KeyBindingContextPredicate::parse("Editor")
+            .expect("the context name is valid")
+            .into();
+    let keyboard_mapper = cx.keyboard_mapper().clone();
+    // `true`: adapt the shortcut to the keyboard layout (see above).
+    let shortcut = |keys: &str, action: Box<dyn Action>| {
+        KeyBinding::load(
+            keys,
+            action,
+            Some(editor_context.clone()),
+            true,
+            None,
+            keyboard_mapper.as_ref(),
+        )
+        .expect("the shortcuts below are valid")
+    };
+
+    let mut bindings = vec![
+        shortcut("backspace", Box::new(Backspace)),
+        shortcut("delete", Box::new(Delete)),
+        shortcut(
+            &format!("{word_key}-backspace"),
+            Box::new(DeleteWordBackward),
         ),
-        KeyBinding::new(
+        shortcut(&format!("{word_key}-delete"), Box::new(DeleteWordForward)),
+        shortcut("left", Box::new(Left)),
+        shortcut("right", Box::new(Right)),
+        shortcut("up", Box::new(Up)),
+        shortcut("down", Box::new(Down)),
+        shortcut("shift-left", Box::new(SelectLeft)),
+        shortcut("shift-right", Box::new(SelectRight)),
+        shortcut(&format!("{word_key}-left"), Box::new(WordLeft)),
+        shortcut(&format!("{word_key}-right"), Box::new(WordRight)),
+        shortcut(&format!("{word_key}-shift-left"), Box::new(SelectWordLeft)),
+        shortcut(
             &format!("{word_key}-shift-right"),
-            SelectWordRight,
-            editor_context,
+            Box::new(SelectWordRight),
         ),
-        KeyBinding::new("home", BlockStart, editor_context),
-        KeyBinding::new("end", BlockEnd, editor_context),
-        KeyBinding::new(&format!("{command_key}-left"), BlockStart, editor_context),
-        KeyBinding::new(&format!("{command_key}-right"), BlockEnd, editor_context),
-        KeyBinding::new(
+        shortcut("home", Box::new(BlockStart)),
+        shortcut("end", Box::new(BlockEnd)),
+        shortcut(&format!("{command_key}-left"), Box::new(BlockStart)),
+        shortcut(&format!("{command_key}-right"), Box::new(BlockEnd)),
+        shortcut(
             &format!("{command_key}-shift-left"),
-            SelectToBlockStart,
-            editor_context,
+            Box::new(SelectToBlockStart),
         ),
-        KeyBinding::new(
+        shortcut(
             &format!("{command_key}-shift-right"),
-            SelectToBlockEnd,
-            editor_context,
+            Box::new(SelectToBlockEnd),
         ),
-        KeyBinding::new(&format!("{command_key}-a"), SelectAll, editor_context),
-        KeyBinding::new("enter", Enter, editor_context),
-        KeyBinding::new("escape", Escape, editor_context),
-        KeyBinding::new(&format!("{command_key}-c"), Copy, editor_context),
-        KeyBinding::new(&format!("{command_key}-x"), Cut, editor_context),
-        KeyBinding::new(&format!("{command_key}-v"), Paste, editor_context),
-        KeyBinding::new(&format!("{command_key}-enter"), ToggleTodo, editor_context),
+        shortcut(&format!("{command_key}-a"), Box::new(SelectAll)),
+        shortcut("enter", Box::new(Enter)),
+        shortcut("escape", Box::new(Escape)),
+        shortcut(&format!("{command_key}-c"), Box::new(Copy)),
+        shortcut(&format!("{command_key}-x"), Box::new(Cut)),
+        shortcut(&format!("{command_key}-v"), Box::new(Paste)),
+        shortcut(&format!("{command_key}-enter"), Box::new(ToggleTodo)),
         // "Turn into…": same shortcuts as Notion.
-        KeyBinding::new(
-            &format!("{command_key}-alt-0"),
-            TurnIntoText,
-            editor_context,
-        ),
-        KeyBinding::new(
-            &format!("{command_key}-alt-1"),
-            TurnIntoHeading1,
-            editor_context,
-        ),
-        KeyBinding::new(
-            &format!("{command_key}-alt-2"),
-            TurnIntoHeading2,
-            editor_context,
-        ),
-        KeyBinding::new(
-            &format!("{command_key}-alt-3"),
-            TurnIntoHeading3,
-            editor_context,
-        ),
-        KeyBinding::new(
-            &format!("{command_key}-alt-4"),
-            TurnIntoTodo,
-            editor_context,
-        ),
-        KeyBinding::new(
-            &format!("{command_key}-alt-5"),
-            TurnIntoBulleted,
-            editor_context,
-        ),
-        KeyBinding::new(
-            &format!("{command_key}-alt-6"),
-            TurnIntoNumbered,
-            editor_context,
-        ),
-        KeyBinding::new(
-            &format!("{command_key}-alt-7"),
-            TurnIntoToggle,
-            editor_context,
-        ),
-        KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, editor_context),
+        shortcut(&format!("{command_key}-alt-0"), Box::new(TurnIntoText)),
+        shortcut(&format!("{command_key}-alt-1"), Box::new(TurnIntoHeading1)),
+        shortcut(&format!("{command_key}-alt-2"), Box::new(TurnIntoHeading2)),
+        shortcut(&format!("{command_key}-alt-3"), Box::new(TurnIntoHeading3)),
+        shortcut(&format!("{command_key}-alt-4"), Box::new(TurnIntoTodo)),
+        shortcut(&format!("{command_key}-alt-5"), Box::new(TurnIntoBulleted)),
+        shortcut(&format!("{command_key}-alt-6"), Box::new(TurnIntoNumbered)),
+        shortcut(&format!("{command_key}-alt-7"), Box::new(TurnIntoToggle)),
+        shortcut("ctrl-cmd-space", Box::new(ShowCharacterPalette)),
         // Back and forward between pages, as in Notion and web browsers.
-        KeyBinding::new(&format!("{command_key}-["), GoBack, editor_context),
-        KeyBinding::new(&format!("{command_key}-]"), GoForward, editor_context),
-    ]);
+        shortcut(&format!("{command_key}-["), Box::new(GoBack)),
+        shortcut(&format!("{command_key}-]"), Box::new(GoForward)),
+    ];
+    // Cmd+Backspace deletes to the start of the block, as in every macOS
+    // text field. Elsewhere Ctrl+Backspace already deletes a word.
+    if cfg!(target_os = "macos") {
+        bindings.push(shortcut("cmd-backspace", Box::new(DeleteToBlockStart)));
+    }
+    cx.bind_keys(bindings);
 }
 
 /// Text layout of each block from the last frame (`None` for blocks without
@@ -586,6 +585,52 @@ impl Editor {
     // (`replace_text_in_range`). The handlers below cover special keys.
 
     fn backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
+        self.delete_backward(previous_boundary, cx);
+    }
+
+    fn delete_word_backward(
+        &mut self,
+        _: &DeleteWordBackward,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.delete_backward(previous_word_start, cx);
+    }
+
+    fn delete_to_block_start(
+        &mut self,
+        _: &DeleteToBlockStart,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.delete_backward(|_, _| 0, cx);
+    }
+
+    fn delete(&mut self, _: &Delete, _: &mut Window, cx: &mut Context<Self>) {
+        self.delete_forward(next_boundary, cx);
+    }
+
+    fn delete_word_forward(
+        &mut self,
+        _: &DeleteWordForward,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.delete_forward(next_word_end, cx);
+    }
+
+    /// Backspace, Option+Backspace and Cmd+Backspace. They only differ in how
+    /// far back they delete: `deletion_start` gets the block's text and the
+    /// cursor offset, and returns where the deleted text starts.
+    ///
+    /// A selection is deleted as is, whatever the key. At the start of a
+    /// block, all three follow the core's Backspace rules (remove the type,
+    /// then merge with the block above).
+    fn delete_backward(
+        &mut self,
+        deletion_start: impl Fn(&str, usize) -> usize,
+        cx: &mut Context<Self>,
+    ) {
         if self.delete_selection() {
             // The selection was the thing to delete.
         } else if self.caret.offset == 0 {
@@ -595,8 +640,8 @@ impl Editor {
                 None => return,
             }
         } else {
-            let start = previous_boundary(self.caret_block_text(), self.caret.offset);
             let caret = self.caret;
+            let start = deletion_start(self.caret_block_text(), caret.offset);
             if let Some(new_caret) =
                 self.edit_page(|page| page.replace_text(caret.block, start..caret.offset, ""))
             {
@@ -606,7 +651,15 @@ impl Editor {
         self.set_caret(self.caret, cx);
     }
 
-    fn delete(&mut self, _: &Delete, _: &mut Window, cx: &mut Context<Self>) {
+    /// Delete and Option+Delete, the mirror of
+    /// [`delete_backward`](Self::delete_backward): `deletion_end` returns
+    /// where the deleted text ends. At the end of a block, the block below is
+    /// merged into this one.
+    fn delete_forward(
+        &mut self,
+        deletion_end: impl Fn(&str, usize) -> usize,
+        cx: &mut Context<Self>,
+    ) {
         if self.delete_selection() {
             // The selection was the thing to delete.
         } else if self.caret.offset == self.caret_block_text().len() {
@@ -616,8 +669,8 @@ impl Editor {
                 None => return,
             }
         } else {
-            let end = next_boundary(self.caret_block_text(), self.caret.offset);
             let caret = self.caret;
+            let end = deletion_end(self.caret_block_text(), caret.offset);
             if let Some(new_caret) =
                 self.edit_page(|page| page.replace_text(caret.block, caret.offset..end, ""))
             {
@@ -1559,6 +1612,9 @@ impl Render for Editor {
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
+            .on_action(cx.listener(Self::delete_word_backward))
+            .on_action(cx.listener(Self::delete_word_forward))
+            .on_action(cx.listener(Self::delete_to_block_start))
             .on_action(cx.listener(Self::left))
             .on_action(cx.listener(Self::right))
             .on_action(cx.listener(Self::up))

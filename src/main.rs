@@ -33,13 +33,14 @@ fn main() {
     // Everything below runs once the app has launched. The program ends when
     // the user quits (Cmd+Q, or closing the last window).
     Application::new().run(move |cx: &mut App| {
-        editor::bind_keys(cx);
-        let quit_keys = if cfg!(target_os = "macos") {
-            "cmd-q"
-        } else {
-            "ctrl-q"
-        };
-        cx.bind_keys([KeyBinding::new(quit_keys, Quit, None)]);
+        bind_all_keys(cx);
+        // Shortcuts depend on the keyboard layout (see `editor::bind_keys`):
+        // switching from AZERTY to QWERTY, for example, registers them again.
+        cx.on_keyboard_layout_change(|cx| {
+            cx.clear_key_bindings();
+            bind_all_keys(cx);
+        })
+        .detach();
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.set_menus(vec![Menu {
             name: "Atelier".into(),
@@ -83,4 +84,15 @@ fn main() {
             })
             .expect("the main window closed during startup");
     });
+}
+
+/// Registers every keyboard shortcut of the app: the editor's, then Quit.
+fn bind_all_keys(cx: &mut App) {
+    editor::bind_keys(cx);
+    let quit_keys = if cfg!(target_os = "macos") {
+        "cmd-q"
+    } else {
+        "ctrl-q"
+    };
+    cx.bind_keys([KeyBinding::new(quit_keys, Quit, None)]);
 }

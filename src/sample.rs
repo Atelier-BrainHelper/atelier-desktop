@@ -122,6 +122,10 @@ fn welcome() -> (Workspace, DocumentId) {
                 Bulleted,
                 "⌥← / ⌥→ by word, ⌘← / ⌘→ start and end of block, double and triple click",
             ),
+            (
+                Bulleted,
+                "⌥⌫ deletes the previous word, ⌘⌫ everything before the cursor in the block",
+            ),
         ],
     );
     let block_types = add_sub_page(
