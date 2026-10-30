@@ -25,8 +25,8 @@ mod sidebar;
 use std::{cell::RefCell, collections::HashSet, ops::Range, rc::Rc};
 
 use atelier_core::{
-    Block, BlockKind, Caret, DocumentId, DocumentInfo, Page, Workspace, next_boundary,
-    next_word_end, previous_boundary, previous_word_start,
+    Block, BlockKind, Caret, DocumentId, DocumentInfo, EditKind, Page, PageCaret, Workspace,
+    next_boundary, next_word_end, previous_boundary, previous_word_start,
 };
 use gpui::{
     Action, AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler,
@@ -80,6 +80,8 @@ actions!(
         ShowCharacterPalette,
         GoBack,
         GoForward,
+        Undo,
+        Redo,
     ]
 );
 
@@ -176,11 +178,16 @@ pub fn bind_keys(cx: &mut App) {
         // Back and forward between pages, as in Notion and web browsers.
         shortcut(&format!("{command_key}-["), Box::new(GoBack)),
         shortcut(&format!("{command_key}-]"), Box::new(GoForward)),
+        shortcut(&format!("{command_key}-z"), Box::new(Undo)),
+        shortcut(&format!("{command_key}-shift-z"), Box::new(Redo)),
     ];
     // Cmd+Backspace deletes to the start of the block, as in every macOS
     // text field. Elsewhere Ctrl+Backspace already deletes a word.
     if cfg!(target_os = "macos") {
         bindings.push(shortcut("cmd-backspace", Box::new(DeleteToBlockStart)));
+    } else {
+        // Ctrl+Y is the usual Redo on Windows and Linux.
+        bindings.push(shortcut("ctrl-y", Box::new(Redo)));
     }
     cx.bind_keys(bindings);
 }
@@ -327,6 +334,22 @@ impl Editor {
         self.workspace
             .edit_page(self.history.current_page(), edit)
             .expect("the open page belongs to the workspace")
+    }
+
+    /// Where the cursor is: the open page and the caret in it.
+    fn page_caret(&self) -> PageCaret {
+        PageCaret {
+            page: self.history.current_page(),
+            caret: self.caret,
+        }
+    }
+
+    /// Starts the undo step of a user action, before it changes the page:
+    /// every handler that edits calls it first (see
+    /// [`Workspace::start_undo_step`]).
+    fn start_undo_step(&mut self, kind: EditKind) {
+        let caret = self.page_caret();
+        self.workspace.start_undo_step(caret, kind);
     }
 
     /// Text of the block that holds the cursor.
@@ -631,6 +654,7 @@ impl Editor {
         deletion_start: impl Fn(&str, usize) -> usize,
         cx: &mut Context<Self>,
     ) {
+        self.start_undo_step(EditKind::Deleting);
         if self.delete_selection() {
             // The selection was the thing to delete.
         } else if self.caret.offset == 0 {
@@ -660,6 +684,7 @@ impl Editor {
         deletion_end: impl Fn(&str, usize) -> usize,
         cx: &mut Context<Self>,
     ) {
+        self.start_undo_step(EditKind::Deleting);
         if self.delete_selection() {
             // The selection was the thing to delete.
         } else if self.caret.offset == self.caret_block_text().len() {
@@ -684,6 +709,7 @@ impl Editor {
         if self.slash_menu.is_some() {
             return self.confirm_slash_menu(None, cx);
         }
+        self.start_undo_step(EditKind::Other);
         self.delete_selection();
         let caret = self.caret;
         let new_caret = self.edit_page(|page| page.split(caret));
@@ -708,18 +734,22 @@ impl Editor {
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
         self.copy(&Copy, window, cx);
+        self.start_undo_step(EditKind::Other);
         if self.delete_selection() {
             self.set_caret(self.caret, cx);
         }
     }
 
-    fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+    fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(pasted_text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            self.replace_text_in_range(None, &pasted_text, window, cx);
+            // A paste is undone on its own, never with the typing around it.
+            self.start_undo_step(EditKind::Other);
+            self.insert_text(None, &pasted_text, cx);
         }
     }
 
     fn toggle_todo(&mut self, _: &ToggleTodo, _: &mut Window, cx: &mut Context<Self>) {
+        self.start_undo_step(EditKind::Other);
         let caret_block = self.caret.block;
         self.edit_page(|page| page.toggle_todo(caret_block));
         cx.notify();
@@ -728,6 +758,7 @@ impl Editor {
     /// "Turn into…" shortcuts (Cmd+Option+0…7). The cursor stays in place,
     /// except for a divider, which sends it to the new paragraph below.
     fn turn_into(&mut self, new_kind: BlockKind, cx: &mut Context<Self>) {
+        self.start_undo_step(EditKind::Other);
         let caret_block = self.caret.block;
         match self.edit_page(|page| page.turn_into(caret_block, new_kind)) {
             Some(new_caret) if new_kind == BlockKind::Divider => self.set_caret(new_caret, cx),
@@ -744,6 +775,41 @@ impl Editor {
         _: &mut Context<Self>,
     ) {
         window.show_character_palette();
+    }
+
+    /// Inserts typed or pasted text, replacing `range_utf16` (or the IME
+    /// composition, or the selection), then applies Markdown shortcuts and
+    /// opens the `/` menu. The caller has started the undo step.
+    fn insert_text(
+        &mut self,
+        range_utf16: Option<Range<usize>>,
+        new_text: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let range = range_utf16
+            .map(|utf16_range| self.range_from_utf16(&utf16_range))
+            .or(self.marked_range.clone())
+            .unwrap_or(self.selected_range());
+        // The core refuses text in blocks that can't hold any: nothing to do.
+        let caret_block = self.caret.block;
+        let Some(caret_after_typing) =
+            self.edit_page(|page| page.replace_text(caret_block, range.clone(), new_text))
+        else {
+            return;
+        };
+        // Markdown shortcuts are checked after every insertion: the core only
+        // reacts to an exact shortcut (`# `, `---`…) at the start of a paragraph.
+        let new_caret = self
+            .edit_page(|page| page.apply_markdown_shortcut(caret_after_typing))
+            .unwrap_or(caret_after_typing);
+        if new_text == "/" && self.page().blocks[new_caret.block].kind != BlockKind::Title {
+            self.slash_menu = Some(SlashMenu {
+                block_index: new_caret.block,
+                slash_offset: range.start,
+                highlighted_item: 0,
+            });
+        }
+        self.set_caret(new_caret, cx);
     }
 
     // --- Pages and navigation ------------------------------------------------
@@ -768,6 +834,34 @@ impl Editor {
         if self.history.go_forward().is_some() {
             self.show_current_page(cx);
         }
+    }
+
+    fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
+        let current_caret = self.page_caret();
+        if let Some(restored_caret) = self.workspace.undo(current_caret) {
+            self.show_restored_caret(restored_caret, cx);
+        }
+    }
+
+    fn redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
+        let current_caret = self.page_caret();
+        if let Some(restored_caret) = self.workspace.redo(current_caret) {
+            self.show_restored_caret(restored_caret, cx);
+        }
+    }
+
+    /// After undo or redo: opens the page that changed if it isn't the open
+    /// one, and puts the cursor back where it was. Pages that undo removed
+    /// (an undone `/page`) leave the back and forward history.
+    fn show_restored_caret(&mut self, restored_caret: PageCaret, cx: &mut Context<Self>) {
+        if restored_caret.page != self.history.current_page() {
+            self.history.visit(restored_caret.page);
+            self.show_current_page(cx);
+        }
+        let workspace = &self.workspace;
+        self.history
+            .retain_pages(|page_id| workspace.info(page_id).is_some());
+        self.set_caret(restored_caret.caret, cx);
     }
 
     /// Shows the history's current page: loads it if the workspace released
@@ -796,6 +890,7 @@ impl Editor {
 
     /// The sidebar's "+" button: creates an empty top-level page and opens it.
     fn create_top_level_page(&mut self, cx: &mut Context<Self>) {
+        self.start_undo_step(EditKind::Other);
         let page_id = self.workspace.create_page("");
         self.open_page(page_id, cx);
     }
@@ -859,6 +954,8 @@ impl Editor {
         else {
             return;
         };
+        // One step for the whole choice: undo brings back the `/query` text.
+        self.start_undo_step(EditKind::Other);
         let block_index = slash_menu.block_index;
         let query_range = slash_menu.slash_offset..self.caret.offset;
         self.edit_page(|page| page.replace_text(block_index, query_range, ""));
@@ -974,6 +1071,7 @@ impl Editor {
         let last_is_empty_paragraph =
             last_block.kind == BlockKind::Paragraph && last_block.text.is_empty();
         if !last_is_empty_paragraph {
+            self.start_undo_step(EditKind::Other);
             self.edit_page(|page| page.blocks.push(Block::new(BlockKind::Paragraph, "")));
         }
         self.set_caret(Caret::new(self.page().blocks.len() - 1, 0), cx);
@@ -1258,6 +1356,7 @@ impl Editor {
                 cx.listener(move |editor, _, _, cx| {
                     // Ticking the box must not also move the cursor.
                     cx.stop_propagation();
+                    editor.start_undo_step(EditKind::Other);
                     editor.edit_page(|page| page.toggle_todo(block_index));
                     cx.notify();
                 }),
@@ -1490,30 +1589,8 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let range = range_utf16
-            .map(|utf16_range| self.range_from_utf16(&utf16_range))
-            .or(self.marked_range.clone())
-            .unwrap_or(self.selected_range());
-        // The core refuses text in blocks that can't hold any: nothing to do.
-        let caret_block = self.caret.block;
-        let Some(caret_after_typing) =
-            self.edit_page(|page| page.replace_text(caret_block, range.clone(), new_text))
-        else {
-            return;
-        };
-        // Markdown shortcuts are checked after every insertion: the core only
-        // reacts to an exact shortcut (`# `, `---`…) at the start of a paragraph.
-        let new_caret = self
-            .edit_page(|page| page.apply_markdown_shortcut(caret_after_typing))
-            .unwrap_or(caret_after_typing);
-        if new_text == "/" {
-            self.slash_menu = Some(SlashMenu {
-                block_index: new_caret.block,
-                slash_offset: range.start,
-                highlighted_item: 0,
-            });
-        }
-        self.set_caret(new_caret, cx);
+        self.start_undo_step(EditKind::Typing);
+        self.insert_text(range_utf16, new_text, cx);
     }
 
     /// Called while the IME is composing: the text is inserted but stays
@@ -1529,6 +1606,7 @@ impl EntityInputHandler for Editor {
         if !self.page().blocks[self.caret.block].kind.has_text() {
             return;
         }
+        self.start_undo_step(EditKind::Typing);
         let range = range_utf16
             .map(|utf16_range| self.range_from_utf16(&utf16_range))
             .or(self.marked_range.clone())
@@ -1635,6 +1713,8 @@ impl Render for Editor {
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::paste))
+            .on_action(cx.listener(Self::undo))
+            .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(Self::toggle_todo))
             .on_action(cx.listener(Self::show_character_palette))
             .on_action(cx.listener(Self::go_back))

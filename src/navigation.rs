@@ -62,6 +62,23 @@ impl NavigationHistory {
         Some(next_page)
     }
 
+    /// Forgets the back and forward pages for which `keep` returns `false`
+    /// (pages that no longer exist, after an undone `/page`). The current
+    /// page always stays. The same page never appears twice in a row
+    /// afterwards, so Back always changes page.
+    pub fn retain_pages(&mut self, mut keep: impl FnMut(DocumentId) -> bool) {
+        self.back_pages.retain(|&page| keep(page));
+        self.forward_pages.retain(|&page| keep(page));
+        self.back_pages.dedup();
+        self.forward_pages.dedup();
+        if self.back_pages.last() == Some(&self.current_page) {
+            self.back_pages.pop();
+        }
+        if self.forward_pages.last() == Some(&self.current_page) {
+            self.forward_pages.pop();
+        }
+    }
+
     /// Whether Back would do something (to grey out the button).
     pub fn can_go_back(&self) -> bool {
         !self.back_pages.is_empty()
@@ -104,6 +121,19 @@ mod tests {
 
         assert!(!history.can_go_forward());
         assert_eq!(history.go_back(), Some(home));
+    }
+
+    #[test]
+    fn forgotten_pages_leave_the_history() {
+        let [home, removed, notes] = [DocumentId::new(), DocumentId::new(), DocumentId::new()];
+        let mut history = NavigationHistory::new(home);
+        history.visit(removed);
+        history.visit(home);
+        history.visit(notes);
+        history.retain_pages(|page| page != removed);
+
+        assert_eq!(history.go_back(), Some(home));
+        assert_eq!(history.go_back(), None, "home was twice in a row");
     }
 
     #[test]
