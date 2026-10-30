@@ -1,7 +1,11 @@
-//! The block editor (phase 0 prototype).
+//! The editor window (phase 0 prototype): a sidebar with the tree of pages,
+//! a top bar with back and forward buttons and a breadcrumb, and the block
+//! editor of the open page.
 //!
-//! - One [`Editor`] owns the [`Page`] being edited and receives every keyboard
-//!   and text input event for the whole page. The cursor ([`Caret`]) lives in
+//! - One [`Editor`] owns the [`Workspace`] and receives every keyboard and
+//!   text input event for the open page. Each change to the page goes
+//!   through [`Workspace::edit_page`], which keeps the sidebar's index up to
+//!   date. The cursor ([`Caret`]) lives in
 //!   one block at a time; a selection never spans several blocks (yet).
 //! - The editor contains **no editing rules**: when the user presses Enter, it
 //!   calls [`Page::split`] from `atelier-core` and moves the cursor where the
@@ -14,21 +18,25 @@
 //! - The core counts text positions in UTF-8 bytes; the operating system's
 //!   text input (IME) counts in UTF-16 units. The "IME" section at the bottom
 //!   converts between the two.
+//! - `sidebar`: the sidebar and the top bar.
 
-use std::{cell::RefCell, ops::Range, rc::Rc};
+mod sidebar;
+
+use std::{cell::RefCell, collections::HashSet, ops::Range, rc::Rc};
 
 use atelier_core::{
-    Block, BlockKind, Caret, Page, next_boundary, next_word_end, previous_boundary,
-    previous_word_start,
+    Block, BlockKind, Caret, DocumentId, DocumentInfo, Page, Workspace, next_boundary,
+    next_word_end, previous_boundary, previous_word_start,
 };
 use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler,
-    EntityInputHandler, FocusHandle, Focusable, Font, Hsla, KeyBinding, MouseButton,
+    EntityInputHandler, FocusHandle, Focusable, Font, FontWeight, Hsla, KeyBinding, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollHandle, SharedString,
     StrikethroughStyle, StyledText, TextLayout, TextRun, UTF16Selection, UnderlineStyle, Window,
     actions, anchored, canvas, deferred, div, fill, font, point, prelude::*, px, size,
 };
 
+use crate::navigation::NavigationHistory;
 use crate::theme;
 
 actions!(
@@ -66,6 +74,8 @@ actions!(
         TurnIntoNumbered,
         TurnIntoToggle,
         ShowCharacterPalette,
+        GoBack,
+        GoForward,
     ]
 );
 
@@ -170,10 +180,14 @@ pub fn bind_keys(cx: &mut App) {
             editor_context,
         ),
         KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, editor_context),
+        // Back and forward between pages, as in Notion and web browsers.
+        KeyBinding::new(&format!("{command_key}-["), GoBack, editor_context),
+        KeyBinding::new(&format!("{command_key}-]"), GoForward, editor_context),
     ]);
 }
 
-/// Text layout of each block from the last frame (`None` for a divider).
+/// Text layout of each block from the last frame (`None` for blocks without
+/// text: dividers and page blocks).
 ///
 /// Shared between the editor and the paint step of each block: painting fills
 /// it, and the mouse and arrow-key handlers read it to convert between pixel
@@ -191,10 +205,61 @@ struct SlashMenu {
     highlighted_item: usize,
 }
 
-/// The editor of one page: owns the page, the cursor and the selection.
+/// One choice of the `/` menu: a block type, or a new sub-page (which the
+/// workspace creates, so it isn't a plain block type).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum SlashMenuItem {
+    /// Turn the block into this type, or add one below.
+    Block(BlockKind),
+    /// Create a sub-page here and open it.
+    NewPage,
+}
+
+impl SlashMenuItem {
+    /// Every item, in menu order: "Page" comes right after "Text", as in
+    /// Notion.
+    fn all() -> Vec<SlashMenuItem> {
+        let mut items: Vec<SlashMenuItem> = BlockKind::MENU
+            .into_iter()
+            .map(SlashMenuItem::Block)
+            .collect();
+        items.insert(1, SlashMenuItem::NewPage);
+        items
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            SlashMenuItem::Block(kind) => kind.label(),
+            SlashMenuItem::NewPage => "Page",
+        }
+    }
+
+    fn keywords(self) -> &'static str {
+        match self {
+            SlashMenuItem::Block(kind) => kind.keywords(),
+            SlashMenuItem::NewPage => "page subpage document",
+        }
+    }
+
+    /// The Markdown shortcut shown on the right of the item, if any.
+    fn shortcut_hint(self) -> &'static str {
+        match self {
+            SlashMenuItem::Block(kind) => kind.markdown_shortcut().unwrap_or_default(),
+            SlashMenuItem::NewPage => "",
+        }
+    }
+}
+
+/// The editor window: owns the workspace, the navigation history, and the
+/// cursor and selection in the open page.
 pub struct Editor {
-    /// The document being edited. Every change goes through its methods.
-    page: Page,
+    /// Every page. The open page is changed through
+    /// [`Workspace::edit_page`] only (see [`Editor::edit_page`]).
+    workspace: Workspace,
+    /// Pages visited in this window; its current page is the open page.
+    history: NavigationHistory,
+    /// Pages whose sub-pages are shown in the sidebar.
+    expanded_in_sidebar: HashSet<DocumentId>,
     /// Tells whether the editor has keyboard focus.
     focus_handle: FocusHandle,
     /// Where the cursor is (block + byte offset).
@@ -219,11 +284,23 @@ pub struct Editor {
 }
 
 impl Editor {
-    /// Creates an editor for `page`, with the cursor at the end of the title.
-    pub fn new(page: Page, cx: &mut Context<Self>) -> Self {
-        let caret = Caret::new(0, page.blocks[0].text.len());
+    /// Creates an editor showing `start_page` of `workspace`, with the cursor
+    /// at the end of its title.
+    ///
+    /// # Panics
+    ///
+    /// If `start_page` is not a page of `workspace`.
+    pub fn new(mut workspace: Workspace, start_page: DocumentId, cx: &mut Context<Self>) -> Self {
+        let title_length = workspace
+            .open_page(start_page)
+            .expect("the start page belongs to the workspace")
+            .title()
+            .len();
+        let caret = Caret::new(0, title_length);
         Self {
-            page,
+            workspace,
+            history: NavigationHistory::new(start_page),
+            expanded_in_sidebar: HashSet::new(),
             focus_handle: cx.focus_handle(),
             caret,
             selection_anchor: caret.offset,
@@ -238,9 +315,24 @@ impl Editor {
 
     // --- State helpers ------------------------------------------------------
 
+    /// The open page.
+    fn page(&self) -> &Page {
+        self.workspace
+            .page(self.history.current_page())
+            .expect("the open page is the most recently used, so it stays loaded")
+    }
+
+    /// Changes the open page through the workspace, which then updates its
+    /// index (titles and sub-pages shown in the sidebar and page blocks).
+    fn edit_page<R>(&mut self, edit: impl FnOnce(&mut Page) -> R) -> R {
+        self.workspace
+            .edit_page(self.history.current_page(), edit)
+            .expect("the open page belongs to the workspace")
+    }
+
     /// Text of the block that holds the cursor.
     fn caret_block_text(&self) -> &str {
-        &self.page.blocks[self.caret.block].text
+        &self.page().blocks[self.caret.block].text
     }
 
     /// Selected byte range in the cursor's block (empty if no selection).
@@ -284,14 +376,14 @@ impl Editor {
     fn previous_text_block(&self, block_index: usize) -> Option<usize> {
         (0..block_index)
             .rev()
-            .find(|&index| self.page.blocks[index].kind.has_text())
+            .find(|&index| self.page().blocks[index].kind.has_text())
     }
 
     /// Nearest block below `block_index` that can hold the cursor (skips
     /// dividers).
     fn next_text_block(&self, block_index: usize) -> Option<usize> {
-        (block_index + 1..self.page.blocks.len())
-            .find(|&index| self.page.blocks[index].kind.has_text())
+        (block_index + 1..self.page().blocks.len())
+            .find(|&index| self.page().blocks[index].kind.has_text())
     }
 
     /// Deletes the selected text. Returns `true` if there was a selection.
@@ -300,7 +392,10 @@ impl Editor {
         if selected_range.is_empty() {
             return false;
         }
-        if let Some(caret) = self.page.replace_text(self.caret.block, selected_range, "") {
+        let caret_block = self.caret.block;
+        if let Some(caret) =
+            self.edit_page(|page| page.replace_text(caret_block, selected_range, ""))
+        {
             self.caret = caret;
         }
         self.selection_anchor = self.caret.offset;
@@ -319,7 +414,7 @@ impl Editor {
             let offset = previous_boundary(self.caret_block_text(), self.caret.offset);
             self.set_caret(Caret::new(self.caret.block, offset), cx);
         } else if let Some(previous_index) = self.previous_text_block(self.caret.block) {
-            let end = self.page.blocks[previous_index].text.len();
+            let end = self.page().blocks[previous_index].text.len();
             self.set_caret(Caret::new(previous_index, end), cx);
         }
     }
@@ -494,15 +589,16 @@ impl Editor {
         if self.delete_selection() {
             // The selection was the thing to delete.
         } else if self.caret.offset == 0 {
-            match self.page.backspace_at_start(self.caret.block) {
+            let caret_block = self.caret.block;
+            match self.edit_page(|page| page.backspace_at_start(caret_block)) {
                 Some(new_caret) => self.caret = new_caret,
                 None => return,
             }
         } else {
             let start = previous_boundary(self.caret_block_text(), self.caret.offset);
+            let caret = self.caret;
             if let Some(new_caret) =
-                self.page
-                    .replace_text(self.caret.block, start..self.caret.offset, "")
+                self.edit_page(|page| page.replace_text(caret.block, start..caret.offset, ""))
             {
                 self.caret = new_caret;
             }
@@ -514,15 +610,16 @@ impl Editor {
         if self.delete_selection() {
             // The selection was the thing to delete.
         } else if self.caret.offset == self.caret_block_text().len() {
-            match self.page.delete_at_end(self.caret.block) {
+            let caret_block = self.caret.block;
+            match self.edit_page(|page| page.delete_at_end(caret_block)) {
                 Some(new_caret) => self.caret = new_caret,
                 None => return,
             }
         } else {
             let end = next_boundary(self.caret_block_text(), self.caret.offset);
+            let caret = self.caret;
             if let Some(new_caret) =
-                self.page
-                    .replace_text(self.caret.block, self.caret.offset..end, "")
+                self.edit_page(|page| page.replace_text(caret.block, caret.offset..end, ""))
             {
                 self.caret = new_caret;
             }
@@ -535,7 +632,8 @@ impl Editor {
             return self.confirm_slash_menu(None, cx);
         }
         self.delete_selection();
-        let new_caret = self.page.split(self.caret);
+        let caret = self.caret;
+        let new_caret = self.edit_page(|page| page.split(caret));
         self.set_caret(new_caret, cx);
     }
 
@@ -569,14 +667,16 @@ impl Editor {
     }
 
     fn toggle_todo(&mut self, _: &ToggleTodo, _: &mut Window, cx: &mut Context<Self>) {
-        self.page.toggle_todo(self.caret.block);
+        let caret_block = self.caret.block;
+        self.edit_page(|page| page.toggle_todo(caret_block));
         cx.notify();
     }
 
     /// "Turn into…" shortcuts (Cmd+Option+0…7). The cursor stays in place,
     /// except for a divider, which sends it to the new paragraph below.
     fn turn_into(&mut self, new_kind: BlockKind, cx: &mut Context<Self>) {
-        match self.page.turn_into(self.caret.block, new_kind) {
+        let caret_block = self.caret.block;
+        match self.edit_page(|page| page.turn_into(caret_block, new_kind)) {
             Some(new_caret) if new_kind == BlockKind::Divider => self.set_caret(new_caret, cx),
             Some(_) => cx.notify(),
             // The title can't change type: nothing happened.
@@ -593,6 +693,60 @@ impl Editor {
         window.show_character_palette();
     }
 
+    // --- Pages and navigation ------------------------------------------------
+
+    /// Opens a page from anywhere (sidebar, page block, breadcrumb) and adds
+    /// it to the history. Does nothing for an unknown page.
+    fn open_page(&mut self, page_id: DocumentId, cx: &mut Context<Self>) {
+        if self.workspace.open_page(page_id).is_none() {
+            return;
+        }
+        self.history.visit(page_id);
+        self.show_current_page(cx);
+    }
+
+    fn go_back(&mut self, _: &GoBack, _: &mut Window, cx: &mut Context<Self>) {
+        if self.history.go_back().is_some() {
+            self.show_current_page(cx);
+        }
+    }
+
+    fn go_forward(&mut self, _: &GoForward, _: &mut Window, cx: &mut Context<Self>) {
+        if self.history.go_forward().is_some() {
+            self.show_current_page(cx);
+        }
+    }
+
+    /// Shows the history's current page: loads it if the workspace released
+    /// it, unfolds its ancestors in the sidebar, scrolls to the top, and puts
+    /// the cursor at the end of the title.
+    fn show_current_page(&mut self, cx: &mut Context<Self>) {
+        let page_id = self.history.current_page();
+        self.workspace.open_page(page_id);
+        self.expanded_in_sidebar
+            .extend(self.workspace.ancestors(page_id));
+        self.slash_menu = None;
+        self.is_selecting = false;
+        self.scroll_handle.set_offset(point(px(0.), px(0.)));
+        let title_end = self.page().title().len();
+        self.set_caret(Caret::new(0, title_end), cx);
+    }
+
+    /// `/page`: creates an empty sub-page at `block_index` of the open page
+    /// and opens it, ready for its title.
+    fn create_sub_page(&mut self, block_index: usize, cx: &mut Context<Self>) {
+        let parent_id = self.history.current_page();
+        if let Some(sub_page_id) = self.workspace.create_sub_page(parent_id, block_index, "") {
+            self.open_page(sub_page_id, cx);
+        }
+    }
+
+    /// The sidebar's "+" button: creates an empty top-level page and opens it.
+    fn create_top_level_page(&mut self, cx: &mut Context<Self>) {
+        let page_id = self.workspace.create_page("");
+        self.open_page(page_id, cx);
+    }
+
     // --- The `/` menu ---------------------------------------------------------
     //
     // Typing `/` opens a menu of block types. Typing more letters filters it
@@ -605,15 +759,15 @@ impl Editor {
             .get(slash_menu.slash_offset + 1..self.caret.offset)
     }
 
-    /// Block types matching the current query, in menu order.
-    fn slash_menu_items(&self) -> Vec<BlockKind> {
+    /// Menu items matching the current query, in menu order.
+    fn slash_menu_items(&self) -> Vec<SlashMenuItem> {
         let query = self.slash_menu_query().unwrap_or("").to_lowercase();
-        BlockKind::MENU
+        SlashMenuItem::all()
             .into_iter()
-            .filter(|kind| {
+            .filter(|item| {
                 query.is_empty()
-                    || kind.label().to_lowercase().contains(&query)
-                    || kind.keywords().contains(&query)
+                    || item.label().to_lowercase().contains(&query)
+                    || item.keywords().contains(&query)
             })
             .collect()
     }
@@ -641,29 +795,36 @@ impl Editor {
 
     /// Applies the chosen menu item (`clicked_item`, or the highlighted one).
     /// The `/query` text is removed; an empty block changes type, a block with
-    /// text gets a new block of that type below it (as in Notion).
+    /// text gets a new block of that type below it (as in Notion). "Page"
+    /// creates a sub-page there and opens it.
     fn confirm_slash_menu(&mut self, clicked_item: Option<usize>, cx: &mut Context<Self>) {
         let items = self.slash_menu_items();
         let Some(slash_menu) = self.slash_menu.take() else {
             return;
         };
-        let Some(&chosen_kind) = items.get(clicked_item.unwrap_or(slash_menu.highlighted_item))
+        let Some(&chosen_item) = items.get(clicked_item.unwrap_or(slash_menu.highlighted_item))
         else {
             return;
         };
         let block_index = slash_menu.block_index;
-        self.page
-            .replace_text(block_index, slash_menu.slash_offset..self.caret.offset, "");
-        let caret_after_change = if self.page.blocks[block_index].text.is_empty() {
-            match self.page.turn_into(block_index, chosen_kind) {
-                Some(new_caret) if chosen_kind == BlockKind::Divider => Some(new_caret),
-                Some(_) => Some(Caret::new(block_index, 0)),
-                // An empty title can't change type: add the block below it.
-                None => self.page.insert_block_after(block_index, chosen_kind),
-            }
-        } else {
-            self.page.insert_block_after(block_index, chosen_kind)
+        let query_range = slash_menu.slash_offset..self.caret.offset;
+        self.edit_page(|page| page.replace_text(block_index, query_range, ""));
+        let chosen_kind = match chosen_item {
+            SlashMenuItem::Block(kind) => kind,
+            SlashMenuItem::NewPage => return self.create_sub_page(block_index, cx),
         };
+        let caret_after_change = self.edit_page(|page| {
+            if page.blocks[block_index].text.is_empty() {
+                match page.turn_into(block_index, chosen_kind) {
+                    Some(new_caret) if chosen_kind == BlockKind::Divider => Some(new_caret),
+                    Some(_) => Some(Caret::new(block_index, 0)),
+                    // An empty title can't change type: add the block below it.
+                    None => page.insert_block_after(block_index, chosen_kind),
+                }
+            } else {
+                page.insert_block_after(block_index, chosen_kind)
+            }
+        });
         // Whatever happened, the `/query` text is gone: put the cursor where
         // the core says, or back where the `/` was.
         let fallback = Caret::new(block_index, slash_menu.slash_offset);
@@ -691,7 +852,7 @@ impl Editor {
             .index_for_position(point(position.x, clamped_y))
             .unwrap_or_else(|closest_offset| closest_offset);
         // An empty block shows placeholder text: clamp to the real text.
-        offset.min(self.page.blocks[block_index].text.len())
+        offset.min(self.page().blocks[block_index].text.len())
     }
 
     /// Mouse press on a block: 1 click places the cursor (Shift extends the
@@ -704,12 +865,12 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus_handle);
-        if !self.page.blocks[block_index].kind.has_text() {
+        if !self.page().blocks[block_index].kind.has_text() {
             return;
         }
         let clicked_offset = self.offset_at_position(block_index, event.position);
-        let text = &self.page.blocks[block_index].text;
         self.is_selecting = true;
+        let text = &self.page().blocks[block_index].text;
         match event.click_count {
             2 => {
                 let word_start = previous_word_start(text, next_boundary(text, clicked_offset));
@@ -753,16 +914,16 @@ impl Editor {
     ) {
         window.focus(&self.focus_handle);
         let last_block = self
-            .page
+            .page()
             .blocks
             .last()
             .expect("a page always has its title");
         let last_is_empty_paragraph =
             last_block.kind == BlockKind::Paragraph && last_block.text.is_empty();
         if !last_is_empty_paragraph {
-            self.page.blocks.push(Block::new(BlockKind::Paragraph, ""));
+            self.edit_page(|page| page.blocks.push(Block::new(BlockKind::Paragraph, "")));
         }
-        self.set_caret(Caret::new(self.page.blocks.len() - 1, 0), cx);
+        self.set_caret(Caret::new(self.page().blocks.len() - 1, 0), cx);
     }
 
     // --- Drawing -------------------------------------------------------------
@@ -777,9 +938,12 @@ impl Editor {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let block = &self.page.blocks[block_index];
+        let block = &self.page().blocks[block_index];
         let kind = block.kind;
 
+        if let BlockKind::Page { page: sub_page } = kind {
+            return self.render_page_block(block_index, sub_page, cx);
+        }
         if kind == BlockKind::Divider {
             return div()
                 .py(px(11.))
@@ -904,6 +1068,57 @@ impl Editor {
             .into_any_element()
     }
 
+    /// A sub-page, drawn as its icon and title (read from the workspace
+    /// index, so renaming the sub-page updates it at once). Clicking it opens
+    /// the sub-page. The cursor never stops here: arrows skip it.
+    fn render_page_block(
+        &self,
+        block_index: usize,
+        sub_page: DocumentId,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let sub_page_info = self.workspace.info(sub_page);
+        let title =
+            displayed_title(sub_page_info.map_or("", |info| info.title.as_str())).to_string();
+        let metrics = theme::metrics(BlockKind::Page { page: sub_page });
+        div()
+            .id(("block", block_index))
+            .pt(metrics.space_above + px(1.))
+            .pb(px(1.))
+            .child(
+                div()
+                    .id(("page-link", block_index))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .rounded(px(4.))
+                    .text_size(metrics.font_size)
+                    .line_height(metrics.line_height)
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(|style| style.bg(theme::hover()))
+                    .child(
+                        div()
+                            .w(px(theme::MARKER_WIDTH))
+                            .flex_none()
+                            .flex()
+                            .justify_center()
+                            .child(displayed_icon(sub_page_info)),
+                    )
+                    .child(
+                        div()
+                            .font_weight(FontWeight::MEDIUM)
+                            .border_b_1()
+                            .border_color(theme::border())
+                            .child(title),
+                    )
+                    .on_click(cx.listener(move |editor, _, window, cx| {
+                        window.focus(&editor.focus_handle);
+                        editor.open_page(sub_page, cx);
+                    })),
+            )
+            .into_any_element()
+    }
+
     /// Left gutter of a block: bullet, number, checkbox, toggle arrow or
     /// callout icon. `None` for block types without one.
     fn render_marker(
@@ -926,7 +1141,7 @@ impl Editor {
             BlockKind::Bulleted => Some(gutter().child("•").into_any_element()),
             BlockKind::Numbered => Some(
                 gutter()
-                    .child(format!("{}.", self.page.list_number(block_index)))
+                    .child(format!("{}.", self.page().list_number(block_index)))
                     .into_any_element(),
             ),
             BlockKind::Todo { checked } => Some(
@@ -950,7 +1165,8 @@ impl Editor {
             | BlockKind::Heading3
             | BlockKind::Heading4
             | BlockKind::Quote
-            | BlockKind::Divider => None,
+            | BlockKind::Divider
+            | BlockKind::Page { .. } => None,
         }
     }
 
@@ -989,7 +1205,7 @@ impl Editor {
                 cx.listener(move |editor, _, _, cx| {
                     // Ticking the box must not also move the cursor.
                     cx.stop_propagation();
-                    editor.page.toggle_todo(block_index);
+                    editor.edit_page(|page| page.toggle_todo(block_index));
                     cx.notify();
                 }),
             )
@@ -1028,7 +1244,7 @@ impl Editor {
                 self.slash_menu_items()
                     .into_iter()
                     .enumerate()
-                    .map(|(item_index, kind)| {
+                    .map(|(item_index, item)| {
                         div()
                             .id(("slash-item", item_index))
                             .mx(px(4.))
@@ -1042,12 +1258,12 @@ impl Editor {
                                 item.bg(theme::hover())
                             })
                             .hover(|style| style.bg(theme::hover()))
-                            .child(kind.label())
+                            .child(item.label())
                             .child(
                                 div()
                                     .text_size(px(12.))
                                     .text_color(theme::text_muted())
-                                    .child(kind.markdown_shortcut().unwrap_or_default()),
+                                    .child(item.shortcut_hint()),
                             )
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -1107,6 +1323,19 @@ fn text_runs(
         .collect()
 }
 
+/// The title shown for a document: "Untitled" when it has none, as in
+/// Notion.
+fn displayed_title(title: &str) -> &str {
+    if title.is_empty() { "Untitled" } else { title }
+}
+
+/// The icon shown for a page: its emoji, or a page sign when it has none.
+fn displayed_icon(info: Option<&DocumentInfo>) -> SharedString {
+    info.and_then(|info| info.icon.clone())
+        .unwrap_or_else(|| "📄".to_string())
+        .into()
+}
+
 /// Grey hint shown in an empty block. Only the title always shows one;
 /// other blocks show it only when they hold the cursor, like Notion.
 fn placeholder(kind: BlockKind, has_caret: bool) -> &'static str {
@@ -1123,7 +1352,7 @@ fn placeholder(kind: BlockKind, has_caret: bool) -> &'static str {
         BlockKind::Toggle => "Toggle",
         BlockKind::Quote => "Quote",
         BlockKind::Callout => "Type something…",
-        BlockKind::Divider => "",
+        BlockKind::Divider | BlockKind::Page { .. } => "",
     }
 }
 
@@ -1213,17 +1442,16 @@ impl EntityInputHandler for Editor {
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range());
         // The core refuses text in blocks that can't hold any: nothing to do.
+        let caret_block = self.caret.block;
         let Some(caret_after_typing) =
-            self.page
-                .replace_text(self.caret.block, range.clone(), new_text)
+            self.edit_page(|page| page.replace_text(caret_block, range.clone(), new_text))
         else {
             return;
         };
         // Markdown shortcuts are checked after every insertion: the core only
         // reacts to an exact shortcut (`# `, `---`…) at the start of a paragraph.
         let new_caret = self
-            .page
-            .apply_markdown_shortcut(caret_after_typing)
+            .edit_page(|page| page.apply_markdown_shortcut(caret_after_typing))
             .unwrap_or(caret_after_typing);
         if new_text == "/" {
             self.slash_menu = Some(SlashMenu {
@@ -1245,15 +1473,15 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.page.blocks[self.caret.block].kind.has_text() {
+        if !self.page().blocks[self.caret.block].kind.has_text() {
             return;
         }
         let range = range_utf16
             .map(|utf16_range| self.range_from_utf16(&utf16_range))
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range());
-        self.page
-            .replace_text(self.caret.block, range.clone(), new_text);
+        let caret_block = self.caret.block;
+        self.edit_page(|page| page.replace_text(caret_block, range.clone(), new_text));
         self.marked_range =
             (!new_text.is_empty()).then(|| range.start..range.start + new_text.len());
 
@@ -1313,21 +1541,18 @@ impl Focusable for Editor {
 /// Builds the whole window content on every frame.
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let block_count = self.page.blocks.len();
+        let block_count = self.page().blocks.len();
         *self.block_layouts.borrow_mut() = vec![None; block_count];
         let editor_focused = self.focus_handle.is_focused(window);
         let blocks: Vec<_> = (0..block_count)
             .map(|block_index| self.render_block(block_index, editor_focused, window, cx))
             .collect();
-        let page_title = match self.page.title() {
-            "" => "Untitled".to_string(),
-            title => title.to_string(),
-        };
+        let page_icon = self.page().icon.clone();
 
         div()
             .size_full()
             .flex()
-            .flex_col()
+            .flex_row()
             .bg(theme::background())
             .text_color(theme::text())
             .key_context("Editor")
@@ -1356,6 +1581,8 @@ impl Render for Editor {
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::toggle_todo))
             .on_action(cx.listener(Self::show_character_palette))
+            .on_action(cx.listener(Self::go_back))
+            .on_action(cx.listener(Self::go_forward))
             .on_action(cx.listener(|editor, _: &TurnIntoText, _, cx| {
                 editor.turn_into(BlockKind::Paragraph, cx)
             }))
@@ -1383,46 +1610,51 @@ impl Render for Editor {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .child(
-                // Top bar. The left padding leaves room for the macOS window
-                // buttons (red, yellow, green), drawn over our content.
-                div()
-                    .h(px(40.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .pl(px(84.))
-                    .text_size(px(13.))
-                    .text_color(theme::text_muted())
-                    .child(page_title),
-            )
+            .child(self.render_sidebar(cx))
             .child(
                 div()
-                    .id("page-scroll")
                     .flex_1()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll_handle)
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(self.render_top_bar(cx))
                     .child(
-                        div().w_full().flex().justify_center().child(
-                            div()
-                                .w(px(theme::PAGE_WIDTH))
-                                .max_w_full()
-                                .px(px(24.))
-                                .pt(px(64.))
-                                .flex()
-                                .flex_col()
-                                .children(blocks)
-                                .child(
+                        div()
+                            .id("page-scroll")
+                            .flex_1()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll_handle)
+                            .child(
+                                div().w_full().flex().justify_center().child(
                                     div()
-                                        .id("page-tail")
-                                        .h(px(240.))
-                                        .cursor(CursorStyle::IBeam)
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(Self::on_tail_mouse_down),
+                                        .w(px(theme::PAGE_WIDTH))
+                                        .max_w_full()
+                                        .px(px(24.))
+                                        .pt(px(48.))
+                                        .flex()
+                                        .flex_col()
+                                        .when_some(page_icon, |page_column, icon| {
+                                            page_column.child(
+                                                div()
+                                                    .text_size(px(64.))
+                                                    .line_height(px(80.))
+                                                    .pb(px(8.))
+                                                    .child(icon),
+                                            )
+                                        })
+                                        .children(blocks)
+                                        .child(
+                                            div()
+                                                .id("page-tail")
+                                                .h(px(240.))
+                                                .cursor(CursorStyle::IBeam)
+                                                .on_mouse_down(
+                                                    MouseButton::Left,
+                                                    cx.listener(Self::on_tail_mouse_down),
+                                                ),
                                         ),
                                 ),
-                        ),
+                            ),
                     ),
             )
     }

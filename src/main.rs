@@ -4,14 +4,16 @@
 //! keyboard shortcuts, the macOS menu bar, and the main window. Everything
 //! else lives in modules:
 //!
-//! - [`editor`]: the block editor (input handling and drawing);
+//! - [`editor`]: the window: sidebar, top bar and block editor;
+//! - [`navigation`]: back and forward between pages;
 //! - [`theme`]: colors and typography (design tokens);
-//! - [`sample`]: the demo page shown at launch.
+//! - [`sample`]: the demo pages shown at launch.
 //!
 //! The editing rules themselves live in `atelier-core` (the core repository,
 //! next to this one).
 
 mod editor;
+mod navigation;
 mod sample;
 mod theme;
 
@@ -24,9 +26,9 @@ use gpui::{
 // App-level actions (see the note on `actions!` in editor.rs).
 actions!(atelier, [Quit]);
 
-/// Program entry point: builds the demo page, then starts GPUI's event loop.
+/// Program entry point: builds the demo pages, then starts GPUI's event loop.
 fn main() {
-    let page = sample::page_from_args();
+    let (workspace, start_page) = sample::workspace_from_args();
 
     // Everything below runs once the app has launched. The program ends when
     // the user quits (Cmd+Q, or closing the last window).
@@ -52,7 +54,7 @@ fn main() {
         })
         .detach();
 
-        let bounds = Bounds::centered(None, size(px(980.), px(760.)), cx);
+        let bounds = Bounds::centered(None, size(px(1200.), px(800.)), cx);
         let window = cx
             .open_window(
                 WindowOptions {
@@ -64,13 +66,13 @@ fn main() {
                         appears_transparent: true,
                         traffic_light_position: Some(point(px(14.), px(13.))),
                     }),
-                    window_min_size: Some(size(px(480.), px(360.))),
+                    window_min_size: Some(size(px(720.), px(480.))),
                     // Identifier used by Linux desktops (Wayland) to group
                     // windows and find the app icon.
                     app_id: Some("atelier".into()),
                     ..Default::default()
                 },
-                |_, cx| cx.new(|cx| Editor::new(page, cx)),
+                |_, cx| cx.new(|cx| Editor::new(workspace, start_page, cx)),
             )
             .expect("could not open the main window");
 

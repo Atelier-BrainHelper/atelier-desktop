@@ -23,6 +23,11 @@ pub fn text_muted() -> Hsla {
     rgb(0x91918e).into()
 }
 
+/// Unavailable controls, such as the back arrow with no page to go back to.
+pub fn text_disabled() -> Hsla {
+    rgba(0x37352f33).into()
+}
+
 /// Grey hint text in empty blocks.
 pub fn placeholder() -> Hsla {
     rgba(0x37352f47).into()
@@ -58,6 +63,17 @@ pub fn surface() -> Hsla {
     rgb(0xffffff).into()
 }
 
+/// Background of the sidebar: a light warm grey that sets it apart from the
+/// page.
+pub fn sidebar_background() -> Hsla {
+    rgb(0xf8f8f7).into()
+}
+
+/// Background of the open page's row in the sidebar.
+pub fn sidebar_selected() -> Hsla {
+    rgba(0x37352f14).into()
+}
+
 /// Background of callout blocks: a light warm grey, as in Notion.
 pub fn callout_background() -> Hsla {
     rgb(0xf1f1ef).into()
@@ -65,6 +81,8 @@ pub fn callout_background() -> Hsla {
 
 /// Width of the text column in pixels (Notion's default page width).
 pub const PAGE_WIDTH: f32 = 708.;
+/// Width of the sidebar in pixels.
+pub const SIDEBAR_WIDTH: f32 = 248.;
 /// Width of the left gutter holding bullets, numbers and checkboxes.
 pub const MARKER_WIDTH: f32 = 26.;
 
@@ -97,7 +115,8 @@ pub fn metrics(kind: BlockKind) -> BlockMetrics {
         | BlockKind::Toggle
         | BlockKind::Quote
         | BlockKind::Callout
-        | BlockKind::Divider => (16., 24., FontWeight::NORMAL, 3.),
+        | BlockKind::Divider
+        | BlockKind::Page { .. } => (16., 24., FontWeight::NORMAL, 3.),
     };
     BlockMetrics {
         font_size: px(font_size),
