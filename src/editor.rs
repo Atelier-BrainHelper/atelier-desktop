@@ -77,7 +77,8 @@ actions!(
 ///
 /// Later, every command will live in a single command registry (name,
 /// shortcut, icon) so that menus, the command palette and hover tooltips are
-/// generated from one place, as planned in `ARCHITECTURE.md`.
+/// generated from one place, as planned in `architecture/desktop-interface.md`
+/// (docs repository).
 pub fn bind_keys(cx: &mut App) {
     let (command_key, word_key) = if cfg!(target_os = "macos") {
         ("cmd", "alt")
