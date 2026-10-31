@@ -97,10 +97,16 @@ impl FrameIntervals {
                 format!("#{frame_number} {:.0} ms", interval.as_secs_f64() * 1000.)
             })
             .collect();
-        let late_details = if late_frames.is_empty() {
-            String::new()
-        } else {
-            format!(" ({})", late_frames.join(", "))
+        // The first few late frames are enough to see where it happened.
+        const LATE_FRAMES_SHOWN: usize = 5;
+        let late_details = match late_frames.len() {
+            0 => String::new(),
+            count if count <= LATE_FRAMES_SHOWN => format!(" ({})", late_frames.join(", ")),
+            count => format!(
+                " ({}, and {} more)",
+                late_frames[..LATE_FRAMES_SHOWN].join(", "),
+                count - LATE_FRAMES_SHOWN
+            ),
         };
         format!(
             "{} frames at about {:.0} Hz: average {average:.1} ms, worst {worst:.1} ms, {} late{late_details}",

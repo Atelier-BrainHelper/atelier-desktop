@@ -112,18 +112,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBindingContextPredicate::parse("Editor")
             .expect("the context name is valid")
             .into();
-    let keyboard_mapper = cx.keyboard_mapper().clone();
     // `true`: adapt the shortcut to the keyboard layout (see above).
     let shortcut = |keys: &str, action: Box<dyn Action>| {
-        KeyBinding::load(
-            keys,
-            action,
-            Some(editor_context.clone()),
-            true,
-            None,
-            keyboard_mapper.as_ref(),
-        )
-        .expect("the shortcuts below are valid")
+        KeyBinding::load(keys, action, Some(editor_context.clone()), true, None, cx)
+            .expect("the shortcuts below are valid")
     };
 
     let mut bindings = vec![
@@ -1130,7 +1122,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        window.focus(&self.focus_handle);
+        window.focus(&self.focus_handle, cx);
         if !self.page().blocks[block_index].kind.has_text() {
             return;
         }
@@ -1178,7 +1170,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        window.focus(&self.focus_handle);
+        window.focus(&self.focus_handle, cx);
         let last_block = self
             .page()
             .blocks
@@ -1299,7 +1291,7 @@ impl Editor {
         let block_count = self.page().blocks.len();
         let item_content = if item_index < block_count {
             let editor_focused = self.focus_handle.is_focused(window);
-            let block_element = self.render_block(item_index, editor_focused, window, cx);
+            let block_element = self.render_block(item_index, editor_focused, cx);
             if item_index == 0 {
                 div()
                     .pt(px(PAGE_TOP_PADDING))
@@ -1378,7 +1370,6 @@ impl Editor {
         &self,
         block_index: usize,
         editor_focused: bool,
-        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let block = &self.page().blocks[block_index];
@@ -1406,7 +1397,7 @@ impl Editor {
             (block.text.clone().into(), theme::text())
         };
 
-        let mut block_font = font(window.text_style().font_family.clone());
+        let mut block_font = font(theme::UI_FONT_FAMILY);
         block_font.weight = metrics.weight;
         let shows_real_text = has_caret && !block.text.is_empty();
         let runs = text_runs(
@@ -1570,7 +1561,7 @@ impl Editor {
                             .child(title),
                     )
                     .on_click(cx.listener(move |editor, _, window, cx| {
-                        window.focus(&editor.focus_handle);
+                        window.focus(&editor.focus_handle, cx);
                         editor.open_page(sub_page, cx);
                     })),
             )
@@ -1994,6 +1985,7 @@ impl Render for Editor {
             .flex_row()
             .bg(theme::background())
             .text_color(theme::text())
+            .font_family(theme::UI_FONT_FAMILY)
             .key_context("Editor")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::backspace))

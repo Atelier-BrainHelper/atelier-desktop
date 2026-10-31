@@ -101,7 +101,7 @@ impl Editor {
                             .hover(|style| style.bg(theme::hover()))
                             .child("+")
                             .on_click(cx.listener(|editor, _, window, cx| {
-                                window.focus(&editor.focus_handle);
+                                window.focus(&editor.focus_handle, cx);
                                 editor.create_top_level_page(cx);
                             })),
                     ),
@@ -177,7 +177,7 @@ impl Editor {
             .on_click(cx.listener(move |editor, _, window, cx| {
                 // Opening the menu must not also open the page.
                 cx.stop_propagation();
-                window.focus(&editor.focus_handle);
+                window.focus(&editor.focus_handle, cx);
                 editor.sidebar_menu = if has_open_menu { None } else { Some(page_id) };
                 cx.notify();
             }))
@@ -222,7 +222,7 @@ impl Editor {
             )
             .child(more_button)
             .on_click(cx.listener(move |editor, _, window, cx| {
-                window.focus(&editor.focus_handle);
+                window.focus(&editor.focus_handle, cx);
                 editor.open_page(page_id, cx);
             }))
             .into_any_element()
@@ -298,7 +298,7 @@ impl Editor {
                     .child(displayed_icon(info))
                     .child(title)
                     .on_click(cx.listener(move |editor, _, window, cx| {
-                        window.focus(&editor.focus_handle);
+                        window.focus(&editor.focus_handle, cx);
                         editor.open_page(page_id, cx);
                     }))
                     .into_any_element(),

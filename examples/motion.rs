@@ -25,9 +25,9 @@ use std::{
 };
 
 use gpui::{
-    App, Application, AssetSource, Bounds, Context, Hsla, MouseButton, PathBuilder, Render,
-    SharedString, Transformation, Window, WindowBounds, WindowOptions, canvas, div, point,
-    prelude::*, px, quad, radians, rgb, size, svg,
+    App, AssetSource, Bounds, Context, Hsla, MouseButton, PathBuilder, Render, SharedString,
+    Transformation, Window, WindowBounds, WindowOptions, canvas, div, point, prelude::*, px, quad,
+    radians, rgb, size, svg,
 };
 
 // --- Colors (prototype only) ---------------------------------------------------
@@ -841,7 +841,7 @@ impl AssetSource for PrototypeAssets {
 
 fn main() {
     let autoplay = std::env::args().any(|arg| arg == "--autoplay");
-    Application::new()
+    gpui_platform::application()
         .with_assets(PrototypeAssets)
         .run(move |cx: &mut App| {
             let bounds = Bounds::centered(None, size(px(1164.), px(620.)), cx);
@@ -861,17 +861,17 @@ fn main() {
                     .update(cx, |_, _, cx| cx.entity())
                     .expect("the window just opened");
                 cx.spawn(async move |cx| {
-                    for step_number in 0.. {
+                    // Plays every animation in turn, until the app quits.
+                    let mut step_number = 0;
+                    loop {
                         cx.background_executor()
                             .timer(Duration::from_millis(750))
                             .await;
-                        let updated = prototype.update(cx, |prototype, cx| {
+                        prototype.update(cx, |prototype, cx| {
                             prototype.autoplay_step(step_number);
                             cx.notify();
                         });
-                        if updated.is_err() {
-                            break;
-                        }
+                        step_number += 1;
                     }
                 })
                 .detach();

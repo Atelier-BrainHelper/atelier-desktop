@@ -8,6 +8,10 @@
 use atelier_core::BlockKind;
 use gpui::{FontWeight, Hsla, Pixels, px, rgb, rgba};
 
+/// The font of the whole interface and of page text, shipped with the app
+/// (see the `fonts` module).
+pub const UI_FONT_FAMILY: &str = "Inter";
+
 /// Window background.
 pub fn background() -> Hsla {
     rgb(0xffffff).into()
