@@ -539,22 +539,24 @@ fn main() {
             _ => {}
         }
     }
-    gpui_platform::application().run(move |cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(1200.), px(800.)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                ..Default::default()
-            },
-            |_, cx| {
-                cx.new(|_| {
-                    let mut board = Whiteboard::new(stress_strokes, pan_test);
-                    board.camera.zoom = start_zoom;
-                    board
-                })
-            },
-        )
-        .expect("could not open the window");
-        cx.activate(true);
-    });
+    gpui_platform::application()
+        .with_quit_mode(gpui::QuitMode::LastWindowClosed)
+        .run(move |cx: &mut App| {
+            let bounds = Bounds::centered(None, size(px(1200.), px(800.)), cx);
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    ..Default::default()
+                },
+                |_, cx| {
+                    cx.new(|_| {
+                        let mut board = Whiteboard::new(stress_strokes, pan_test);
+                        board.camera.zoom = start_zoom;
+                        board
+                    })
+                },
+            )
+            .expect("could not open the window");
+            cx.activate(true);
+        });
 }

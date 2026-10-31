@@ -23,7 +23,7 @@ mod theme;
 
 use editor::Editor;
 use gpui::{
-    App, Bounds, Focusable, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds,
+    App, Bounds, Focusable, KeyBinding, Menu, MenuItem, QuitMode, TitlebarOptions, WindowBounds,
     WindowOptions, actions, point, prelude::*, px, size,
 };
 
@@ -37,61 +37,56 @@ fn main() {
 
     // Everything below runs once the app has launched. The program ends when
     // the user quits (Cmd+Q, or closing the last window).
-    gpui_platform::application().run(move |cx: &mut App| {
-        fonts::load_bundled_fonts(cx);
-        bind_all_keys(cx);
-        // Shortcuts depend on the keyboard layout (see `editor::bind_keys`):
-        // switching from AZERTY to QWERTY, for example, registers them again.
-        cx.on_keyboard_layout_change(|cx| {
-            cx.clear_key_bindings();
+    // Closing the last window quits the app (macOS apps usually keep
+    // running; we will revisit this once there are several windows).
+    gpui_platform::application()
+        .with_quit_mode(QuitMode::LastWindowClosed)
+        .run(move |cx: &mut App| {
+            fonts::load_bundled_fonts(cx);
             bind_all_keys(cx);
-        })
-        .detach();
-        cx.on_action(|_: &Quit, cx| cx.quit());
-        cx.set_menus(vec![Menu {
-            name: "Atelier".into(),
-            items: vec![MenuItem::action("Quit Atelier", Quit)],
-            disabled: false,
-        }]);
-        // Closing the last window quits the app (macOS apps usually keep
-        // running; we will revisit this once there are several windows).
-        cx.on_window_closed(|cx, _closed_window| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
-
-        let bounds = Bounds::centered(None, size(px(1200.), px(800.)), cx);
-        let window = cx
-            .open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    // Transparent title bar: our content goes up to the top
-                    // edge of the window, like Notion or Arc.
-                    titlebar: Some(TitlebarOptions {
-                        title: Some("Atelier".into()),
-                        appears_transparent: true,
-                        traffic_light_position: Some(point(px(14.), px(13.))),
-                    }),
-                    window_min_size: Some(size(px(720.), px(480.))),
-                    // Identifier used by Linux desktops (Wayland) to group
-                    // windows and find the app icon.
-                    app_id: Some("atelier".into()),
-                    ..Default::default()
-                },
-                |_, cx| cx.new(|cx| Editor::new(workspace, start_page, cx)),
-            )
-            .expect("could not open the main window");
-
-        window
-            .update(cx, |editor, window, cx| {
-                let focus_handle = editor.focus_handle(cx);
-                window.focus(&focus_handle, cx);
-                cx.activate(true);
+            // Shortcuts depend on the keyboard layout (see `editor::bind_keys`):
+            // switching from AZERTY to QWERTY, for example, registers them again.
+            cx.on_keyboard_layout_change(|cx| {
+                cx.clear_key_bindings();
+                bind_all_keys(cx);
             })
-            .expect("the main window closed during startup");
-    });
+            .detach();
+            cx.on_action(|_: &Quit, cx| cx.quit());
+            cx.set_menus(vec![Menu {
+                name: "Atelier".into(),
+                items: vec![MenuItem::action("Quit Atelier", Quit)],
+                disabled: false,
+            }]);
+            let bounds = Bounds::centered(None, size(px(1200.), px(800.)), cx);
+            let window = cx
+                .open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(bounds)),
+                        // Transparent title bar: our content goes up to the top
+                        // edge of the window, like Notion or Arc.
+                        titlebar: Some(TitlebarOptions {
+                            title: Some("Atelier".into()),
+                            appears_transparent: true,
+                            traffic_light_position: Some(point(px(14.), px(13.))),
+                        }),
+                        window_min_size: Some(size(px(720.), px(480.))),
+                        // Identifier used by Linux desktops (Wayland) to group
+                        // windows and find the app icon.
+                        app_id: Some("atelier".into()),
+                        ..Default::default()
+                    },
+                    |_, cx| cx.new(|cx| Editor::new(workspace, start_page, cx)),
+                )
+                .expect("could not open the main window");
+
+            window
+                .update(cx, |editor, window, cx| {
+                    let focus_handle = editor.focus_handle(cx);
+                    window.focus(&focus_handle, cx);
+                    cx.activate(true);
+                })
+                .expect("the main window closed during startup");
+        });
 }
 
 /// Registers every keyboard shortcut of the app: the editor's, then Quit.

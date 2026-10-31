@@ -77,23 +77,25 @@ impl Render for FontCheck {
 }
 
 fn main() {
-    gpui_platform::application().run(|cx: &mut App| {
-        let fonts = BUNDLED_FONTS
-            .iter()
-            .map(|bytes| std::borrow::Cow::Borrowed(*bytes))
-            .collect();
-        cx.text_system()
-            .add_fonts(fonts)
-            .expect("the bundled fonts are valid font files");
-        let bounds = Bounds::centered(None, size(px(980.), px(820.)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                ..Default::default()
-            },
-            |_, cx| cx.new(|_| FontCheck),
-        )
-        .expect("could not open the window");
-        cx.activate(true);
-    });
+    gpui_platform::application()
+        .with_quit_mode(gpui::QuitMode::LastWindowClosed)
+        .run(|cx: &mut App| {
+            let fonts = BUNDLED_FONTS
+                .iter()
+                .map(|bytes| std::borrow::Cow::Borrowed(*bytes))
+                .collect();
+            cx.text_system()
+                .add_fonts(fonts)
+                .expect("the bundled fonts are valid font files");
+            let bounds = Bounds::centered(None, size(px(980.), px(820.)), cx);
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    ..Default::default()
+                },
+                |_, cx| cx.new(|_| FontCheck),
+            )
+            .expect("could not open the window");
+            cx.activate(true);
+        });
 }

@@ -842,6 +842,7 @@ impl AssetSource for PrototypeAssets {
 fn main() {
     let autoplay = std::env::args().any(|arg| arg == "--autoplay");
     gpui_platform::application()
+        .with_quit_mode(gpui::QuitMode::LastWindowClosed)
         .with_assets(PrototypeAssets)
         .run(move |cx: &mut App| {
             let bounds = Bounds::centered(None, size(px(1164.), px(620.)), cx);
