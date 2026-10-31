@@ -8,12 +8,14 @@
 //! - [`navigation`]: back and forward between pages;
 //! - [`theme`]: colors and typography (design tokens);
 //! - [`sample`]: the demo pages shown at launch, and big generated ones;
-//! - [`perf`]: timings printed with `--timings`.
+//! - [`perf`]: timings printed with `--timings`;
+//! - [`fonts`]: the fonts shipped with the app.
 //!
 //! The editing rules themselves live in `atelier-core` (the core repository,
 //! next to this one).
 
 mod editor;
+mod fonts;
 mod navigation;
 mod perf;
 mod sample;
@@ -21,7 +23,7 @@ mod theme;
 
 use editor::Editor;
 use gpui::{
-    App, Application, Bounds, Focusable, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds,
+    App, Bounds, Focusable, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds,
     WindowOptions, actions, point, prelude::*, px, size,
 };
 
@@ -35,7 +37,8 @@ fn main() {
 
     // Everything below runs once the app has launched. The program ends when
     // the user quits (Cmd+Q, or closing the last window).
-    Application::new().run(move |cx: &mut App| {
+    gpui_platform::application().run(move |cx: &mut App| {
+        fonts::load_bundled_fonts(cx);
         bind_all_keys(cx);
         // Shortcuts depend on the keyboard layout (see `editor::bind_keys`):
         // switching from AZERTY to QWERTY, for example, registers them again.
@@ -48,10 +51,11 @@ fn main() {
         cx.set_menus(vec![Menu {
             name: "Atelier".into(),
             items: vec![MenuItem::action("Quit Atelier", Quit)],
+            disabled: false,
         }]);
         // Closing the last window quits the app (macOS apps usually keep
         // running; we will revisit this once there are several windows).
-        cx.on_window_closed(|cx| {
+        cx.on_window_closed(|cx, _closed_window| {
             if cx.windows().is_empty() {
                 cx.quit();
             }
@@ -82,7 +86,8 @@ fn main() {
 
         window
             .update(cx, |editor, window, cx| {
-                window.focus(&editor.focus_handle(cx));
+                let focus_handle = editor.focus_handle(cx);
+                window.focus(&focus_handle, cx);
                 cx.activate(true);
             })
             .expect("the main window closed during startup");

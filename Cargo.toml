@@ -14,9 +14,14 @@ path = "src/main.rs"
 # The core, cloned next to this repository (see ADR 0002 in the docs
 # repository). It will point to a tagged git version once we release.
 atelier-core = { path = "../core" }
-# `runtime_shaders`: Metal shaders are compiled at launch, so the full Xcode
-# is not needed (the Command Line Tools are enough).
-gpui = { version = "0.2.2", features = ["runtime_shaders"] }
+# GPUI from Zed's repository, pinned to one commit: the last release on
+# crates.io (0.2.2, October 2025) draws the macOS system font with clipped
+# glyphs, fixed in Zed since. `gpui_platform` provides the window system of
+# each OS (macOS, Windows, Linux). `font-kit`: the macOS text system; without
+# it, no text is drawn at all. `runtime_shaders`: Metal shaders are compiled
+# at launch, so the full Xcode is not needed.
+gpui = { version = "0.2.2", git = "https://github.com/zed-industries/zed", rev = "ba63a022c9a22ca66d68ef2a8f0bb9b5b0a9984d" }
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "ba63a022c9a22ca66d68ef2a8f0bb9b5b0a9984d", features = ["font-kit", "runtime_shaders"] }
 unicode-segmentation = "1.12"
 
 # Dependencies (GPUI) are optimized even in debug builds, so the app stays
