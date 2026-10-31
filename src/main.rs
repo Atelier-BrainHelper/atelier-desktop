@@ -7,13 +7,15 @@
 //! - [`editor`]: the window: sidebar, top bar and block editor;
 //! - [`navigation`]: back and forward between pages;
 //! - [`theme`]: colors and typography (design tokens);
-//! - [`sample`]: the demo pages shown at launch.
+//! - [`sample`]: the demo pages shown at launch, and big generated ones;
+//! - [`perf`]: timings printed with `--timings`.
 //!
 //! The editing rules themselves live in `atelier-core` (the core repository,
 //! next to this one).
 
 mod editor;
 mod navigation;
+mod perf;
 mod sample;
 mod theme;
 
@@ -28,6 +30,7 @@ actions!(atelier, [Quit]);
 
 /// Program entry point: builds the demo pages, then starts GPUI's event loop.
 fn main() {
+    perf::start();
     let (workspace, start_page) = sample::workspace_from_args();
 
     // Everything below runs once the app has launched. The program ends when

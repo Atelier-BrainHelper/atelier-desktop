@@ -22,22 +22,23 @@
 
 mod sidebar;
 
-use std::{cell::RefCell, collections::HashSet, ops::Range, rc::Rc};
+use std::{cell::RefCell, collections::HashSet, ops::Range, rc::Rc, time::Instant};
 
 use atelier_core::{
-    Block, BlockKind, Caret, DocumentId, DocumentInfo, EditKind, Page, PageCaret, Workspace,
-    next_boundary, next_word_end, previous_boundary, previous_word_start,
+    Block, BlockId, BlockKind, Caret, DocumentId, DocumentInfo, EditKind, Page, PageCaret,
+    Workspace, next_boundary, next_word_end, previous_boundary, previous_word_start,
 };
 use gpui::{
     Action, AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler,
     EntityInputHandler, FocusHandle, Focusable, Font, FontWeight, Hsla, KeyBinding,
-    KeyBindingContextPredicate, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Point, ScrollHandle, SharedString, StrikethroughStyle, StyledText, TextLayout, TextRun,
-    UTF16Selection, UnderlineStyle, Window, actions, anchored, canvas, deferred, div, fill, font,
-    point, prelude::*, px, size,
+    KeyBindingContextPredicate, ListAlignment, ListState, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, StrikethroughStyle, StyledText,
+    TextLayout, TextRun, UTF16Selection, UnderlineStyle, Window, actions, anchored, canvas,
+    deferred, div, fill, font, list, point, prelude::*, px, size,
 };
 
 use crate::navigation::NavigationHistory;
+use crate::perf;
 use crate::theme;
 
 actions!(
@@ -200,6 +201,23 @@ pub fn bind_keys(cx: &mut App) {
 /// positions and text offsets.
 type BlockLayouts = Rc<RefCell<Vec<Option<TextLayout>>>>;
 
+/// How far beyond the visible area blocks are measured, in pixels: enough
+/// that the height of the page around the screen is known, so scrolling
+/// doesn't jump. Blocks are always drawn in the frame where they appear, so
+/// text never shows up late, even when scrolling fast.
+const BLOCK_LIST_OVERDRAW: f32 = 800.;
+
+/// Space between the top of the page and its icon or title.
+const PAGE_TOP_PADDING: f32 = 48.;
+
+/// Height of the empty area under the last block (a click there adds a
+/// paragraph).
+const PAGE_TAIL_HEIGHT: f32 = 240.;
+
+/// Margin kept between the cursor and the top or bottom edge of the page
+/// when the page scrolls to show it.
+const CARET_SCROLL_MARGIN: f32 = 40.;
+
 /// State of the `/` menu while it is open.
 struct SlashMenu {
     /// Block where `/` was typed.
@@ -283,11 +301,51 @@ pub struct Editor {
     is_selecting: bool,
     /// The `/` menu, when open.
     slash_menu: Option<SlashMenu>,
-    /// Layout of each block from the last frame.
+    /// The page whose "…" menu is open in the sidebar, if any.
+    sidebar_menu: Option<DocumentId>,
+    /// A measurement waiting for the next frame (see the `perf` module):
+    /// what is measured, and when it started.
+    pending_timing: Option<(&'static str, Instant)>,
+    /// Layout of each block drawn in the last frame (`None` for blocks off
+    /// screen, which are not laid out at all).
     block_layouts: BlockLayouts,
-    /// Scroll position of the page.
-    scroll_handle: ScrollHandle,
+    /// The scrolling list of the open page's blocks: only the visible ones
+    /// are built and laid out, so a page of 50,000 blocks costs about the
+    /// same as a short one. Its items are the blocks, then the empty area
+    /// under them (the "tail").
+    block_list: ListState,
+    /// The page and the blocks the list was last told about, to tell it
+    /// exactly which items changed (see [`Editor::sync_block_list`]).
+    listed_page: DocumentId,
+    listed_blocks: Vec<BlockId>,
+    /// Whether the next frame must scroll to show the cursor (set when the
+    /// cursor moves, cleared once handled).
+    reveal_caret: bool,
+    /// Same, for the frame being built: read while drawing the blocks.
+    reveal_caret_in_frame: bool,
+    /// The automatic scroll of `--scroll-test`, while it runs.
+    scroll_test: Option<ScrollTest>,
 }
+
+/// `--scroll-test`: the page scrolls by itself, a fixed distance per frame,
+/// and the regularity of the frames is printed at the end (see the `perf`
+/// module).
+struct ScrollTest {
+    /// Frames to wait before measuring: the first ones also open the window.
+    warmup_frames_left: usize,
+    frames_left: usize,
+    frame_intervals: perf::FrameIntervals,
+}
+
+/// Distance scrolled per frame by `--scroll-test`: a fast flick (about
+/// 3,600 pixels per second at 60 Hz).
+const SCROLL_TEST_STEP: f32 = 60.;
+
+/// Frames scrolled by `--scroll-test`.
+const SCROLL_TEST_FRAMES: usize = 600;
+
+/// Frames `--scroll-test` waits before measuring.
+const SCROLL_TEST_WARMUP_FRAMES: usize = 30;
 
 impl Editor {
     /// Creates an editor showing `start_page` of `workspace`, with the cursor
@@ -314,8 +372,21 @@ impl Editor {
             preferred_x: None,
             is_selecting: false,
             slash_menu: None,
+            sidebar_menu: None,
+            pending_timing: Some(("first frame since launch", perf::process_start())),
             block_layouts: Rc::default(),
-            scroll_handle: ScrollHandle::new(),
+            block_list: ListState::new(0, ListAlignment::Top, px(BLOCK_LIST_OVERDRAW)),
+            listed_page: start_page,
+            listed_blocks: Vec::new(),
+            reveal_caret: false,
+            reveal_caret_in_frame: false,
+            scroll_test: std::env::args()
+                .any(|arg| arg == "--scroll-test")
+                .then(|| ScrollTest {
+                    warmup_frames_left: SCROLL_TEST_WARMUP_FRAMES,
+                    frames_left: SCROLL_TEST_FRAMES,
+                    frame_intervals: perf::FrameIntervals::default(),
+                }),
         }
     }
 
@@ -381,6 +452,7 @@ impl Editor {
         self.marked_range = None;
         self.preferred_x = None;
         self.refresh_slash_menu();
+        self.reveal_caret = true;
         cx.notify();
     }
 
@@ -390,6 +462,7 @@ impl Editor {
         self.caret.offset = offset;
         self.preferred_x = None;
         self.refresh_slash_menu();
+        self.reveal_caret = true;
         cx.notify();
     }
 
@@ -717,8 +790,8 @@ impl Editor {
     }
 
     fn escape(&mut self, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
-        // First Escape closes the `/` menu; otherwise it clears the selection.
-        if self.slash_menu.take().is_none() {
+        // First Escape closes a menu; otherwise it clears the selection.
+        if self.sidebar_menu.take().is_none() && self.slash_menu.take().is_none() {
             self.selection_anchor = self.caret.offset;
         }
         cx.notify();
@@ -786,6 +859,7 @@ impl Editor {
         new_text: &str,
         cx: &mut Context<Self>,
     ) {
+        self.pending_timing = Some(("keystroke shown", Instant::now()));
         let range = range_utf16
             .map(|utf16_range| self.range_from_utf16(&utf16_range))
             .or(self.marked_range.clone())
@@ -850,6 +924,50 @@ impl Editor {
         }
     }
 
+    /// Deletes a page and its sub-pages (Cmd+Z brings them back). If the open
+    /// page was among them, opens its parent instead, or the first top-level
+    /// page; if no page is left at all, a new empty one.
+    fn delete_page(&mut self, page_id: DocumentId, cx: &mut Context<Self>) {
+        self.sidebar_menu = None;
+        self.start_undo_step(EditKind::Other);
+        let Some(deletion) = self.workspace.delete_page(page_id) else {
+            return cx.notify();
+        };
+        let open_page = self.history.current_page();
+        if deletion.deleted_documents.contains(&open_page) {
+            let destination = match deletion
+                .parent
+                .or_else(|| self.workspace.root_documents().first().copied())
+            {
+                Some(destination) => destination,
+                None => self.workspace.create_page(""),
+            };
+            self.history.visit(destination);
+            self.forget_deleted_pages();
+            self.show_current_page(cx);
+            return;
+        }
+        self.forget_deleted_pages();
+        // The page block left the open page: blocks below it moved up.
+        let mut caret = self.caret;
+        if deletion.parent == Some(open_page)
+            && deletion
+                .page_block_index
+                .is_some_and(|removed_index| caret.block > removed_index)
+        {
+            caret.block -= 1;
+        }
+        self.set_caret(caret, cx);
+    }
+
+    /// Removes the pages that no longer exist (deleted, or created then
+    /// undone) from the back and forward history.
+    fn forget_deleted_pages(&mut self) {
+        let workspace = &self.workspace;
+        self.history
+            .retain_pages(|page_id| workspace.info(page_id).is_some());
+    }
+
     /// After undo or redo: opens the page that changed if it isn't the open
     /// one, and puts the cursor back where it was. Pages that undo removed
     /// (an undone `/page`) leave the back and forward history.
@@ -858,9 +976,7 @@ impl Editor {
             self.history.visit(restored_caret.page);
             self.show_current_page(cx);
         }
-        let workspace = &self.workspace;
-        self.history
-            .retain_pages(|page_id| workspace.info(page_id).is_some());
+        self.forget_deleted_pages();
         self.set_caret(restored_caret.caret, cx);
     }
 
@@ -868,13 +984,13 @@ impl Editor {
     /// it, unfolds its ancestors in the sidebar, scrolls to the top, and puts
     /// the cursor at the end of the title.
     fn show_current_page(&mut self, cx: &mut Context<Self>) {
+        self.pending_timing = Some(("page opened", Instant::now()));
         let page_id = self.history.current_page();
         self.workspace.open_page(page_id);
         self.expanded_in_sidebar
             .extend(self.workspace.ancestors(page_id));
         self.slash_menu = None;
         self.is_selecting = false;
-        self.scroll_handle.set_offset(point(px(0.), px(0.)));
         let title_end = self.page().title().len();
         self.set_caret(Caret::new(0, title_end), cx);
     }
@@ -1077,6 +1193,182 @@ impl Editor {
         self.set_caret(Caret::new(self.page().blocks.len() - 1, 0), cx);
     }
 
+    // --- The scrolling list of blocks -----------------------------------------
+
+    /// Tells the block list which items changed since the last frame, so it
+    /// re-measures only those and keeps its scroll position. Opening another
+    /// page starts the list over, at the top.
+    ///
+    /// Blocks are compared by id: the blocks before and after the change are
+    /// the same, the ones in between were added, removed or replaced. This
+    /// covers every edit (typing, Enter, Backspace, undo) without each one
+    /// having to report what it did.
+    fn sync_block_list(&mut self) {
+        let page_id = self.history.current_page();
+        let page = self
+            .workspace
+            .page(page_id)
+            .expect("the open page is the most recently used, so it stays loaded");
+        let new_blocks = &page.blocks;
+
+        if self.listed_page != page_id || self.block_list.item_count() == 0 {
+            self.listed_page = page_id;
+            self.listed_blocks = new_blocks.iter().map(|block| block.id).collect();
+            // One item per block, plus the empty area under them.
+            self.block_list.reset(new_blocks.len() + 1);
+            return;
+        }
+
+        let old_blocks = &self.listed_blocks;
+        let same_start = old_blocks
+            .iter()
+            .zip(new_blocks)
+            .take_while(|(old_id, new_block)| **old_id == new_block.id)
+            .count();
+        if same_start == old_blocks.len() && same_start == new_blocks.len() {
+            return;
+        }
+        let same_end = old_blocks[same_start..]
+            .iter()
+            .rev()
+            .zip(new_blocks[same_start..].iter().rev())
+            .take_while(|(old_id, new_block)| **old_id == new_block.id)
+            .count();
+        let changed_old_items = same_start..old_blocks.len() - same_end;
+        let changed_new_count = new_blocks.len() - same_end - same_start;
+        self.block_list.splice(changed_old_items, changed_new_count);
+        self.listed_blocks = new_blocks.iter().map(|block| block.id).collect();
+    }
+
+    /// If the cursor moved, makes sure its block is drawn in this frame, so
+    /// that the block can then scroll the page to the cursor's exact line
+    /// (see `render_block`). A block far off screen is brought into view
+    /// first.
+    fn prepare_caret_reveal(&mut self) {
+        self.reveal_caret_in_frame = std::mem::take(&mut self.reveal_caret);
+        if !self.reveal_caret_in_frame {
+            return;
+        }
+        let caret_block = self.caret.block;
+        let drawn_last_frame =
+            self.block_list
+                .bounds_for_item(caret_block)
+                .is_some_and(|block_bounds| {
+                    let visible = self.block_list.viewport_bounds();
+                    block_bounds.bottom() > visible.top() && block_bounds.top() < visible.bottom()
+                });
+        if !drawn_last_frame {
+            self.block_list.scroll_to_reveal_item(caret_block);
+        }
+    }
+
+    /// One frame of `--scroll-test`: scrolls one step and asks for the next
+    /// frame, or prints the result when done.
+    fn run_scroll_test(&mut self, window: &mut Window) {
+        let Some(scroll_test) = &mut self.scroll_test else {
+            return;
+        };
+        if scroll_test.warmup_frames_left > 0 {
+            scroll_test.warmup_frames_left -= 1;
+            window.request_animation_frame();
+            return;
+        }
+        scroll_test.frame_intervals.record_frame();
+        if scroll_test.frames_left == 0 {
+            eprintln!(
+                "[timing] scroll test: {}",
+                scroll_test.frame_intervals.summary()
+            );
+            self.scroll_test = None;
+            return;
+        }
+        scroll_test.frames_left -= 1;
+        self.block_list.scroll_by(px(SCROLL_TEST_STEP));
+        window.request_animation_frame();
+    }
+
+    /// One item of the block list, centered in the page column: a block (the
+    /// first one with the page's top space and icon), or the empty area under
+    /// the last block.
+    fn render_list_item(
+        &mut self,
+        item_index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let block_count = self.page().blocks.len();
+        let item_content = if item_index < block_count {
+            let editor_focused = self.focus_handle.is_focused(window);
+            let block_element = self.render_block(item_index, editor_focused, window, cx);
+            if item_index == 0 {
+                div()
+                    .pt(px(PAGE_TOP_PADDING))
+                    .when_some(self.page().icon.clone(), |header, icon| {
+                        header.child(
+                            div()
+                                .text_size(px(64.))
+                                .line_height(px(80.))
+                                .pb(px(8.))
+                                .child(icon),
+                        )
+                    })
+                    .child(block_element)
+                    .into_any_element()
+            } else {
+                block_element
+            }
+        } else {
+            div()
+                .id("page-tail")
+                .h(px(PAGE_TAIL_HEIGHT))
+                .cursor(CursorStyle::IBeam)
+                .on_mouse_down(MouseButton::Left, cx.listener(Self::on_tail_mouse_down))
+                .into_any_element()
+        };
+        div()
+            .w_full()
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .w(px(theme::PAGE_WIDTH))
+                    .max_w_full()
+                    .px(px(24.))
+                    .child(item_content),
+            )
+            .into_any_element()
+    }
+
+    /// Typing must work even when the cursor's block is scrolled out of view
+    /// (and so not drawn): this invisible layer receives the keyboard then,
+    /// and the first key typed scrolls back to the cursor.
+    fn render_input_fallback(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let block_layouts = self.block_layouts.clone();
+        let caret_block = self.caret.block;
+        let focus_handle = self.focus_handle.clone();
+        let editor = cx.entity();
+        canvas(
+            |_, _, _| {},
+            move |bounds, _, window, cx| {
+                // Blocks are laid out before anything is painted, so this
+                // knows whether the cursor's block was drawn.
+                let caret_block_drawn = block_layouts
+                    .borrow()
+                    .get(caret_block)
+                    .is_some_and(Option::is_some);
+                if !caret_block_drawn {
+                    window.handle_input(
+                        &focus_handle,
+                        ElementInputHandler::new(bounds, editor),
+                        cx,
+                    );
+                }
+            },
+        )
+        .absolute()
+        .size_full()
+    }
+
     // --- Drawing -------------------------------------------------------------
 
     /// Builds the elements of one block: an optional marker (bullet, number,
@@ -1132,13 +1424,28 @@ impl Editor {
         let text_layout = styled_text.layout().clone();
         let block_layouts = self.block_layouts.clone();
         let draws_caret = has_caret && self.selected_range().is_empty();
+        let reveals_caret = has_caret && self.reveal_caret_in_frame;
         let caret_offset = self.caret.offset;
         let focus_handle = self.focus_handle.clone();
         let editor = cx.entity();
         let caret_overlay = canvas(
-            move |_, _, _| {
+            move |_, window, _| {
                 if let Some(saved_layout) = block_layouts.borrow_mut().get_mut(block_index) {
                     *saved_layout = Some(text_layout.clone());
+                }
+                // The cursor just moved: ask the list to scroll so that its
+                // line is visible, with a margin.
+                if reveals_caret
+                    && let Some(caret_position) = text_layout.position_for_index(caret_offset)
+                {
+                    let margin = px(CARET_SCROLL_MARGIN);
+                    window.request_autoscroll(Bounds::from_corners(
+                        point(caret_position.x, caret_position.y - margin),
+                        point(
+                            caret_position.x + px(2.),
+                            caret_position.y + text_layout.line_height() + margin,
+                        ),
+                    ));
                 }
                 text_layout
             },
@@ -1672,13 +1979,14 @@ impl Focusable for Editor {
 /// Builds the whole window content on every frame.
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some((measured, started)) = self.pending_timing.take() {
+            window.on_next_frame(move |_, _| perf::report(measured, started.elapsed()));
+        }
+        self.sync_block_list();
+        self.prepare_caret_reveal();
+        self.run_scroll_test(window);
         let block_count = self.page().blocks.len();
         *self.block_layouts.borrow_mut() = vec![None; block_count];
-        let editor_focused = self.focus_handle.is_focused(window);
-        let blocks: Vec<_> = (0..block_count)
-            .map(|block_index| self.render_block(block_index, editor_focused, window, cx))
-            .collect();
-        let page_icon = self.page().icon.clone();
 
         div()
             .size_full()
@@ -1756,41 +2064,18 @@ impl Render for Editor {
                     .child(self.render_top_bar(cx))
                     .child(
                         div()
-                            .id("page-scroll")
                             .flex_1()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll_handle)
+                            .relative()
                             .child(
-                                div().w_full().flex().justify_center().child(
-                                    div()
-                                        .w(px(theme::PAGE_WIDTH))
-                                        .max_w_full()
-                                        .px(px(24.))
-                                        .pt(px(48.))
-                                        .flex()
-                                        .flex_col()
-                                        .when_some(page_icon, |page_column, icon| {
-                                            page_column.child(
-                                                div()
-                                                    .text_size(px(64.))
-                                                    .line_height(px(80.))
-                                                    .pb(px(8.))
-                                                    .child(icon),
-                                            )
-                                        })
-                                        .children(blocks)
-                                        .child(
-                                            div()
-                                                .id("page-tail")
-                                                .h(px(240.))
-                                                .cursor(CursorStyle::IBeam)
-                                                .on_mouse_down(
-                                                    MouseButton::Left,
-                                                    cx.listener(Self::on_tail_mouse_down),
-                                                ),
-                                        ),
-                                ),
-                            ),
+                                list(
+                                    self.block_list.clone(),
+                                    cx.processor(|editor, item_index, window, cx| {
+                                        editor.render_list_item(item_index, window, cx)
+                                    }),
+                                )
+                                .size_full(),
+                            )
+                            .child(self.render_input_fallback(cx)),
                     ),
             )
     }

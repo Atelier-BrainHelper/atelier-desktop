@@ -63,6 +63,11 @@ pub fn surface() -> Hsla {
     rgb(0xffffff).into()
 }
 
+/// Destructive actions, such as "Delete" in a menu.
+pub fn danger() -> Hsla {
+    rgb(0xeb5757).into()
+}
+
 /// Background of the sidebar: a light warm grey that sets it apart from the
 /// page.
 pub fn sidebar_background() -> Hsla {

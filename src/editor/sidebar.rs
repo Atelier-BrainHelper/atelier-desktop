@@ -7,8 +7,8 @@
 
 use atelier_core::DocumentId;
 use gpui::{
-    AnyElement, Context, CursorStyle, FontWeight, IntoElement, SharedString, Window, div,
-    prelude::*, px,
+    AnyElement, Context, CursorStyle, FontWeight, IntoElement, MouseButton, SharedString, Window,
+    anchored, deferred, div, prelude::*, px,
 };
 
 use super::{Editor, GoBack, GoForward, displayed_icon, displayed_title};
@@ -152,8 +152,49 @@ impl Editor {
                     }))
             });
 
+        let has_open_menu = self.sidebar_menu == Some(page_id);
+        // "…" shows when the mouse is over the row, and stays while its menu
+        // is open.
+        let more_button = div()
+            .id(("sidebar-more", row_index))
+            .size(px(22.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(4.))
+            .text_size(px(16.))
+            .font_weight(FontWeight::BOLD)
+            .text_color(if has_open_menu {
+                theme::text()
+            } else {
+                theme::text().opacity(0.)
+            })
+            .when(has_open_menu, |more_button| more_button.bg(theme::border()))
+            .group_hover("sidebar-row", |style| style.text_color(theme::text()))
+            .hover(|style| style.bg(theme::border()))
+            .child("⋯")
+            .on_click(cx.listener(move |editor, _, window, cx| {
+                // Opening the menu must not also open the page.
+                cx.stop_propagation();
+                window.focus(&editor.focus_handle);
+                editor.sidebar_menu = if has_open_menu { None } else { Some(page_id) };
+                cx.notify();
+            }))
+            .when(has_open_menu, |more_button| {
+                more_button.child(
+                    deferred(
+                        anchored()
+                            .snap_to_window_with_margin(px(8.))
+                            .child(self.render_page_menu(page_id, cx)),
+                    )
+                    .with_priority(1),
+                )
+            });
+
         div()
             .id(("sidebar-row", row_index))
+            .group("sidebar-row")
             .h(px(28.))
             .flex()
             .items_center()
@@ -179,11 +220,49 @@ impl Editor {
                     .text_ellipsis()
                     .child(title),
             )
+            .child(more_button)
             .on_click(cx.listener(move |editor, _, window, cx| {
                 window.focus(&editor.focus_handle);
                 editor.open_page(page_id, cx);
             }))
             .into_any_element()
+    }
+
+    /// The menu of a page in the sidebar, opened by its "…" button. Clicking
+    /// anywhere else closes it.
+    fn render_page_menu(&self, page_id: DocumentId, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("page-menu")
+            .occlude()
+            .mt(px(22.))
+            .w(px(180.))
+            .p(px(4.))
+            .bg(theme::surface())
+            .rounded(px(8.))
+            .border_1()
+            .border_color(theme::border())
+            .shadow_lg()
+            .font_weight(FontWeight::NORMAL)
+            .on_mouse_down_out(cx.listener(|editor, _, _, cx| {
+                editor.sidebar_menu = None;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .id("delete-page")
+                    .px(px(8.))
+                    .py(px(4.))
+                    .rounded(px(4.))
+                    .cursor(CursorStyle::PointingHand)
+                    .text_color(theme::danger())
+                    .hover(|style| style.bg(theme::hover()))
+                    .child("Delete")
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |editor, _, _, cx| {
+                        cx.stop_propagation();
+                        editor.delete_page(page_id, cx);
+                    })),
+            )
     }
 
     /// The top bar: back and forward buttons, then the breadcrumb of the open
