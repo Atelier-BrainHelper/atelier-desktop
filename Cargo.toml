@@ -23,6 +23,9 @@ atelier-core = { path = "../core" }
 gpui = { version = "0.2.2", git = "https://github.com/zed-industries/zed", rev = "ba63a022c9a22ca66d68ef2a8f0bb9b5b0a9984d" }
 gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "ba63a022c9a22ca66d68ef2a8f0bb9b5b0a9984d", features = ["font-kit", "runtime_shaders"] }
 unicode-segmentation = "1.12"
+# Wipes the typed recovery phrase from memory (same crate as the core). MIT
+# OR Apache-2.0.
+zeroize = "1.9.1"
 
 [dev-dependencies]
 # Temporary folders for the tests of the startup (opening a workspace

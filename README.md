@@ -22,6 +22,7 @@ handles input and drawing.
 ```bash
 cargo run                                 # launch the app (opens or creates your workspace)
 cargo run -- --workspace /tmp/try         # a throwaway workspace in another folder
+cargo run -- --workspace /tmp/try --insecure-dev-keys   # key in a plain file: scripts and tests only
 cargo run --release -- --bench 10000      # big generated page, release build
 cargo run --release -- --stress           # 2,000 nested pages and huge pages, with timings
 cargo run --release -- --workspace /tmp/try --typing-test   # types by itself, prints key and save timings

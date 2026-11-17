@@ -8,6 +8,7 @@
 //! - [`navigation`]: back and forward between pages;
 //! - [`theme`]: colors and typography (design tokens);
 //! - [`startup`]: which workspace opens at launch, and where it is saved;
+//! - [`key_screens`]: the recovery phrase to keep, or to type;
 //! - [`sample`]: the welcome pages, and big generated workspaces;
 //! - [`perf`]: timings printed with `--timings`;
 //! - [`fonts`]: the fonts shipped with the app.
@@ -17,6 +18,7 @@
 
 mod editor;
 mod fonts;
+mod key_screens;
 mod navigation;
 mod perf;
 mod sample;
@@ -66,14 +68,37 @@ fn main() {
                 Startup::Ready(workspace, start_page) => {
                     open_editor_window(*workspace, start_page, cx);
                 }
+                Startup::ShowPhrase(workspace, start_page, phrase) => {
+                    open_small_window(size(px(600.), px(560.)), cx, |_, cx| {
+                        cx.new(|_| {
+                            key_screens::RecoveryPhraseScreen::new(*workspace, start_page, &phrase)
+                        })
+                    });
+                }
+                Startup::AskPhrase(locked, vault) => {
+                    open_phrase_window(key_screens::PhraseTarget::Unlock(locked), vault, cx);
+                }
+                Startup::DatabaseMissing(missing, vault) => {
+                    open_small_window(size(px(600.), px(320.)), cx, |_, cx| {
+                        cx.new(|_| key_screens::MissingDatabaseScreen::new(missing, vault))
+                    });
+                }
+                Startup::WrongDatabase(folder) => open_message_window(
+                    "This folder holds another workspace's pages",
+                    "The pages file (workspace.db) in this workspace folder belongs to another workspace than its keys file. Put this workspace's own pages back, or keep each pages file with its own keys file. Nothing was changed.",
+                    Some(folder),
+                    cx,
+                ),
                 Startup::AlreadyOpen => open_message_window(
                     "Atelier is already open",
                     "This workspace is already open in another window. Use that window, or quit it before opening Atelier again.",
+                    None,
                     cx,
                 ),
                 Startup::Failed(reason) => open_message_window(
                     "Atelier can't open your workspace",
-                    format!("Nothing was changed on disk. {reason}."),
+                    format!("{} Nothing was changed.", key_screens::sentence(&reason)),
+                    None,
                     cx,
                 ),
             }
@@ -121,34 +146,72 @@ fn open_editor_window(workspace: Workspace, start_page: DocumentId, cx: &mut App
         .expect("the main window closed during startup");
 }
 
+/// Opens a small window (the recovery phrase screens, messages) with the
+/// app's transparent title bar, and brings the app forward.
+fn open_small_window<V: Render + 'static>(
+    window_size: gpui::Size<gpui::Pixels>,
+    cx: &mut App,
+    build_view: impl FnOnce(&mut Window, &mut App) -> gpui::Entity<V>,
+) -> gpui::WindowHandle<V> {
+    let bounds = Bounds::centered(None, window_size, cx);
+    let window = cx
+        .open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Atelier".into()),
+                    appears_transparent: true,
+                    traffic_light_position: Some(point(px(14.), px(13.))),
+                }),
+                ..Default::default()
+            },
+            build_view,
+        )
+        .expect("could not open the window");
+    cx.activate(true);
+    window
+}
+
 /// Opens a small window that explains why the workspace didn't open, with a
 /// Quit button.
-fn open_message_window(title: &str, explanation: impl Into<SharedString>, cx: &mut App) {
+fn open_message_window(
+    title: &str,
+    explanation: impl Into<SharedString>,
+    folder: Option<std::path::PathBuf>,
+    cx: &mut App,
+) {
     let message = StartupMessage {
         title: SharedString::from(title.to_string()),
         explanation: explanation.into(),
+        folder,
     };
-    let bounds = Bounds::centered(None, size(px(460.), px(220.)), cx);
-    cx.open_window(
-        WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions {
-                title: Some("Atelier".into()),
-                appears_transparent: true,
-                traffic_light_position: Some(point(px(14.), px(13.))),
-            }),
-            ..Default::default()
-        },
-        |_, cx| cx.new(|_| message),
-    )
-    .expect("could not open the message window");
-    cx.activate(true);
+    open_small_window(size(px(520.), px(260.)), cx, |_, cx| cx.new(|_| message));
+}
+
+/// Opens the window that asks for the recovery phrase, ready to type.
+fn open_phrase_window(
+    target: key_screens::PhraseTarget,
+    vault: Box<dyn atelier_core::KeyVault>,
+    cx: &mut App,
+) {
+    let window = open_small_window(size(px(560.), px(420.)), cx, |_, cx| {
+        cx.new(|cx| key_screens::UnlockScreen::new(target, vault, cx))
+    });
+    window
+        .update(cx, |screen, window, cx| {
+            let focus_handle = screen.focus_handle(cx);
+            window.focus(&focus_handle, cx);
+        })
+        .ok();
 }
 
 /// The content of the message window.
 struct StartupMessage {
     title: SharedString,
     explanation: SharedString,
+    /// The workspace folder, when showing it helps (a "Show the folder in
+    /// Finder" button).
+    folder: Option<std::path::PathBuf>,
 }
 
 impl Render for StartupMessage {
@@ -177,19 +240,40 @@ impl Render for StartupMessage {
                     .child(self.explanation.clone()),
             )
             .child(
-                div().pt(px(8.)).flex().child(
-                    div()
-                        .id("quit")
-                        .px(px(14.))
-                        .py(px(6.))
-                        .rounded(px(6.))
-                        .bg(theme::accent())
-                        .text_color(theme::background())
-                        .text_size(px(14.))
-                        .cursor_pointer()
-                        .child("Quit")
-                        .on_click(|_, _, cx| cx.quit()),
-                ),
+                div()
+                    .pt(px(8.))
+                    .flex()
+                    .gap(px(10.))
+                    .when_some(self.folder.clone(), |buttons, folder| {
+                        buttons.child(
+                            div()
+                                .id("show-folder")
+                                .px(px(14.))
+                                .py(px(6.))
+                                .rounded(px(6.))
+                                .border_1()
+                                .border_color(theme::border())
+                                .text_size(px(14.))
+                                .cursor_pointer()
+                                .child("Show the folder in Finder")
+                                .on_click(move |_, _, cx| {
+                                    cx.reveal_path(&folder.join(atelier_core::KEYS_FILE_NAME))
+                                }),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id("quit")
+                            .px(px(14.))
+                            .py(px(6.))
+                            .rounded(px(6.))
+                            .bg(theme::accent())
+                            .text_color(theme::background())
+                            .text_size(px(14.))
+                            .cursor_pointer()
+                            .child("Quit")
+                            .on_click(|_, _, cx| cx.quit()),
+                    ),
             )
     }
 }

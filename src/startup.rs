@@ -9,10 +9,17 @@
 //!   needed). Useful to try things without touching one's real notes.
 //! - `--stress` and `--bench <n>`: generated workspaces, in memory only, so
 //!   they never mix with real notes.
+//!
+//! Workspaces on disk are encrypted. Their key is kept in the OS keychain,
+//! or, with `--insecure-dev-keys`, in a plain file of the workspace folder:
+//! **for scripts and automated tests only**, never for real notes.
 
 use std::path::{Path, PathBuf};
 
-use atelier_core::{DocumentId, SqlitePageStore, StoreError, Workspace};
+use atelier_core::{
+    DocumentId, InsecureFileKeyVault, KeyVault, LockedFolder, MissingDatabase, OpenedFolder,
+    RecoveryPhrase, StoreError, SystemKeyVault, Workspace, open_workspace_folder,
+};
 
 use crate::sample;
 
@@ -20,6 +27,17 @@ use crate::sample;
 pub enum Startup {
     /// A workspace, and the page to show first.
     Ready(Box<Workspace>, DocumentId),
+    /// A new workspace: its recovery phrase must be shown once, then the
+    /// workspace.
+    ShowPhrase(Box<Workspace>, DocumentId, RecoveryPhrase),
+    /// The recovery phrase is needed: the key isn't on this computer, or
+    /// the keys file is missing.
+    AskPhrase(Box<LockedFolder>, Box<dyn KeyVault>),
+    /// The keys file is here but not the pages (`workspace.db`): put them
+    /// back, or start over.
+    DatabaseMissing(Box<MissingDatabase>, Box<dyn KeyVault>),
+    /// The folder holds another workspace's pages.
+    WrongDatabase(PathBuf),
     /// The workspace is already open in another copy of the app.
     AlreadyOpen,
     /// The workspace could not be opened: what went wrong, for the user.
@@ -30,6 +48,7 @@ pub enum Startup {
 pub fn open_from_args() -> Startup {
     let mut args = std::env::args().skip(1);
     let mut workspace_folder = None;
+    let mut insecure_dev_keys = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--stress" => {
@@ -45,6 +64,7 @@ pub fn open_from_args() -> Startup {
                 return Startup::Ready(Box::new(workspace), start_page);
             }
             "--workspace" => workspace_folder = args.next().map(PathBuf::from),
+            "--insecure-dev-keys" => insecure_dev_keys = true,
             _ => {}
         }
     }
@@ -55,27 +75,53 @@ pub fn open_from_args() -> Startup {
             Err(message) => return Startup::Failed(message),
         },
     };
-    open_workspace_folder(&folder)
+    let vault: Box<dyn KeyVault> = if insecure_dev_keys {
+        Box::new(InsecureFileKeyVault::new(folder.join("insecure-dev-keys")))
+    } else {
+        Box::new(SystemKeyVault)
+    };
+    open_folder(&folder, vault)
 }
 
-/// Opens the workspace in `folder`, creating it with the welcome pages if
-/// it is new (or empty). The first top-level page is shown first.
-fn open_workspace_folder(folder: &Path) -> Startup {
-    let opened = SqlitePageStore::open_folder(folder).and_then(Workspace::open);
-    let mut workspace = match opened {
-        Ok(workspace) => workspace,
+/// Opens the encrypted workspace in `folder` with the keys of `vault`.
+fn open_folder(folder: &Path, mut vault: Box<dyn KeyVault>) -> Startup {
+    let opened = match open_workspace_folder(folder, vault.as_mut()) {
+        Ok(opened) => opened,
         Err(StoreError::AlreadyOpen(_)) => return Startup::AlreadyOpen,
+        Err(StoreError::WrongDatabase) => return Startup::WrongDatabase(folder.to_path_buf()),
         Err(error) => return Startup::Failed(error.to_string()),
     };
-    if workspace.document_count() == 0 {
-        sample::fill_welcome(&mut workspace);
-        if let Err(error) = workspace.save_changes() {
-            return Startup::Failed(error.to_string());
+    match opened {
+        OpenedFolder::Unlocked(workspace) => match ready_to_show(workspace) {
+            Ok((workspace, start_page)) => Startup::Ready(Box::new(workspace), start_page),
+            Err(message) => Startup::Failed(message),
+        },
+        OpenedFolder::Created { workspace, phrase } => match ready_to_show(workspace) {
+            Ok((workspace, start_page)) => {
+                Startup::ShowPhrase(Box::new(workspace), start_page, phrase)
+            }
+            Err(message) => Startup::Failed(message),
+        },
+        OpenedFolder::Locked(locked) => Startup::AskPhrase(Box::new(locked), vault),
+        OpenedFolder::DatabaseMissing(missing) => {
+            Startup::DatabaseMissing(Box::new(missing), vault)
         }
     }
+}
+
+/// Gets an opened workspace ready to show: a new, empty one receives the
+/// welcome pages (saved at once). Returns it with the page to show first,
+/// the first top-level page.
+pub fn ready_to_show(mut workspace: Workspace) -> Result<(Workspace, DocumentId), String> {
+    if workspace.document_count() == 0 {
+        sample::fill_welcome(&mut workspace);
+        workspace
+            .save_changes()
+            .map_err(|error| error.to_string())?;
+    }
     match workspace.root_documents().first().copied() {
-        Some(start_page) => Startup::Ready(Box::new(workspace), start_page),
-        None => Startup::Failed("the workspace has no top-level page".to_string()),
+        Some(start_page) => Ok((workspace, start_page)),
+        None => Err("the workspace has no top-level page".to_string()),
     }
 }
 
@@ -117,35 +163,57 @@ fn app_data_folder() -> Result<PathBuf, String> {
 mod tests {
     use super::*;
 
+    /// Keys kept in plain files of the test folder, so they survive between
+    /// two openings like the keychain would.
+    fn test_vault(root: &Path) -> Box<dyn KeyVault> {
+        Box::new(InsecureFileKeyVault::new(root.join("keys")))
+    }
+
     #[test]
-    fn a_new_folder_gets_the_welcome_pages_and_keeps_them() {
-        let parent = tempfile::tempdir().unwrap();
-        let folder = parent.path().join("workspace");
-        let first_page = match open_workspace_folder(&folder) {
-            Startup::Ready(workspace, start_page) => {
+    fn a_new_folder_shows_the_phrase_once_then_opens_directly() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("workspace");
+        let first_page = match open_folder(&folder, test_vault(root.path())) {
+            Startup::ShowPhrase(workspace, start_page, phrase) => {
                 assert!(workspace.document_count() > 1, "welcome pages");
                 assert!(!workspace.has_unsaved_changes(), "saved at once");
+                assert_eq!(phrase.words().len(), 24);
                 start_page
             }
-            _ => panic!("the new workspace should open"),
+            _ => panic!("a new workspace shows its phrase"),
         };
-        // The first workspace is closed (dropped above): open it again.
-        match open_workspace_folder(&folder) {
+        match open_folder(&folder, test_vault(root.path())) {
             Startup::Ready(workspace, start_page) => {
                 assert_eq!(start_page, first_page, "same pages, not new ones");
                 assert_eq!(workspace.validate(), Ok(()));
             }
-            _ => panic!("the saved workspace should open again"),
+            _ => panic!("this computer has the key now"),
         }
     }
 
     #[test]
-    fn a_workspace_open_elsewhere_is_reported() {
-        let folder = tempfile::tempdir().unwrap();
-        let first = open_workspace_folder(folder.path());
-        assert!(matches!(first, Startup::Ready(..)));
+    fn another_computer_asks_for_the_phrase() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("workspace");
         assert!(matches!(
-            open_workspace_folder(folder.path()),
+            open_folder(&folder, test_vault(root.path())),
+            Startup::ShowPhrase(..)
+        ));
+        let other_computer = root.path().join("other computer");
+        assert!(matches!(
+            open_folder(&folder, test_vault(&other_computer)),
+            Startup::AskPhrase(..)
+        ));
+    }
+
+    #[test]
+    fn a_workspace_open_elsewhere_is_reported() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("workspace");
+        let first = open_folder(&folder, test_vault(root.path()));
+        assert!(matches!(first, Startup::ShowPhrase(..)));
+        assert!(matches!(
+            open_folder(&folder, test_vault(root.path())),
             Startup::AlreadyOpen
         ));
     }

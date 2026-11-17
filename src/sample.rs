@@ -162,7 +162,7 @@ pub fn fill_welcome(workspace: &mut Workspace) -> DocumentId {
             ),
             Block::new(Numbered, "Drag and drop blocks, nesting (Tab)"),
             Block::new(Numbered, "Inline formatting (bold, italic, links)"),
-            Block::new(Numbered, "Encryption of the saved pages (with Touch ID)"),
+            Block::new(Numbered, "Unlocking with Touch ID (needs a signed app)"),
         ]);
     });
 
