@@ -7,7 +7,8 @@
 //! - [`editor`]: the window: sidebar, top bar and block editor;
 //! - [`navigation`]: back and forward between pages;
 //! - [`theme`]: colors and typography (design tokens);
-//! - [`sample`]: the demo pages shown at launch, and big generated ones;
+//! - [`startup`]: which workspace opens at launch, and where it is saved;
+//! - [`sample`]: the welcome pages, and big generated workspaces;
 //! - [`perf`]: timings printed with `--timings`;
 //! - [`fonts`]: the fonts shipped with the app.
 //!
@@ -19,21 +20,25 @@ mod fonts;
 mod navigation;
 mod perf;
 mod sample;
+mod startup;
 mod theme;
 
+use atelier_core::{DocumentId, Workspace};
 use editor::Editor;
 use gpui::{
-    App, Bounds, Focusable, KeyBinding, Menu, MenuItem, QuitMode, TitlebarOptions, WindowBounds,
-    WindowOptions, actions, point, prelude::*, px, size,
+    App, Bounds, Context, Focusable, FontWeight, KeyBinding, Menu, MenuItem, QuitMode, Render,
+    SharedString, TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div, point,
+    prelude::*, px, size,
 };
+use startup::Startup;
 
 // App-level actions (see the note on `actions!` in editor.rs).
 actions!(atelier, [Quit]);
 
-/// Program entry point: builds the demo pages, then starts GPUI's event loop.
+/// Program entry point: opens the workspace, then starts GPUI's event loop.
 fn main() {
     perf::start();
-    let (workspace, start_page) = sample::workspace_from_args();
+    let startup = startup::open_from_args();
 
     // Everything below runs once the app has launched. The program ends when
     // the user quits (Cmd+Q, or closing the last window).
@@ -57,36 +62,136 @@ fn main() {
                 items: vec![MenuItem::action("Quit Atelier", Quit)],
                 disabled: false,
             }]);
-            let bounds = Bounds::centered(None, size(px(1200.), px(800.)), cx);
-            let window = cx
-                .open_window(
-                    WindowOptions {
-                        window_bounds: Some(WindowBounds::Windowed(bounds)),
-                        // Transparent title bar: our content goes up to the top
-                        // edge of the window, like Notion or Arc.
-                        titlebar: Some(TitlebarOptions {
-                            title: Some("Atelier".into()),
-                            appears_transparent: true,
-                            traffic_light_position: Some(point(px(14.), px(13.))),
-                        }),
-                        window_min_size: Some(size(px(720.), px(480.))),
-                        // Identifier used by Linux desktops (Wayland) to group
-                        // windows and find the app icon.
-                        app_id: Some("atelier".into()),
-                        ..Default::default()
-                    },
-                    |_, cx| cx.new(|cx| Editor::new(workspace, start_page, cx)),
-                )
-                .expect("could not open the main window");
-
-            window
-                .update(cx, |editor, window, cx| {
-                    let focus_handle = editor.focus_handle(cx);
-                    window.focus(&focus_handle, cx);
-                    cx.activate(true);
-                })
-                .expect("the main window closed during startup");
+            match startup {
+                Startup::Ready(workspace, start_page) => {
+                    open_editor_window(*workspace, start_page, cx);
+                }
+                Startup::AlreadyOpen => open_message_window(
+                    "Atelier is already open",
+                    "This workspace is already open in another window. Use that window, or quit it before opening Atelier again.",
+                    cx,
+                ),
+                Startup::Failed(reason) => open_message_window(
+                    "Atelier can't open your workspace",
+                    format!("Nothing was changed on disk. {reason}."),
+                    cx,
+                ),
+            }
         });
+}
+
+/// Opens the main window, showing `start_page` of `workspace`.
+fn open_editor_window(workspace: Workspace, start_page: DocumentId, cx: &mut App) {
+    let bounds = Bounds::centered(None, size(px(1200.), px(800.)), cx);
+    let window = cx
+        .open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                // Transparent title bar: our content goes up to the top edge
+                // of the window, like Notion or Arc.
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Atelier".into()),
+                    appears_transparent: true,
+                    traffic_light_position: Some(point(px(14.), px(13.))),
+                }),
+                window_min_size: Some(size(px(720.), px(480.))),
+                // Identifier used by Linux desktops (Wayland) to group
+                // windows and find the app icon.
+                app_id: Some("atelier".into()),
+                ..Default::default()
+            },
+            |_, cx| {
+                cx.new(|cx| {
+                    let mut editor = Editor::new(workspace, start_page, cx);
+                    if std::env::args().any(|arg| arg == "--typing-test") {
+                        editor.start_typing_test(cx);
+                    }
+                    editor
+                })
+            },
+        )
+        .expect("could not open the main window");
+
+    window
+        .update(cx, |editor, window, cx| {
+            let focus_handle = editor.focus_handle(cx);
+            window.focus(&focus_handle, cx);
+            cx.activate(true);
+        })
+        .expect("the main window closed during startup");
+}
+
+/// Opens a small window that explains why the workspace didn't open, with a
+/// Quit button.
+fn open_message_window(title: &str, explanation: impl Into<SharedString>, cx: &mut App) {
+    let message = StartupMessage {
+        title: SharedString::from(title.to_string()),
+        explanation: explanation.into(),
+    };
+    let bounds = Bounds::centered(None, size(px(460.), px(220.)), cx);
+    cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Atelier".into()),
+                appears_transparent: true,
+                traffic_light_position: Some(point(px(14.), px(13.))),
+            }),
+            ..Default::default()
+        },
+        |_, cx| cx.new(|_| message),
+    )
+    .expect("could not open the message window");
+    cx.activate(true);
+}
+
+/// The content of the message window.
+struct StartupMessage {
+    title: SharedString,
+    explanation: SharedString,
+}
+
+impl Render for StartupMessage {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .px(px(28.))
+            .pt(px(44.))
+            .bg(theme::background())
+            .text_color(theme::text())
+            .font_family(theme::UI_FONT_FAMILY)
+            .child(
+                div()
+                    .text_size(px(17.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(self.title.clone()),
+            )
+            .child(
+                div()
+                    .text_size(px(14.))
+                    .line_height(px(20.))
+                    .text_color(theme::text_muted())
+                    .child(self.explanation.clone()),
+            )
+            .child(
+                div().pt(px(8.)).flex().child(
+                    div()
+                        .id("quit")
+                        .px(px(14.))
+                        .py(px(6.))
+                        .rounded(px(6.))
+                        .bg(theme::accent())
+                        .text_color(theme::background())
+                        .text_size(px(14.))
+                        .cursor_pointer()
+                        .child("Quit")
+                        .on_click(|_, _, cx| cx.quit()),
+                ),
+            )
+    }
 }
 
 /// Registers every keyboard shortcut of the app: the editor's, then Quit.

@@ -1,5 +1,6 @@
-//! The demo pages shown at launch, and generated workspaces to measure
-//! performance (`--bench`, `--stress`).
+//! The welcome pages written into a new workspace, and generated
+//! workspaces to measure performance (`--bench`, `--stress`). Which one the
+//! app opens is decided in the `startup` module.
 //!
 //! This text is shown to the user, so it is in English (the app ships in
 //! English first).
@@ -9,30 +10,6 @@ use std::time::Instant;
 use atelier_core::{Block, BlockKind, DocumentId, Workspace};
 
 use crate::perf;
-
-/// Returns the demo workspace and the page to open first:
-///
-/// - the welcome page by default;
-/// - with `--bench <n>`, a page of `n` generated blocks, to measure how
-///   smooth the editor stays on a big document (10,000 blocks if `n` is
-///   missing);
-/// - with `--stress`, a big generated workspace (see [`stress`]).
-pub fn workspace_from_args() -> (Workspace, DocumentId) {
-    let mut args = std::env::args().skip(1);
-    while let Some(arg) = args.next() {
-        if arg == "--stress" {
-            return stress();
-        }
-        if arg == "--bench" {
-            let block_count = args
-                .next()
-                .and_then(|count| count.parse().ok())
-                .unwrap_or(10_000);
-            return bench(block_count);
-        }
-    }
-    welcome()
-}
 
 /// Replaces the content of a page (everything under its title) with
 /// `blocks`, and sets its icon.
@@ -71,22 +48,21 @@ fn add_sub_page(
     sub_page_id
 }
 
-/// A short tour of what the prototype can do, written as editable pages: a
-/// welcome page with two sub-pages (one of them with its own sub-page), and
-/// an inbox.
-fn welcome() -> (Workspace, DocumentId) {
+/// Writes the welcome pages into `workspace` (a new, empty one): a short
+/// tour of what the prototype can do, as editable pages. Returns the
+/// welcome page.
+pub fn fill_welcome(workspace: &mut Workspace) -> DocumentId {
     use BlockKind::*;
-    let mut workspace = Workspace::new();
 
     let welcome_page = workspace.create_page("Welcome to Atelier");
     fill_page(
-        &mut workspace,
+        workspace,
         welcome_page,
         "👋",
         &[
             (
                 Paragraph,
-                "Phase 0 prototype: a native block editor, written in Rust with GPUI. Everything you see can be edited with the keyboard.",
+                "Phase 0 prototype: a native block editor, written in Rust with GPUI. Everything you see can be edited with the keyboard, and is saved as you type.",
             ),
             (Heading2, "Try it"),
             (
@@ -106,7 +82,7 @@ fn welcome() -> (Workspace, DocumentId) {
         ],
     );
     add_sub_page(
-        &mut workspace,
+        workspace,
         welcome_page,
         "⌨️",
         "Keyboard shortcuts",
@@ -144,7 +120,7 @@ fn welcome() -> (Workspace, DocumentId) {
         ],
     );
     let block_types = add_sub_page(
-        &mut workspace,
+        workspace,
         welcome_page,
         "🧱",
         "Block types",
@@ -168,7 +144,7 @@ fn welcome() -> (Workspace, DocumentId) {
         ],
     );
     add_sub_page(
-        &mut workspace,
+        workspace,
         block_types,
         "📎",
         "A page inside a page",
@@ -186,25 +162,25 @@ fn welcome() -> (Workspace, DocumentId) {
             ),
             Block::new(Numbered, "Drag and drop blocks, nesting (Tab)"),
             Block::new(Numbered, "Inline formatting (bold, italic, links)"),
-            Block::new(Numbered, "Saving: pages live in memory until you quit"),
+            Block::new(Numbered, "Encryption of the saved pages (with Touch ID)"),
         ]);
     });
 
     let inbox = workspace.create_page("Inbox");
     fill_page(
-        &mut workspace,
+        workspace,
         inbox,
         "📥",
         &[(Paragraph, "Quick notes go here.")],
     );
 
     debug_assert_eq!(workspace.validate(), Ok(()));
-    (workspace, welcome_page)
+    welcome_page
 }
 
 /// A workspace with one page of `block_count` blocks of mixed types, each
 /// with a sentence long enough to wrap.
-fn bench(block_count: usize) -> (Workspace, DocumentId) {
+pub fn bench(block_count: usize) -> (Workspace, DocumentId) {
     let mut workspace = Workspace::new();
     let bench_page = workspace.create_page(format!("Benchmark: {block_count} blocks"));
     let kinds = [
@@ -311,7 +287,7 @@ impl StressRandom {
 ///
 /// It is generated with a fixed seed, so it is the same at every launch. The
 /// time to build it is printed (see the `perf` module).
-fn stress() -> (Workspace, DocumentId) {
+pub fn stress() -> (Workspace, DocumentId) {
     let build_started = Instant::now();
     let mut random = StressRandom(0x5eed_a7e1_1e12_0001);
     let mut workspace = Workspace::new();

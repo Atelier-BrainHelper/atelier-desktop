@@ -12,7 +12,9 @@
 //! the frame after the one that shows the change: what the user waits for.
 //!
 //! `--scroll-test` scrolls the open page by itself, one step per frame, and
-//! prints how regular the frames were ([`FrameIntervals`]).
+//! prints how regular the frames were ([`FrameIntervals`]). `--typing-test`
+//! types 250 keys by itself and prints how long each key took to handle and
+//! to show, and how long each save took ([`duration_summary`]).
 
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -49,6 +51,29 @@ pub fn report(measured: &str, duration: Duration) {
             duration.as_secs_f64() * 1000.
         );
     }
+}
+
+/// Count, average, median, 95th percentile and worst of a list of
+/// durations, in milliseconds: `"250 × avg 0.12 ms, median 0.10, p95 0.30, worst 1.40"`.
+pub fn duration_summary(durations: &[Duration]) -> String {
+    if durations.is_empty() {
+        return "none".to_string();
+    }
+    let mut milliseconds: Vec<f64> = durations
+        .iter()
+        .map(|duration| duration.as_secs_f64() * 1000.)
+        .collect();
+    milliseconds.sort_by(f64::total_cmp);
+    let at =
+        |fraction: f64| milliseconds[((milliseconds.len() - 1) as f64 * fraction).round() as usize];
+    let average = milliseconds.iter().sum::<f64>() / milliseconds.len() as f64;
+    format!(
+        "{} × avg {average:.2} ms, median {:.2}, p95 {:.2}, worst {:.2}",
+        milliseconds.len(),
+        at(0.5),
+        at(0.95),
+        at(1.)
+    )
 }
 
 /// The time between consecutive frames during an animation or a scroll.

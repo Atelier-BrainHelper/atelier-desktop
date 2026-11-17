@@ -20,9 +20,11 @@ handles input and drawing.
 ## Running
 
 ```bash
-cargo run                                 # launch the app
+cargo run                                 # launch the app (opens or creates your workspace)
+cargo run -- --workspace /tmp/try         # a throwaway workspace in another folder
 cargo run --release -- --bench 10000      # big generated page, release build
 cargo run --release -- --stress           # 2,000 nested pages and huge pages, with timings
+cargo run --release -- --workspace /tmp/try --typing-test   # types by itself, prints key and save timings
 cargo run --release --example motion      # animation prototype (springs)
 cargo run --release --example whiteboard  # whiteboard prototype
 cargo run --release --example fonts       # compares the bundled fonts

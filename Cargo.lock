@@ -356,6 +356,7 @@ dependencies = [
  "atelier-core",
  "gpui",
  "gpui_platform",
+ "tempfile",
  "unicode-segmentation",
 ]
 

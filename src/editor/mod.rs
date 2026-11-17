@@ -22,7 +22,13 @@
 
 mod sidebar;
 
-use std::{cell::RefCell, collections::HashSet, ops::Range, rc::Rc, time::Instant};
+use std::{
+    cell::RefCell,
+    collections::HashSet,
+    ops::Range,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use atelier_core::{
     Block, BlockId, BlockKind, Caret, DocumentId, DocumentInfo, EditKind, Page, PageCaret,
@@ -33,7 +39,7 @@ use gpui::{
     EntityInputHandler, FocusHandle, Focusable, Font, FontWeight, Hsla, KeyBinding,
     KeyBindingContextPredicate, ListAlignment, ListState, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, StrikethroughStyle, StyledText,
-    TextLayout, TextRun, UTF16Selection, UnderlineStyle, Window, actions, anchored, canvas,
+    Task, TextLayout, TextRun, UTF16Selection, UnderlineStyle, Window, actions, anchored, canvas,
     deferred, div, fill, font, list, point, prelude::*, px, size,
 };
 
@@ -317,7 +323,25 @@ pub struct Editor {
     reveal_caret_in_frame: bool,
     /// The automatic scroll of `--scroll-test`, while it runs.
     scroll_test: Option<ScrollTest>,
+    /// The workspace's revision when its changes were last noticed: a new
+    /// revision restarts the save timer (see [`Editor::schedule_save`]).
+    seen_revision: u64,
+    /// The pending "save in 1 second": replacing it cancels the previous
+    /// one, so the save happens 1 second after the *last* change.
+    save_task: Option<Task<()>>,
+    /// When the oldest unsaved change was made, `None` when everything is
+    /// saved.
+    unsaved_since: Option<Instant>,
+    /// The measurements of `--typing-test`, while it runs.
+    typing_test: Option<Rc<RefCell<TypingTest>>>,
 }
+
+/// How long after the last change the workspace is saved (ADR 0007).
+const SAVE_DELAY: Duration = Duration::from_secs(1);
+
+/// Typing without a pause never waits longer than this before a save, so a
+/// crash during a long burst of typing loses at most a few seconds.
+const LONGEST_UNSAVED_TIME: Duration = Duration::from_secs(5);
 
 /// `--scroll-test`: the page scrolls by itself, a fixed distance per frame,
 /// and the regularity of the frames is printed at the end (see the `perf`
@@ -328,6 +352,26 @@ struct ScrollTest {
     frames_left: usize,
     frame_intervals: perf::FrameIntervals,
 }
+
+/// `--typing-test`: the editor types by itself, like a fast typist, and
+/// prints how long each key took to handle and to show, and how long each
+/// save took (see [`Editor::start_typing_test`]).
+#[derive(Default)]
+struct TypingTest {
+    /// When the last key was typed, until the next frame shows it.
+    waiting_key: Option<Instant>,
+    /// Time spent handling each key (the editing itself).
+    handling_times: Vec<Duration>,
+    /// From each key to the start of the frame that shows it.
+    key_to_frame_times: Vec<Duration>,
+    /// Time taken by each save during the test.
+    save_times: Vec<Duration>,
+}
+
+/// Keys typed by `--typing-test`: words of five letters and a space, about
+/// 16 keys per second (a fast typist).
+const TYPING_TEST_KEYS: usize = 250;
+const TYPING_TEST_KEY_INTERVAL: Duration = Duration::from_millis(60);
 
 /// Distance scrolled per frame by `--scroll-test`: a fast flick (about
 /// 3,600 pixels per second at 60 Hz).
@@ -353,6 +397,13 @@ impl Editor {
             .title()
             .len();
         let caret = Caret::new(0, title_length);
+        let seen_revision = workspace.revision();
+        // Quitting (Cmd+Q, or closing the last window) saves first.
+        cx.on_app_quit(|editor, _| {
+            editor.save_now();
+            async {}
+        })
+        .detach();
         Self {
             workspace,
             history: NavigationHistory::new(start_page),
@@ -379,6 +430,109 @@ impl Editor {
                     frames_left: SCROLL_TEST_FRAMES,
                     frame_intervals: perf::FrameIntervals::default(),
                 }),
+            seen_revision,
+            save_task: None,
+            unsaved_since: None,
+            typing_test: None,
+        }
+    }
+
+    /// `--typing-test`: types [`TYPING_TEST_KEYS`] keys at the cursor, one
+    /// every [`TYPING_TEST_KEY_INTERVAL`], the way keys arrive from the
+    /// keyboard (between frames), then prints the measurements.
+    pub fn start_typing_test(&mut self, cx: &mut Context<Self>) {
+        let test = Rc::new(RefCell::new(TypingTest::default()));
+        self.typing_test = Some(test.clone());
+        cx.spawn(async move |editor, cx| {
+            // Let the window open and settle first.
+            cx.background_executor()
+                .timer(Duration::from_millis(800))
+                .await;
+            for key_number in 0..TYPING_TEST_KEYS {
+                cx.background_executor()
+                    .timer(TYPING_TEST_KEY_INTERVAL)
+                    .await;
+                let key = if key_number % 6 == 5 { " " } else { "a" };
+                let typed = editor.update(cx, |editor, cx| {
+                    let started = Instant::now();
+                    editor.start_undo_step(EditKind::Typing);
+                    editor.insert_text(None, key, cx);
+                    let mut test = test.borrow_mut();
+                    test.handling_times.push(started.elapsed());
+                    test.waiting_key = Some(started);
+                });
+                if typed.is_err() {
+                    return;
+                }
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(300))
+                .await;
+            editor
+                .update(cx, |editor, _| {
+                    if let Some(test) = editor.typing_test.take() {
+                        let test = test.borrow();
+                        eprintln!(
+                            "[timing] typing test, handling a key: {}",
+                            perf::duration_summary(&test.handling_times)
+                        );
+                        eprintln!(
+                            "[timing] typing test, key to screen: {}",
+                            perf::duration_summary(&test.key_to_frame_times)
+                        );
+                        eprintln!(
+                            "[timing] typing test, saves while typing: {}",
+                            perf::duration_summary(&test.save_times)
+                        );
+                    }
+                })
+                .ok();
+        })
+        .detach();
+    }
+
+    // --- Saving ---------------------------------------------------------------
+
+    /// Called at every frame: if the workspace changed since the last call,
+    /// (re)starts the timer that saves it 1 second later. Every change makes
+    /// the editor draw a frame, so no change is ever missed, whatever action
+    /// made it.
+    fn schedule_save(&mut self, cx: &mut Context<Self>) {
+        let revision = self.workspace.revision();
+        if revision == self.seen_revision {
+            return;
+        }
+        self.seen_revision = revision;
+        let unsaved_since = *self.unsaved_since.get_or_insert_with(Instant::now);
+        let delay = if unsaved_since.elapsed() >= LONGEST_UNSAVED_TIME {
+            Duration::ZERO
+        } else {
+            SAVE_DELAY
+        };
+        self.save_task = Some(cx.spawn(async move |editor, cx| {
+            cx.background_executor().timer(delay).await;
+            editor.update(cx, |editor, _| editor.save_now()).ok();
+        }));
+    }
+
+    /// Saves every change now (after the timer, when changing page, when
+    /// quitting). If saving fails, the changes stay in memory and the next
+    /// change tries again.
+    fn save_now(&mut self) {
+        self.save_task = None;
+        let started = Instant::now();
+        let result = self.workspace.save_changes();
+        if let Some(test) = &self.typing_test {
+            test.borrow_mut().save_times.push(started.elapsed());
+        }
+        match result {
+            Ok(()) => self.unsaved_since = None,
+            // Shown in the terminal for now; a message in the window will
+            // come with the app's notifications.
+            Err(error) => eprintln!("[saving] {error}"),
+        }
+        for error in self.workspace.take_load_errors() {
+            eprintln!("[loading] {error}");
         }
     }
 
@@ -977,6 +1131,8 @@ impl Editor {
     /// the cursor at the end of the title.
     fn show_current_page(&mut self, cx: &mut Context<Self>) {
         self.pending_timing = Some(("page opened", Instant::now()));
+        // Leaving a page saves it at once, rather than 1 second later.
+        self.save_now();
         let page_id = self.history.current_page();
         self.workspace.open_page(page_id);
         self.expanded_in_sidebar
@@ -1974,8 +2130,19 @@ impl Render for Editor {
             window.on_next_frame(move |_, _| perf::report(measured, started.elapsed()));
         }
         self.sync_block_list();
+        self.schedule_save(cx);
         self.prepare_caret_reveal();
         self.run_scroll_test(window);
+        if let Some(test) = &self.typing_test
+            && let Some(typed_at) = test.borrow_mut().waiting_key.take()
+        {
+            let test = test.clone();
+            window.on_next_frame(move |_, _| {
+                test.borrow_mut()
+                    .key_to_frame_times
+                    .push(typed_at.elapsed());
+            });
+        }
         let block_count = self.page().blocks.len();
         *self.block_layouts.borrow_mut() = vec![None; block_count];
 
