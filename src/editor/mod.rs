@@ -20,6 +20,7 @@
 //!   text input (IME) counts in UTF-16 units. The "IME" section at the bottom
 //!   converts between the two.
 //! - `block_selection`: selecting whole blocks, and what keys do to them;
+//! - `block_drag`: dragging blocks by their ⋮⋮ handle;
 //! - `sidebar`: the sidebar and the top bar;
 //! - `table`: the table of a database page, and the properties of its rows;
 //! - `cell_editing`: editing a database cell in place, and the keyboard
@@ -27,6 +28,7 @@
 //! - `property_menu`: the menu of a database property (its header);
 //! - `text_field`: a single-line text field (cells, property names).
 
+mod block_drag;
 mod block_selection;
 mod cell_editing;
 mod property_menu;
@@ -60,7 +62,8 @@ use gpui::{
 use crate::navigation::NavigationHistory;
 use crate::perf;
 use crate::theme;
-use block_selection::BlockSelection;
+use block_drag::BlockDrag;
+use block_selection::{BlockSelection, Marquee};
 use text_field::FieldKey;
 
 actions!(
@@ -236,6 +239,9 @@ const BLOCK_LIST_OVERDRAW: f32 = 800.;
 /// Space between the top of the page and its icon or title.
 const PAGE_TOP_PADDING: f32 = 48.;
 
+/// The hover group of a page row: hovering the row shows its drag handle.
+const DRAG_HANDLE_GROUP: &str = "block-row";
+
 /// Height of the empty area under the last block (a click there adds a
 /// paragraph).
 const PAGE_TAIL_HEIGHT: f32 = 240.;
@@ -348,6 +354,10 @@ pub struct Editor {
     /// the cursor is hidden and keys act on them. Cleared whenever the
     /// cursor moves (see [`Editor::set_caret`]).
     block_selection: Option<BlockSelection>,
+    /// The blocks being dragged by their handle, and where they would land.
+    block_drag: Option<BlockDrag>,
+    /// The selection rectangle being drawn from the page margin, if any.
+    marquee: Option<Marquee>,
     /// The selected blocks with their children, computed once per frame and
     /// read while drawing the list (empty when no block is selected).
     selected_blocks: Range<usize>,
@@ -481,6 +491,8 @@ impl Editor {
             preferred_x: None,
             is_selecting: false,
             block_selection: None,
+            block_drag: None,
+            marquee: None,
             selected_blocks: 0..0,
             slash_menu: None,
             cell_editor: None,
@@ -678,8 +690,12 @@ impl Editor {
     }
 
     /// Moves only the cursor end of the selection (Shift+arrow, mouse drag);
-    /// the anchor stays where it was.
+    /// the anchor stays where it was. Does nothing while whole blocks are
+    /// selected: there is no text selection then.
     fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
+        if self.block_selection.is_some() {
+            return;
+        }
         self.caret.offset = offset;
         self.preferred_x = None;
         self.refresh_slash_menu();
@@ -1103,6 +1119,9 @@ impl Editor {
         if self.has_focused_field() {
             return self.field_escape(cx);
         }
+        if self.cancel_block_drag(cx) || self.finish_marquee(cx) {
+            return;
+        }
         // Escape undoes one thing at a time: a menu, then the selected
         // blocks or text; with nothing left, it selects the cursor's block,
         // as in Notion.
@@ -1190,15 +1209,16 @@ impl Editor {
         self.set_caret(new_caret, cx);
     }
 
-    /// Tab: nests the block under the one above (Notion's rules, in the
-    /// core). The cursor stays where it is.
+    /// Tab: nests a list item or a toggle under the block above (the rules
+    /// are in the core: `Page::tab`); other blocks stay. The cursor stays
+    /// where it is.
     fn indent(&mut self, _: &Indent, _: &mut Window, cx: &mut Context<Self>) {
         if self.has_focused_field() || self.indent_selected_blocks(false, cx) {
             return;
         }
         self.start_undo_step(EditKind::Other);
         let caret_block = self.caret.block;
-        self.edit_page(|page| page.indent(caret_block));
+        self.edit_page(|page| page.tab(caret_block));
         cx.notify();
     }
 
@@ -1597,9 +1617,22 @@ impl Editor {
         }
     }
 
-    /// Extends the selection while dragging with the button held down: text
-    /// inside the block where the drag started, whole blocks beyond it.
+    /// With the button held down: moves the dragged blocks' drop line, or
+    /// extends the selection (text inside the block where the drag started,
+    /// whole blocks beyond it).
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.block_drag.is_some() {
+            if event.pressed_button == Some(MouseButton::Left) {
+                self.update_block_drag(event.position, cx);
+            }
+            return;
+        }
+        if self.marquee.is_some() {
+            if event.pressed_button == Some(MouseButton::Left) {
+                self.update_marquee(event.position, cx);
+            }
+            return;
+        }
         if self.is_selecting && event.pressed_button == Some(MouseButton::Left) {
             if self.drag_across_blocks(event.position.y, cx) {
                 return;
@@ -1611,8 +1644,12 @@ impl Editor {
         }
     }
 
-    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+    /// The button is released: ends a text selection, or drops the dragged
+    /// blocks.
+    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.is_selecting = false;
+        self.finish_block_drag(cx);
+        self.finish_marquee(cx);
     }
 
     /// Click in the empty area below the last block. Like Notion, this puts
@@ -1807,9 +1844,14 @@ impl Editor {
                 .pl(px(theme::INDENT_WIDTH * depth as f32))
                 .child(
                     div()
+                        .relative()
                         .rounded(px(4.))
                         .when(is_selected, |block| block.bg(theme::block_selection()))
-                        .child(self.render_block(item_index, editor_focused, cx)),
+                        .when(self.is_dragged(item_index), |block| block.opacity(0.4))
+                        .child(self.render_block(item_index, editor_focused, cx))
+                        .when(self.has_drag_handle(item_index), |block| {
+                            block.child(self.render_drag_handle(item_index, cx))
+                        }),
                 )
                 .into_any_element();
             if item_index == 0 {
@@ -1864,18 +1906,79 @@ impl Editor {
                 )
                 .into_any_element();
         }
+        // The line where dragged blocks would land, above this item.
+        let drop_line = self.drop_line_depth(item_index).map(|depth| {
+            div()
+                .absolute()
+                .top(px(-2.))
+                .left(px(
+                    theme::PAGE_SIDE_PADDING + theme::INDENT_WIDTH * depth as f32
+                ))
+                .right(px(theme::PAGE_SIDE_PADDING))
+                .h(px(3.))
+                .rounded(px(2.))
+                .bg(theme::accent())
+        });
         div()
             .w_full()
             .flex()
             .justify_center()
+            // A press in the margin, beside the text column, starts a
+            // selection rectangle (the column stops presses inside it).
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|editor, event: &MouseDownEvent, window, cx| {
+                    editor.start_marquee(event, window, cx);
+                }),
+            )
             .child(
                 div()
+                    .relative()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    // Hovering anywhere on the row, margin included, shows
+                    // its drag handle.
+                    .group(DRAG_HANDLE_GROUP)
                     .w(px(theme::PAGE_WIDTH))
                     .max_w_full()
-                    .px(px(24.))
-                    .child(item_content),
+                    .px(px(theme::PAGE_SIDE_PADDING))
+                    .child(item_content)
+                    .children(drop_line),
             )
             .into_any_element()
+    }
+
+    /// The ⋮⋮ handle in the margin left of a block: shown while the mouse is
+    /// over the row; pressing it selects the block and starts a drag (see
+    /// `block_drag`).
+    fn render_drag_handle(&self, block_index: usize, cx: &mut Context<Self>) -> impl IntoElement {
+        let metrics = theme::metrics(self.page().blocks[block_index].kind);
+        // Centered on the block's first line.
+        let top = metrics.space_above
+            + ((metrics.line_height - px(theme::DRAG_HANDLE_HEIGHT)) / 2.).max(px(0.));
+        div()
+            .id(("drag-handle", block_index))
+            .absolute()
+            .top(top)
+            .left(px(-theme::DRAG_HANDLE_WIDTH - 4.))
+            .w(px(theme::DRAG_HANDLE_WIDTH))
+            .h(px(theme::DRAG_HANDLE_HEIGHT))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(4.))
+            .text_color(theme::placeholder())
+            .cursor(CursorStyle::OpenHand)
+            .opacity(0.)
+            .group_hover(DRAG_HANDLE_GROUP, |handle| handle.opacity(1.))
+            .hover(|handle| handle.bg(theme::hover()))
+            .child("⋮⋮")
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |editor, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    editor.start_block_drag(block_index, event, window, cx);
+                }),
+            )
     }
 
     /// Typing must work even when the cursor's block is scrolled out of view
@@ -2711,5 +2814,6 @@ impl Render for Editor {
                             .child(self.render_input_fallback(cx)),
                     ),
             )
+            .children(self.render_marquee())
     }
 }

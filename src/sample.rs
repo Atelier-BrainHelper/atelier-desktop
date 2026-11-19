@@ -112,15 +112,19 @@ pub fn fill_welcome(workspace: &mut Workspace) -> DocumentId {
             ),
             (
                 Bulleted,
-                "Tab and ⇧Tab nest a block under the one above, or move it back",
+                "Tab nests a list item or toggle under the block above, ⇧Tab moves it back",
             ),
             (
                 Bulleted,
-                "Esc selects the block, ⇧↑ / ⇧↓ select more, or drag across blocks",
+                "Esc selects the block, ⇧↑ / ⇧↓ select more, or drag from the margin",
             ),
             (
                 Bulleted,
                 "On selected blocks: Delete, Tab, ⌘D duplicates, ⌘C copies, Enter edits",
+            ),
+            (
+                Bulleted,
+                "Drag the ⋮⋮ handle left of a block to move it; drag right to nest it",
             ),
             (Bulleted, "⌘[ and ⌘] go back and forward between pages"),
             (
@@ -155,7 +159,7 @@ pub fn fill_welcome(workspace: &mut Workspace) -> DocumentId {
             (Paragraph, "Hidden inside the toggle until you open it."),
             (
                 Bulleted,
-                "Tab nests a block under the one above, ⇧Tab moves it back",
+                "Tab nests a list item under the one above, ⇧Tab moves it back",
             ),
             (Bulleted, "Lists nest too, and their bullets change shape"),
             (

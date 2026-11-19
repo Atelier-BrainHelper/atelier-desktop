@@ -71,3 +71,56 @@ pub(super) fn point_in_block(
         )
     })
 }
+
+/// The middle of a block's ⋮⋮ drag handle, in the margin left of its text
+/// (for blocks without a marker: paragraphs, headings).
+pub(super) fn handle_of_block(
+    editor: &Entity<Editor>,
+    block_index: usize,
+    cx: &mut VisualTestContext,
+) -> Point<Pixels> {
+    let text_start = point_in_block(editor, block_index, 0., cx);
+    point(
+        text_start.x - px(crate::theme::DRAG_HANDLE_WIDTH / 2. + 4.),
+        text_start.y,
+    )
+}
+
+/// A point at `height` (0 is the top, 1 the bottom) of a block's row in the
+/// page, `offset_x` pixels right of `from` (the depth of a drop follows the
+/// mouse's horizontal distance from where the drag started).
+pub(super) fn point_in_row(
+    editor: &Entity<Editor>,
+    block_index: usize,
+    height: f32,
+    from: Point<Pixels>,
+    offset_x: f32,
+    cx: &mut VisualTestContext,
+) -> Point<Pixels> {
+    cx.run_until_parked();
+    editor.read_with(cx, |editor, _| {
+        let row = editor
+            .block_list
+            .bounds_for_item(block_index)
+            .expect("the row is drawn in the test window");
+        point(from.x + px(offset_x), row.top() + row.size.height * height)
+    })
+}
+
+/// A point in the page's left margin, beside a block's row, at `height` (0
+/// is the top of the row, 1 its bottom).
+pub(super) fn margin_point(
+    editor: &Entity<Editor>,
+    block_index: usize,
+    height: f32,
+    cx: &mut VisualTestContext,
+) -> Point<Pixels> {
+    cx.run_until_parked();
+    editor.read_with(cx, |editor, _| {
+        let row = editor
+            .block_list
+            .bounds_for_item(block_index)
+            .expect("the row is drawn in the test window");
+        point(row.left() + px(20.), row.top() + row.size.height * height)
+    })
+}

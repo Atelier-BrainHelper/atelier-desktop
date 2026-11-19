@@ -14,7 +14,10 @@
 //! - dragging the mouse from one block into another;
 //! - Shift+click on another block;
 //! - Cmd+A when the block's text is already all selected selects every
-//!   block.
+//!   block;
+//! - pressing the mouse in the page's margin and dragging draws a rectangle:
+//!   the blocks it crosses are selected (a click there leaves the
+//!   selection).
 //!
 //! What it does: Up/Down move it, Shift+Up/Down extend it, Backspace and
 //! Delete delete the blocks, Tab and Shift+Tab nest them, Cmd+D duplicates
@@ -26,9 +29,12 @@
 use std::ops::Range;
 
 use atelier_core::{BlockKind, Caret, EditKind};
-use gpui::{ClipboardItem, Context, Pixels};
+use gpui::{
+    AnyElement, ClipboardItem, Context, MouseDownEvent, Pixels, Point, Window, div, prelude::*, px,
+};
 
 use super::Editor;
+use crate::theme;
 
 /// The two ends of a block selection: block indexes in the open page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,6 +43,15 @@ pub(super) struct BlockSelection {
     pub(super) anchor: usize,
     /// The block that Shift+Up/Down or the mouse moves.
     pub(super) focus: usize,
+}
+
+/// A selection rectangle being drawn with the mouse, from the page margin:
+/// where the button was pressed and where the mouse is now (window
+/// coordinates).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Marquee {
+    start: Point<Pixels>,
+    end: Point<Pixels>,
 }
 
 impl Editor {
@@ -164,7 +179,8 @@ impl Editor {
         true
     }
 
-    /// Tab or Shift+Tab while blocks are selected: nests or un-nests them.
+    /// Tab or Shift+Tab while blocks are selected: nests their list items
+    /// and toggles, or un-nests them all.
     /// The selection stays on the same blocks (their positions don't
     /// change). Returns `false` when no block is selected.
     pub(super) fn indent_selected_blocks(&mut self, outdent: bool, cx: &mut Context<Self>) -> bool {
@@ -176,7 +192,7 @@ impl Editor {
             if outdent {
                 page.outdent_blocks(group)
             } else {
-                page.indent_blocks(group)
+                page.tab_blocks(group)
             }
         });
         cx.notify();
@@ -284,6 +300,94 @@ impl Editor {
         true
     }
 
+    /// Mouse press in the page's margin (outside the text column): leaves
+    /// the selection and starts a selection rectangle.
+    pub(super) fn start_marquee(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus_handle, cx);
+        self.block_selection = None;
+        self.marquee = Some(Marquee {
+            start: event.position,
+            end: event.position,
+        });
+        cx.notify();
+    }
+
+    /// The mouse moved while drawing the rectangle: selects the visible
+    /// blocks whose rows it crosses (never the title), or none.
+    pub(super) fn update_marquee(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(marquee) = &mut self.marquee else {
+            return;
+        };
+        marquee.end = position;
+        let top = marquee.start.y.min(position.y);
+        let bottom = marquee.start.y.max(position.y);
+        let mut crossed: Option<(usize, usize)> = None;
+        for index in 1..self.page().blocks.len() {
+            if self.hidden_blocks.get(index).copied().unwrap_or(false) {
+                continue;
+            }
+            let Some(row) = self.block_list.bounds_for_item(index) else {
+                continue;
+            };
+            if row.top() >= bottom {
+                break;
+            }
+            if row.bottom() > top {
+                crossed = Some(crossed.map_or((index, index), |(first, _)| (first, index)));
+            }
+        }
+        match crossed {
+            Some((first, last)) => {
+                let selection = BlockSelection {
+                    anchor: first,
+                    focus: last,
+                };
+                if self.block_selection != Some(selection) {
+                    self.select_blocks(first, last, cx);
+                }
+            }
+            None => self.block_selection = None,
+        }
+        cx.notify();
+    }
+
+    /// The button was released or Escape pressed: the rectangle goes away,
+    /// the blocks stay selected. Returns `false` when no rectangle was
+    /// drawn.
+    pub(super) fn finish_marquee(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.marquee.take().is_none() {
+            return false;
+        }
+        cx.notify();
+        true
+    }
+
+    /// The selection rectangle, drawn over everything while the mouse drags
+    /// it.
+    pub(super) fn render_marquee(&self) -> Option<AnyElement> {
+        let marquee = self.marquee?;
+        let left = marquee.start.x.min(marquee.end.x);
+        let top = marquee.start.y.min(marquee.end.y);
+        Some(
+            div()
+                .absolute()
+                .left(left)
+                .top(top)
+                .w((marquee.start.x - marquee.end.x).abs())
+                .h((marquee.start.y - marquee.end.y).abs())
+                .bg(theme::block_selection())
+                .border_1()
+                .border_color(theme::accent())
+                .rounded(px(2.))
+                .into_any_element(),
+        )
+    }
+
     /// The block drawn at a height on screen: the last laid-out block whose
     /// text starts above `y`. Only blocks with text are laid out, so the
     /// mouse over a divider points at the block above it.
@@ -308,7 +412,7 @@ mod tests {
     use gpui::{Modifiers, MouseButton, TestAppContext};
 
     use super::BlockSelection;
-    use crate::editor::test_support::{open_editor, outline, point_in_block};
+    use crate::editor::test_support::{margin_point, open_editor, outline, point_in_block};
 
     const TITLE: BlockKind = BlockKind::Title;
     const TEXT: BlockKind = BlockKind::Paragraph;
@@ -408,8 +512,15 @@ mod tests {
     }
 
     #[gpui::test]
-    fn tab_nests_every_selected_block_and_keeps_them_selected(cx: &mut TestAppContext) {
-        let (editor, cx) = open_editor(cx, PAGE, Caret::new(3, 0));
+    fn tab_nests_every_selected_list_item_and_keeps_them_selected(cx: &mut TestAppContext) {
+        let bullets = &[
+            (TITLE, "T", 0),
+            (BlockKind::Bulleted, "a", 0),
+            (BlockKind::Bulleted, "a1", 1),
+            (BlockKind::Bulleted, "b", 0),
+            (BlockKind::Bulleted, "c", 0),
+        ];
+        let (editor, cx) = open_editor(cx, bullets, Caret::new(3, 0));
         cx.simulate_keystrokes("shift-down tab");
         let depths: Vec<usize> = outline(&editor, cx)
             .into_iter()
@@ -425,6 +536,19 @@ mod tests {
             .map(|(_, depth)| depth)
             .collect();
         assert_eq!(depths, [0, 0, 1, 0, 0]);
+    }
+
+    #[gpui::test]
+    fn tab_leaves_a_paragraph_where_it_is(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(3, 1));
+        cx.simulate_keystrokes("tab");
+        assert_eq!(outline(&editor, cx)[3], ("b".to_string(), 0));
+        cx.simulate_keystrokes("escape tab");
+        assert_eq!(
+            outline(&editor, cx)[3],
+            ("b".to_string(), 0),
+            "selected, too"
+        );
     }
 
     #[gpui::test]
@@ -469,6 +593,30 @@ mod tests {
         cx.simulate_keystrokes("escape");
         cx.simulate_input("x");
         assert_eq!(texts(outline(&editor, cx)), ["T", "a", "a1", "b", "c"]);
+    }
+
+    #[gpui::test]
+    fn shift_arrows_select_no_text_while_blocks_are_selected(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(3, 1));
+        cx.simulate_keystrokes("escape");
+        for keys in [
+            "shift-left",
+            "shift-right",
+            "alt-shift-left",
+            "alt-shift-right",
+            "cmd-shift-left",
+            "cmd-shift-right",
+        ] {
+            cx.simulate_keystrokes(keys);
+            editor.read_with(cx, |editor, _| {
+                assert!(editor.selected_range().is_empty(), "{keys} selected text");
+                assert_eq!(
+                    editor.selected_group(),
+                    Some(3..4),
+                    "{keys} left the blocks"
+                );
+            });
+        }
     }
 
     #[gpui::test]
@@ -542,6 +690,62 @@ mod tests {
                 })
             );
         });
+    }
+
+    #[gpui::test]
+    fn dragging_from_the_margin_selects_the_blocks_the_rectangle_crosses(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(4, 0));
+        let beside_a = margin_point(&editor, 1, 0.3, cx);
+        let beside_b = margin_point(&editor, 3, 0.5, cx);
+        cx.simulate_mouse_down(beside_a, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(beside_b, MouseButton::Left, Modifiers::none());
+        editor.read_with(cx, |editor, _| {
+            assert!(editor.marquee.is_some(), "the rectangle is drawn");
+            assert_eq!(editor.selected_group(), Some(1..4));
+        });
+        cx.simulate_mouse_move(beside_a, MouseButton::Left, Modifiers::none());
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.selected_group(), Some(1..3), "it shrinks back");
+        });
+        cx.simulate_mouse_up(beside_a, MouseButton::Left, Modifiers::none());
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.marquee, None);
+            assert_eq!(
+                editor.selected_group(),
+                Some(1..3),
+                "the blocks stay selected"
+            );
+        });
+        cx.simulate_keystrokes("backspace");
+        assert_eq!(
+            texts(outline(&editor, cx)),
+            ["T", "b", "c"],
+            "and keys act on them"
+        );
+    }
+
+    #[gpui::test]
+    fn a_click_in_the_margin_leaves_the_block_selection(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(3, 0));
+        cx.simulate_keystrokes("escape");
+        let beside_c = margin_point(&editor, 4, 0.5, cx);
+        cx.simulate_click(beside_c, Modifiers::none());
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.block_selection, None);
+            assert_eq!(editor.marquee, None);
+        });
+    }
+
+    #[gpui::test]
+    fn a_press_on_the_text_starts_no_rectangle(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(0, 0));
+        let in_a = point_in_block(&editor, 1, 0., cx);
+        cx.simulate_mouse_down(in_a, MouseButton::Left, Modifiers::none());
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.marquee, None);
+            assert_eq!(editor.caret.block, 1, "it places the cursor, as before");
+        });
+        cx.simulate_mouse_up(in_a, MouseButton::Left, Modifiers::none());
     }
 
     #[gpui::test]

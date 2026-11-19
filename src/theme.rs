@@ -126,6 +126,14 @@ pub const MARKER_WIDTH: f32 = 26.;
 /// marker's width, so a child's text lines up after its parent's bullet.
 pub const INDENT_WIDTH: f32 = MARKER_WIDTH;
 
+/// Margin on each side of the page's text column: the drag handles of
+/// top-level blocks sit in the left one.
+pub const PAGE_SIDE_PADDING: f32 = 24.;
+
+/// Size of the ⋮⋮ handle that drags a block, in the margin left of it.
+pub const DRAG_HANDLE_WIDTH: f32 = 18.;
+pub const DRAG_HANDLE_HEIGHT: f32 = 24.;
+
 /// Typography of one block type.
 pub struct BlockMetrics {
     /// Text size.
