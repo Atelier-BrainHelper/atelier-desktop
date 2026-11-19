@@ -1,0 +1,637 @@
+//! Editing a database cell in place, in the table or in the properties at
+//! the top of a row's page, and the routing of the keyboard to text fields
+//! outside the page (a cell, or the property menu's name).
+//!
+//! Clicking a text, number, URL, email or phone cell turns it into a text
+//! field; clicking a select, multi-select or status cell opens a menu of
+//! its options, with a filter to type in and "Create" for a new option.
+//! Only one cell is edited at a time ([`CellEditor`]).
+//!
+//! While a field has the focus ([`Editor::has_focused_field`]), the
+//! editor's actions and its text input (IME included) come here first. A
+//! text cell is saved with Enter, Escape or a click elsewhere; an option is
+//! saved as soon as it is chosen. Each save is one undo step.
+//!
+//! The rules (how typed text becomes a value) are in the core
+//! (`Property::value_from_text`); this file only handles keys and drawing.
+
+use std::ops::Range;
+
+use atelier_core::{
+    DocumentId, EditKind, OptionColor, Property, PropertyId, PropertyType, PropertyValue,
+    SelectOptionId,
+};
+use gpui::{AnyElement, ClipboardItem, Context, CursorStyle, Div, div, prelude::*, px};
+
+use super::Editor;
+use super::table::option_pill;
+use super::text_field::{FieldKey, TextField};
+use crate::theme;
+
+/// The cell being edited, and what has been typed in it.
+pub(super) struct CellEditor {
+    /// The page (row) whose value is edited.
+    pub(super) row: DocumentId,
+    /// The property (column) edited.
+    pub(super) property: PropertyId,
+    /// For a text cell, its text; for an options cell, the menu's filter.
+    field: TextField,
+    /// The highlighted choice of an options menu.
+    highlighted_choice: usize,
+}
+
+/// One line of an options menu.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum OptionChoice {
+    /// An existing option: choosing it sets (or, if chosen, removes) it.
+    Existing {
+        id: SelectOptionId,
+        name: String,
+        color: OptionColor,
+        is_chosen: bool,
+    },
+    /// "Create …": adds an option with the typed name, then chooses it.
+    Create(String),
+}
+
+/// Colors given in turn to new options, as Notion does.
+pub(super) const OPTION_COLORS: [OptionColor; 10] = [
+    OptionColor::Default,
+    OptionColor::Gray,
+    OptionColor::Brown,
+    OptionColor::Orange,
+    OptionColor::Yellow,
+    OptionColor::Green,
+    OptionColor::Blue,
+    OptionColor::Purple,
+    OptionColor::Pink,
+    OptionColor::Red,
+];
+
+/// The options of a property with their names and colors, in order.
+pub(super) fn options_of(kind: &PropertyType) -> Vec<(SelectOptionId, &str, OptionColor)> {
+    match kind {
+        PropertyType::Select { options } | PropertyType::MultiSelect { options } => options
+            .iter()
+            .map(|option| (option.id, option.name.as_str(), option.color))
+            .collect(),
+        PropertyType::Status { options } => options
+            .iter()
+            .map(|status| {
+                (
+                    status.option.id,
+                    status.option.name.as_str(),
+                    status.option.color,
+                )
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Whether a property's cells are chosen from a list of options.
+pub(super) fn has_options(kind: &PropertyType) -> bool {
+    matches!(
+        kind,
+        PropertyType::Select { .. }
+            | PropertyType::MultiSelect { .. }
+            | PropertyType::Status { .. }
+    )
+}
+
+/// The options a value points to.
+fn chosen_options(value: Option<&PropertyValue>) -> Vec<SelectOptionId> {
+    match value {
+        Some(PropertyValue::Select(option) | PropertyValue::Status(option)) => vec![*option],
+        Some(PropertyValue::MultiSelect(options)) => options.clone(),
+        _ => Vec::new(),
+    }
+}
+
+impl Editor {
+    // --- The focused field ----------------------------------------------------
+
+    /// Whether the keyboard goes to a field outside the page: an edited
+    /// cell, or the property menu.
+    pub(super) fn has_focused_field(&self) -> bool {
+        self.cell_editor.is_some() || self.property_menu.is_some()
+    }
+
+    /// The text field that receives typing, if any. The property menu's name
+    /// only takes typing on its first page (its other pages are lists).
+    fn focused_field(&self) -> Option<&TextField> {
+        match &self.property_menu {
+            Some(menu) => menu.name_field(),
+            None => self
+                .cell_editor
+                .as_ref()
+                .map(|cell_editor| &cell_editor.field),
+        }
+    }
+
+    fn focused_field_mut(&mut self) -> Option<&mut TextField> {
+        match &mut self.property_menu {
+            Some(menu) => menu.name_field_mut(),
+            None => self
+                .cell_editor
+                .as_mut()
+                .map(|cell_editor| &mut cell_editor.field),
+        }
+    }
+
+    /// Sends an editing key to the focused field. Returns `false` (and does
+    /// nothing) when no field has the focus: the key is then for the page.
+    pub(super) fn field_key(&mut self, key: FieldKey, cx: &mut Context<Self>) -> bool {
+        if !self.has_focused_field() {
+            return false;
+        }
+        // Backspace in an empty options filter removes the last option
+        // chosen, as in Notion.
+        if key == FieldKey::Backspace && self.property_menu.is_none() && self.remove_last_option(cx)
+        {
+            return true;
+        }
+        if let Some(field) = self.focused_field_mut() {
+            field.apply(key);
+        }
+        if let Some(cell_editor) = &mut self.cell_editor {
+            cell_editor.highlighted_choice = 0;
+        }
+        cx.notify();
+        true
+    }
+
+    /// Enter in a field.
+    pub(super) fn field_enter(&mut self, cx: &mut Context<Self>) {
+        if self.property_menu.is_some() {
+            return self.close_property_menu(cx);
+        }
+        let highlighted = self
+            .cell_editor
+            .as_ref()
+            .map_or(0, |cell_editor| cell_editor.highlighted_choice);
+        let choices = self.option_choices();
+        match choices.get(highlighted).or(choices.first()) {
+            Some(choice) => self.pick_choice(choice.clone(), cx),
+            None => self.finish_cell_edit(cx),
+        }
+    }
+
+    /// Escape in a field: saves it and closes it.
+    pub(super) fn field_escape(&mut self, cx: &mut Context<Self>) {
+        self.close_fields(cx);
+    }
+
+    /// Up and Down while a field has the focus: move the highlight of an
+    /// options menu.
+    pub(super) fn field_move_highlight(&mut self, down: bool, cx: &mut Context<Self>) {
+        let choice_count = self.option_choices().len();
+        let Some(cell_editor) = &mut self.cell_editor else {
+            return;
+        };
+        if choice_count == 0 {
+            return;
+        }
+        cell_editor.highlighted_choice = if down {
+            (cell_editor.highlighted_choice + 1) % choice_count
+        } else {
+            (cell_editor.highlighted_choice + choice_count - 1) % choice_count
+        };
+        cx.notify();
+    }
+
+    /// Cmd+C in a field.
+    pub(super) fn field_copy(&mut self, cx: &mut Context<Self>) {
+        if let Some(field) = self.focused_field() {
+            let selected_text = field.text()[field.selected_range()].to_string();
+            if !selected_text.is_empty() {
+                cx.write_to_clipboard(ClipboardItem::new_string(selected_text));
+            }
+        }
+    }
+
+    /// Cmd+X in a field.
+    pub(super) fn field_cut(&mut self, cx: &mut Context<Self>) {
+        self.field_copy(cx);
+        self.field_replace_text(None, "", false, cx);
+    }
+
+    /// Cmd+V in a field.
+    pub(super) fn field_paste(&mut self, cx: &mut Context<Self>) {
+        if let Some(pasted_text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+            self.field_replace_text(None, &pasted_text, false, cx);
+        }
+    }
+
+    /// Types `new_text` in the focused field, over `range` (the selection or
+    /// composed text when `None`).
+    pub(super) fn field_replace_text(
+        &mut self,
+        range: Option<Range<usize>>,
+        new_text: &str,
+        marked: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(field) = self.focused_field_mut() {
+            field.replace(range, new_text, marked);
+        }
+        if let Some(cell_editor) = &mut self.cell_editor {
+            cell_editor.highlighted_choice = 0;
+        }
+        cx.notify();
+    }
+
+    /// Saves and closes every field: the edited cell and the property menu.
+    /// Called before anything that leaves them (another page, undo, a click
+    /// in the page).
+    pub(super) fn close_fields(&mut self, cx: &mut Context<Self>) {
+        self.close_property_menu(cx);
+        self.finish_cell_edit(cx);
+    }
+
+    // --- Text input (IME) -------------------------------------------------------
+
+    /// The focused field's text, for the operating system's text input.
+    pub(super) fn field_text(&self) -> &str {
+        self.focused_field().map_or("", TextField::text)
+    }
+
+    /// The focused field's selection, in UTF-16 units, and whether it runs
+    /// backwards.
+    pub(super) fn field_selection_utf16(&self) -> (Range<usize>, bool) {
+        match self.focused_field() {
+            Some(field) => (
+                field.range_to_utf16(&field.selected_range()),
+                field.is_selection_reversed(),
+            ),
+            None => (0..0, false),
+        }
+    }
+
+    /// The text being composed in the focused field, in UTF-16 units.
+    pub(super) fn field_marked_range_utf16(&self) -> Option<Range<usize>> {
+        let field = self.focused_field()?;
+        Some(field.range_to_utf16(&field.marked_range()?))
+    }
+
+    /// The IME confirmed its text.
+    pub(super) fn field_unmark(&mut self) {
+        if let Some(field) = self.focused_field_mut() {
+            field.unmark();
+        }
+    }
+
+    /// A UTF-16 range of the focused field, in bytes.
+    pub(super) fn field_range_from_utf16(&self, utf16_range: &Range<usize>) -> Range<usize> {
+        self.focused_field()
+            .map_or(0..0, |field| field.range_from_utf16(utf16_range))
+    }
+
+    /// A byte range of the focused field, in UTF-16 units.
+    pub(super) fn field_range_to_utf16(&self, range: &Range<usize>) -> Range<usize> {
+        self.focused_field()
+            .map_or(0..0, |field| field.range_to_utf16(range))
+    }
+
+    // --- Editing a cell -----------------------------------------------------------
+
+    /// Whether this cell is the one being edited.
+    pub(super) fn is_editing(&self, row: DocumentId, property: PropertyId) -> bool {
+        self.cell_editor
+            .as_ref()
+            .is_some_and(|editor| editor.row == row && editor.property == property)
+    }
+
+    /// The database of a row and the definition of one of its properties.
+    fn row_property(
+        &self,
+        row: DocumentId,
+        property: PropertyId,
+    ) -> Option<(DocumentId, Property)> {
+        let database_id = self.workspace.info(row)?.parent?;
+        let definition = self
+            .workspace
+            .database(database_id)?
+            .property(property)?
+            .clone();
+        Some((database_id, definition))
+    }
+
+    /// The value a row shows for a property, if its cell isn't empty.
+    fn shown_value(&self, row: DocumentId, property: PropertyId) -> Option<PropertyValue> {
+        let database_id = self.workspace.info(row)?.parent?;
+        let database = self.workspace.database(database_id)?;
+        let values = self.workspace.property_values(row)?;
+        database.visible_value(values, property).cloned()
+    }
+
+    /// Starts editing a cell (saving the field open before, if any). Cells
+    /// that are not typed in or chosen from a menu (title, checkbox, times)
+    /// are left alone.
+    pub(super) fn start_cell_edit(
+        &mut self,
+        row: DocumentId,
+        property: PropertyId,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_editing(row, property) {
+            return;
+        }
+        self.close_fields(cx);
+        let Some((_, definition)) = self.row_property(row, property) else {
+            return;
+        };
+        let field = if has_options(&definition.kind) {
+            TextField::default()
+        } else if definition.is_edited_as_text() {
+            TextField::new(definition.text_for_editing(self.shown_value(row, property).as_ref()))
+        } else {
+            return;
+        };
+        self.slash_menu = None;
+        self.cell_editor = Some(CellEditor {
+            row,
+            property,
+            field,
+            highlighted_choice: 0,
+        });
+        cx.notify();
+    }
+
+    /// Stops editing the cell, saving what was typed in a text cell (one
+    /// undo step). A number that can't be read leaves the cell as it was.
+    pub(super) fn finish_cell_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(cell_editor) = self.cell_editor.take() else {
+            return;
+        };
+        cx.notify();
+        let Some((_, definition)) = self.row_property(cell_editor.row, cell_editor.property) else {
+            return;
+        };
+        if !definition.is_edited_as_text() {
+            return;
+        }
+        let new_value = match definition.value_from_text(cell_editor.field.text()) {
+            Ok(new_value) => new_value,
+            Err(error) => return eprintln!("[database] {error}"),
+        };
+        if new_value == self.shown_value(cell_editor.row, cell_editor.property) {
+            return;
+        }
+        self.start_undo_step(EditKind::Other);
+        let result = match new_value {
+            Some(value) => {
+                self.workspace
+                    .set_property_value(cell_editor.row, cell_editor.property, value)
+            }
+            None => self
+                .workspace
+                .clear_property_value(cell_editor.row, cell_editor.property),
+        };
+        if let Err(error) = result {
+            eprintln!("[database] {error}");
+        }
+    }
+
+    // --- Options menus --------------------------------------------------------
+
+    /// The lines of the open options menu: the options whose name contains
+    /// the filter, then "Create …" if no option has exactly that name.
+    /// Empty when no options cell is edited.
+    pub(super) fn option_choices(&self) -> Vec<OptionChoice> {
+        let Some(cell_editor) = &self.cell_editor else {
+            return Vec::new();
+        };
+        let Some((_, definition)) = self.row_property(cell_editor.row, cell_editor.property) else {
+            return Vec::new();
+        };
+        if !has_options(&definition.kind) {
+            return Vec::new();
+        }
+        let chosen = chosen_options(
+            self.shown_value(cell_editor.row, cell_editor.property)
+                .as_ref(),
+        );
+        let typed = cell_editor.field.text().trim();
+        let filter = typed.to_lowercase();
+        let mut choices: Vec<OptionChoice> = options_of(&definition.kind)
+            .into_iter()
+            .filter(|(_, name, _)| name.to_lowercase().contains(&filter))
+            .map(|(id, name, color)| OptionChoice::Existing {
+                id,
+                name: name.to_string(),
+                color,
+                is_chosen: chosen.contains(&id),
+            })
+            .collect();
+        let exact_match = choices.iter().any(|choice| {
+            matches!(choice, OptionChoice::Existing { name, .. } if name.to_lowercase() == filter)
+        });
+        if !filter.is_empty() && !exact_match {
+            choices.push(OptionChoice::Create(typed.to_string()));
+        }
+        choices
+    }
+
+    /// Applies a line of the options menu.
+    fn pick_choice(&mut self, choice: OptionChoice, cx: &mut Context<Self>) {
+        let Some(cell_editor) = &self.cell_editor else {
+            return;
+        };
+        let (row, property) = (cell_editor.row, cell_editor.property);
+        let option = match choice {
+            OptionChoice::Existing { id, .. } => id,
+            OptionChoice::Create(name) => {
+                let Some((database_id, definition)) = self.row_property(row, property) else {
+                    return;
+                };
+                // Default grey is skipped: new options get a real color.
+                let color_count = OPTION_COLORS.len() - 1;
+                let color = OPTION_COLORS[1 + options_of(&definition.kind).len() % color_count];
+                self.start_undo_step(EditKind::Other);
+                match self
+                    .workspace
+                    .add_option(database_id, property, name, color)
+                {
+                    Ok(new_option) => new_option,
+                    Err(error) => return eprintln!("[database] {error}"),
+                }
+            }
+        };
+        self.toggle_option(row, property, option, cx);
+        if let Some(cell_editor) = &mut self.cell_editor {
+            cell_editor.field.clear();
+            cell_editor.highlighted_choice = 0;
+        }
+    }
+
+    /// Backspace in an empty options filter: removes the last chosen
+    /// option. Returns `false` if there was nothing to do this way.
+    fn remove_last_option(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(cell_editor) = &self.cell_editor else {
+            return false;
+        };
+        let (row, property) = (cell_editor.row, cell_editor.property);
+        if !cell_editor.field.text().is_empty() || self.option_choices().is_empty() {
+            return false;
+        }
+        let chosen = chosen_options(self.shown_value(row, property).as_ref());
+        if let Some(&last_chosen) = chosen.last() {
+            self.toggle_option(row, property, last_chosen, cx);
+        }
+        true
+    }
+
+    /// Chooses an option for a cell, or removes it if it was chosen. A
+    /// select or status holds one option, so its menu closes; a
+    /// multi-select stays open to choose more.
+    fn toggle_option(
+        &mut self,
+        row: DocumentId,
+        property: PropertyId,
+        option: SelectOptionId,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((_, definition)) = self.row_property(row, property) else {
+            return;
+        };
+        let chosen = chosen_options(self.shown_value(row, property).as_ref());
+        let new_value = match definition.kind {
+            PropertyType::MultiSelect { .. } => {
+                let mut new_options = chosen.clone();
+                if chosen.contains(&option) {
+                    new_options.retain(|&chosen_option| chosen_option != option);
+                } else {
+                    new_options.push(option);
+                }
+                (!new_options.is_empty()).then_some(PropertyValue::MultiSelect(new_options))
+            }
+            PropertyType::Status { .. } => {
+                (!chosen.contains(&option)).then_some(PropertyValue::Status(option))
+            }
+            _ => (!chosen.contains(&option)).then_some(PropertyValue::Select(option)),
+        };
+        self.start_undo_step(EditKind::Other);
+        let result = match new_value {
+            Some(value) => self.workspace.set_property_value(row, property, value),
+            None => self.workspace.clear_property_value(row, property),
+        };
+        if let Err(error) = result {
+            eprintln!("[database] {error}");
+        }
+        if !matches!(definition.kind, PropertyType::MultiSelect { .. }) {
+            self.cell_editor = None;
+        }
+        cx.notify();
+    }
+
+    // --- Drawing ----------------------------------------------------------------
+
+    /// The text field of the edited cell.
+    pub(super) fn render_cell_text_field(&self, cell: Div, cx: &mut Context<Self>) -> AnyElement {
+        let Some(cell_editor) = &self.cell_editor else {
+            return cell.into_any_element();
+        };
+        let container = cell
+            .bg(theme::surface())
+            .border_1()
+            .border_color(theme::accent())
+            .cursor(CursorStyle::IBeam)
+            // Clicking anywhere else saves the cell.
+            .on_mouse_down_out(cx.listener(|editor, _, _, cx| editor.finish_cell_edit(cx)));
+        cell_editor.field.render(container, "")
+    }
+
+    /// The menu of an options cell, under it: the filter being typed, then
+    /// the options and "Create …". Clicking outside closes it.
+    pub(super) fn render_options_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(cell_editor) = &self.cell_editor else {
+            return div().into_any_element();
+        };
+        let highlighted = cell_editor.highlighted_choice;
+        let filter_line = cell_editor.field.render(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .px(px(10.))
+                .h(px(32.))
+                .border_b_1()
+                .border_color(theme::border()),
+            "Search or create an option",
+        );
+
+        let choices: Vec<AnyElement> = self
+            .option_choices()
+            .into_iter()
+            .enumerate()
+            .map(|(choice_index, choice)| {
+                let line = menu_line(("option-choice", choice_index))
+                    .when(choice_index == highlighted, |line| line.bg(theme::hover()));
+                let line = match &choice {
+                    OptionChoice::Existing {
+                        name,
+                        color,
+                        is_chosen,
+                        ..
+                    } => line
+                        .child(option_pill(name, *color, false))
+                        .child(div().flex_1())
+                        .when(*is_chosen, |line| {
+                            line.child(div().text_color(theme::text_muted()).child("✓"))
+                        }),
+                    OptionChoice::Create(name) => line
+                        .child(div().text_color(theme::text_muted()).child("Create"))
+                        .child(option_pill(name, OptionColor::Default, false)),
+                };
+                line.on_click(cx.listener(move |editor, _, _, cx| {
+                    editor.pick_choice(choice.clone(), cx);
+                }))
+                .into_any_element()
+            })
+            .collect();
+
+        menu_panel("options-menu")
+            .child(filter_line)
+            .child(div().pt(px(4.)).children(choices))
+            .on_mouse_down_out(cx.listener(|editor, _, _, cx| {
+                editor.finish_cell_edit(cx);
+            }))
+            .into_any_element()
+    }
+}
+
+/// A floating menu: white, rounded, with a shadow, over everything.
+pub(super) fn menu_panel(id: &'static str) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .occlude()
+        .w(px(260.))
+        .max_h(px(420.))
+        .overflow_y_scroll()
+        .mt(px(4.))
+        .pb(px(4.))
+        .rounded(px(6.))
+        .bg(theme::surface())
+        .border_1()
+        .border_color(theme::border())
+        .shadow_lg()
+        .text_size(px(14.))
+        .text_color(theme::text())
+}
+
+/// One clickable line of a menu.
+pub(super) fn menu_line(id: impl Into<gpui::ElementId>) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.))
+        .mx(px(4.))
+        .px(px(6.))
+        .h(px(30.))
+        .rounded(px(4.))
+        .cursor(CursorStyle::PointingHand)
+        .hover(|style| style.bg(theme::hover()))
+}

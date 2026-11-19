@@ -5,7 +5,7 @@
 //! The palette is deliberately close to Notion's: warm dark grey text on
 //! white, and one blue accent.
 
-use atelier_core::BlockKind;
+use atelier_core::{BlockKind, OptionColor};
 use gpui::{FontWeight, Hsla, Pixels, px, rgb, rgba};
 
 /// The font of the whole interface and of page text, shipped with the app
@@ -87,6 +87,27 @@ pub fn sidebar_selected() -> Hsla {
 pub fn callout_background() -> Hsla {
     rgb(0xf1f1ef).into()
 }
+
+/// Background and text colors of a select, multi-select or status option,
+/// Notion's light palette.
+pub fn option_colors(color: OptionColor) -> (Hsla, Hsla) {
+    let (background, text) = match color {
+        OptionColor::Default => (rgba(0xe3e2e080), rgb(0x32302c)),
+        OptionColor::Gray => (rgba(0xe3e2e0ff), rgb(0x32302c)),
+        OptionColor::Brown => (rgba(0xeee0daff), rgb(0x442a1e)),
+        OptionColor::Orange => (rgba(0xfadec9ff), rgb(0x49290e)),
+        OptionColor::Yellow => (rgba(0xfdecc8ff), rgb(0x402c1b)),
+        OptionColor::Green => (rgba(0xdbeddbff), rgb(0x1c3829)),
+        OptionColor::Blue => (rgba(0xd3e5efff), rgb(0x183347)),
+        OptionColor::Purple => (rgba(0xe8deeeff), rgb(0x412454)),
+        OptionColor::Pink => (rgba(0xf5e0e9ff), rgb(0x4c2337)),
+        OptionColor::Red => (rgba(0xffe2ddff), rgb(0x5d1715)),
+    };
+    (background.into(), text.into())
+}
+
+/// Space left and right of a database's table, which is wider than a page.
+pub const DATABASE_SIDE_PADDING: f32 = 96.;
 
 /// Width of the text column in pixels (Notion's default page width).
 pub const PAGE_WIDTH: f32 = 708.;

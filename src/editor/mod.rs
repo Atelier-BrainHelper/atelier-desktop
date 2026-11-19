@@ -18,9 +18,18 @@
 //! - The core counts text positions in UTF-8 bytes; the operating system's
 //!   text input (IME) counts in UTF-16 units. The "IME" section at the bottom
 //!   converts between the two.
-//! - `sidebar`: the sidebar and the top bar.
+//! - `sidebar`: the sidebar and the top bar;
+//! - `table`: the table of a database page, and the properties of its rows;
+//! - `cell_editing`: editing a database cell in place, and the keyboard
+//!   going to fields outside the page;
+//! - `property_menu`: the menu of a database property (its header);
+//! - `text_field`: a single-line text field (cells, property names).
 
+mod cell_editing;
+mod property_menu;
 mod sidebar;
+mod table;
+mod text_field;
 
 use std::{
     cell::RefCell,
@@ -31,21 +40,22 @@ use std::{
 };
 
 use atelier_core::{
-    Block, BlockId, BlockKind, Caret, DocumentId, DocumentInfo, EditKind, Page, PageCaret,
-    Workspace, next_boundary, next_word_end, previous_boundary, previous_word_start,
+    Block, BlockId, BlockKind, Caret, DocumentId, DocumentInfo, DocumentKind, EditKind, Page,
+    PageCaret, Workspace, next_boundary, next_word_end, previous_boundary, previous_word_start,
 };
 use gpui::{
     Action, AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler,
     EntityInputHandler, FocusHandle, Focusable, Font, FontWeight, Hsla, KeyBinding,
     KeyBindingContextPredicate, ListAlignment, ListState, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, StrikethroughStyle, StyledText,
-    Task, TextLayout, TextRun, UTF16Selection, UnderlineStyle, Window, actions, anchored, canvas,
-    deferred, div, fill, font, list, point, prelude::*, px, size,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, SharedString, StrikethroughStyle,
+    StyledText, Task, TextLayout, TextRun, UTF16Selection, UnderlineStyle, Window, actions,
+    anchored, canvas, deferred, div, fill, font, list, point, prelude::*, px, size,
 };
 
 use crate::navigation::NavigationHistory;
 use crate::perf;
 use crate::theme;
+use text_field::FieldKey;
 
 actions!(
     editor,
@@ -235,6 +245,8 @@ enum SlashMenuItem {
     Block(BlockKind),
     /// Create a sub-page here and open it.
     NewPage,
+    /// Create a database here (as a sub-page) and open it.
+    NewDatabase,
 }
 
 impl SlashMenuItem {
@@ -246,6 +258,7 @@ impl SlashMenuItem {
             .map(SlashMenuItem::Block)
             .collect();
         items.insert(1, SlashMenuItem::NewPage);
+        items.insert(2, SlashMenuItem::NewDatabase);
         items
     }
 
@@ -253,6 +266,7 @@ impl SlashMenuItem {
         match self {
             SlashMenuItem::Block(kind) => kind.label(),
             SlashMenuItem::NewPage => "Page",
+            SlashMenuItem::NewDatabase => "Database",
         }
     }
 
@@ -260,6 +274,7 @@ impl SlashMenuItem {
         match self {
             SlashMenuItem::Block(kind) => kind.keywords(),
             SlashMenuItem::NewPage => "page subpage document",
+            SlashMenuItem::NewDatabase => "database table collection",
         }
     }
 
@@ -267,9 +282,23 @@ impl SlashMenuItem {
     fn shortcut_hint(self) -> &'static str {
         match self {
             SlashMenuItem::Block(kind) => kind.markdown_shortcut().unwrap_or_default(),
-            SlashMenuItem::NewPage => "",
+            SlashMenuItem::NewPage | SlashMenuItem::NewDatabase => "",
         }
     }
+}
+
+/// What one item of the scrolling list shows. The list holds the open
+/// page's blocks, then, for a database, its table (header, rows, "+ New
+/// page"), then the empty area under everything (the "tail"). Each item is
+/// known by what it shows, so the list can tell which items changed between
+/// two frames.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ListItem {
+    Block(BlockId),
+    TableHeader,
+    TableRow(DocumentId),
+    NewTableRow,
+    Tail,
 }
 
 /// The editor window: owns the workspace, the navigation history, and the
@@ -299,6 +328,15 @@ pub struct Editor {
     is_selecting: bool,
     /// The `/` menu, when open.
     slash_menu: Option<SlashMenu>,
+    /// The database cell being edited, if any: it then receives the
+    /// keyboard (see the `cell_editing` module).
+    cell_editor: Option<cell_editing::CellEditor>,
+    /// The menu of a database property, when open: it then receives the
+    /// keyboard (see the `property_menu` module).
+    property_menu: Option<property_menu::PropertyMenu>,
+    /// How far the open database's table is scrolled sideways (the page
+    /// itself scrolls up and down).
+    table_scroll_x: Pixels,
     /// The page whose "…" menu is open in the sidebar, if any.
     sidebar_menu: Option<DocumentId>,
     /// A measurement waiting for the next frame (see the `perf` module):
@@ -312,10 +350,10 @@ pub struct Editor {
     /// same as a short one. Its items are the blocks, then the empty area
     /// under them (the "tail").
     block_list: ListState,
-    /// The page and the blocks the list was last told about, to tell it
+    /// The page and the items the list was last told about, to tell it
     /// exactly which items changed (see [`Editor::sync_block_list`]).
     listed_page: DocumentId,
-    listed_blocks: Vec<BlockId>,
+    listed_items: Vec<ListItem>,
     /// Whether the next frame must scroll to show the cursor (set when the
     /// cursor moves, cleared once handled).
     reveal_caret: bool,
@@ -415,12 +453,15 @@ impl Editor {
             preferred_x: None,
             is_selecting: false,
             slash_menu: None,
+            cell_editor: None,
+            property_menu: None,
+            table_scroll_x: px(0.),
             sidebar_menu: None,
             pending_timing: Some(("first frame since launch", perf::process_start())),
             block_layouts: Rc::default(),
             block_list: ListState::new(0, ListAlignment::Top, px(BLOCK_LIST_OVERDRAW)),
             listed_page: start_page,
-            listed_blocks: Vec::new(),
+            listed_items: Vec::new(),
             reveal_caret: false,
             reveal_caret_in_frame: false,
             scroll_test: std::env::args()
@@ -593,6 +634,8 @@ impl Editor {
     /// Moves the cursor and clears the selection. This is the one place that
     /// resets transient state (IME composition, preferred column, `/` menu).
     fn set_caret(&mut self, caret: Caret, cx: &mut Context<Self>) {
+        // The cursor going back to the page leaves the edited cell or menu.
+        self.close_fields(cx);
         self.caret = caret;
         self.selection_anchor = caret.offset;
         self.marked_range = None;
@@ -648,6 +691,9 @@ impl Editor {
     // Each method below runs when the matching shortcut is pressed.
 
     fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
+        if self.field_key(FieldKey::Left, cx) {
+            return;
+        }
         let selected_range = self.selected_range();
         if !selected_range.is_empty() {
             self.set_caret(Caret::new(self.caret.block, selected_range.start), cx);
@@ -661,6 +707,9 @@ impl Editor {
     }
 
     fn right(&mut self, _: &Right, _: &mut Window, cx: &mut Context<Self>) {
+        if self.field_key(FieldKey::Right, cx) {
+            return;
+        }
         let selected_range = self.selected_range();
         if !selected_range.is_empty() {
             self.set_caret(Caret::new(self.caret.block, selected_range.end), cx);
@@ -673,16 +722,25 @@ impl Editor {
     }
 
     fn select_left(&mut self, _: &SelectLeft, _: &mut Window, cx: &mut Context<Self>) {
+        if self.field_key(FieldKey::SelectLeft, cx) {
+            return;
+        }
         let offset = previous_boundary(self.caret_block_text(), self.caret.offset);
         self.select_to(offset, cx);
     }
 
     fn select_right(&mut self, _: &SelectRight, _: &mut Window, cx: &mut Context<Self>) {
+        if self.field_key(FieldKey::SelectRight, cx) {
+            return;
+        }
         let offset = next_boundary(self.caret_block_text(), self.caret.offset);
         self.select_to(offset, cx);
     }
 
     fn word_left(&mut self, _: &WordLeft, window: &mut Window, cx: &mut Context<Self>) {
+        if self.field_key(FieldKey::WordLeft, cx) {
+            return;
+        }
         if self.caret.offset == 0 {
             return self.left(&Left, window, cx);
         }
@@ -691,6 +749,9 @@ impl Editor {
     }
 
     fn word_right(&mut self, _: &WordRight, window: &mut Window, cx: &mut Context<Self>) {
+        if self.field_key(FieldKey::WordRight, cx) {
+            return;
+        }
         if self.caret.offset == self.caret_block_text().len() {
             return self.right(&Right, window, cx);
         }
@@ -699,20 +760,32 @@ impl Editor {
     }
 
     fn select_word_left(&mut self, _: &SelectWordLeft, _: &mut Window, cx: &mut Context<Self>) {
+        if self.field_key(FieldKey::SelectWordLeft, cx) {
+            return;
+        }
         let offset = previous_word_start(self.caret_block_text(), self.caret.offset);
         self.select_to(offset, cx);
     }
 
     fn select_word_right(&mut self, _: &SelectWordRight, _: &mut Window, cx: &mut Context<Self>) {
+        if self.field_key(FieldKey::SelectWordRight, cx) {
+            return;
+        }
         let offset = next_word_end(self.caret_block_text(), self.caret.offset);
         self.select_to(offset, cx);
     }
 
     fn block_start(&mut self, _: &BlockStart, _: &mut Window, cx: &mut Context<Self>) {
+        if self.field_key(FieldKey::Start, cx) {
+            return;
+        }
         self.set_caret(Caret::new(self.caret.block, 0), cx);
     }
 
     fn block_end(&mut self, _: &BlockEnd, _: &mut Window, cx: &mut Context<Self>) {
+        if self.field_key(FieldKey::End, cx) {
+            return;
+        }
         let end = self.caret_block_text().len();
         self.set_caret(Caret::new(self.caret.block, end), cx);
     }
@@ -723,6 +796,9 @@ impl Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.field_key(FieldKey::SelectToStart, cx) {
+            return;
+        }
         self.select_to(0, cx);
     }
 
@@ -732,15 +808,24 @@ impl Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.field_key(FieldKey::SelectToEnd, cx) {
+            return;
+        }
         self.select_to(self.caret_block_text().len(), cx);
     }
 
     fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+        if self.field_key(FieldKey::SelectAll, cx) {
+            return;
+        }
         self.selection_anchor = 0;
         self.select_to(self.caret_block_text().len(), cx);
     }
 
     fn up(&mut self, _: &Up, _: &mut Window, cx: &mut Context<Self>) {
+        if self.has_focused_field() {
+            return self.field_move_highlight(false, cx);
+        }
         if let Some(slash_menu) = &mut self.slash_menu {
             slash_menu.highlighted_item = slash_menu.highlighted_item.saturating_sub(1);
             return cx.notify();
@@ -749,6 +834,9 @@ impl Editor {
     }
 
     fn down(&mut self, _: &Down, _: &mut Window, cx: &mut Context<Self>) {
+        if self.has_focused_field() {
+            return self.field_move_highlight(true, cx);
+        }
         if self.slash_menu.is_some() {
             let item_count = self.slash_menu_items().len();
             if let Some(slash_menu) = &mut self.slash_menu {
@@ -827,6 +915,9 @@ impl Editor {
     // (`replace_text_in_range`). The handlers below cover special keys.
 
     fn backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
+        if self.field_key(FieldKey::Backspace, cx) {
+            return;
+        }
         self.delete_backward(previous_boundary, cx);
     }
 
@@ -836,6 +927,9 @@ impl Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.field_key(FieldKey::DeleteWordBackward, cx) {
+            return;
+        }
         self.delete_backward(previous_word_start, cx);
     }
 
@@ -845,10 +939,16 @@ impl Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.field_key(FieldKey::DeleteToStart, cx) {
+            return;
+        }
         self.delete_backward(|_, _| 0, cx);
     }
 
     fn delete(&mut self, _: &Delete, _: &mut Window, cx: &mut Context<Self>) {
+        if self.field_key(FieldKey::Delete, cx) {
+            return;
+        }
         self.delete_forward(next_boundary, cx);
     }
 
@@ -858,6 +958,9 @@ impl Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.field_key(FieldKey::DeleteWordForward, cx) {
+            return;
+        }
         self.delete_forward(next_word_end, cx);
     }
 
@@ -925,6 +1028,9 @@ impl Editor {
     }
 
     fn enter(&mut self, _: &Enter, _: &mut Window, cx: &mut Context<Self>) {
+        if self.has_focused_field() {
+            return self.field_enter(cx);
+        }
         if self.slash_menu.is_some() {
             return self.confirm_slash_menu(None, cx);
         }
@@ -936,6 +1042,9 @@ impl Editor {
     }
 
     fn escape(&mut self, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
+        if self.has_focused_field() {
+            return self.field_escape(cx);
+        }
         // First Escape closes a menu; otherwise it clears the selection.
         if self.sidebar_menu.take().is_none() && self.slash_menu.take().is_none() {
             self.selection_anchor = self.caret.offset;
@@ -944,6 +1053,9 @@ impl Editor {
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        if self.has_focused_field() {
+            return self.field_copy(cx);
+        }
         let selected_range = self.selected_range();
         if !selected_range.is_empty() {
             let selected_text = self.caret_block_text()[selected_range].to_string();
@@ -952,6 +1064,9 @@ impl Editor {
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
+        if self.has_focused_field() {
+            return self.field_cut(cx);
+        }
         self.copy(&Copy, window, cx);
         self.start_undo_step(EditKind::Other);
         if self.delete_selection() {
@@ -960,6 +1075,9 @@ impl Editor {
     }
 
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
+        if self.has_focused_field() {
+            return self.field_paste(cx);
+        }
         if let Some(pasted_text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             // A paste is undone on its own, never with the typing around it.
             self.start_undo_step(EditKind::Other);
@@ -968,6 +1086,10 @@ impl Editor {
     }
 
     fn toggle_todo(&mut self, _: &ToggleTodo, _: &mut Window, cx: &mut Context<Self>) {
+        // A field outside the page has the keyboard: nothing to tick.
+        if self.has_focused_field() {
+            return;
+        }
         self.start_undo_step(EditKind::Other);
         let caret_block = self.caret.block;
         self.edit_page(|page| page.toggle_todo(caret_block));
@@ -977,6 +1099,10 @@ impl Editor {
     /// "Turn into…" shortcuts (Cmd+Option+0…7). The cursor stays in place,
     /// except for a divider, which sends it to the new paragraph below.
     fn turn_into(&mut self, new_kind: BlockKind, cx: &mut Context<Self>) {
+        // A field outside the page has the keyboard: no block to turn.
+        if self.has_focused_field() {
+            return;
+        }
         self.start_undo_step(EditKind::Other);
         let caret_block = self.caret.block;
         match self.edit_page(|page| page.turn_into(caret_block, new_kind)) {
@@ -1045,18 +1171,21 @@ impl Editor {
     }
 
     fn go_back(&mut self, _: &GoBack, _: &mut Window, cx: &mut Context<Self>) {
+        self.close_fields(cx);
         if self.history.go_back().is_some() {
             self.show_current_page(cx);
         }
     }
 
     fn go_forward(&mut self, _: &GoForward, _: &mut Window, cx: &mut Context<Self>) {
+        self.close_fields(cx);
         if self.history.go_forward().is_some() {
             self.show_current_page(cx);
         }
     }
 
     fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
+        self.close_fields(cx);
         let current_caret = self.page_caret();
         if let Some(restored_caret) = self.workspace.undo(current_caret) {
             self.show_restored_caret(restored_caret, cx);
@@ -1064,6 +1193,7 @@ impl Editor {
     }
 
     fn redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
+        self.close_fields(cx);
         let current_caret = self.page_caret();
         if let Some(restored_caret) = self.workspace.redo(current_caret) {
             self.show_restored_caret(restored_caret, cx);
@@ -1139,6 +1269,7 @@ impl Editor {
             .extend(self.workspace.ancestors(page_id));
         self.slash_menu = None;
         self.is_selecting = false;
+        self.table_scroll_x = px(0.);
         let title_end = self.page().title().len();
         self.set_caret(Caret::new(0, title_end), cx);
     }
@@ -1157,6 +1288,40 @@ impl Editor {
         self.start_undo_step(EditKind::Other);
         let page_id = self.workspace.create_page("");
         self.open_page(page_id, cx);
+    }
+
+    /// "New database" in the sidebar: creates an empty top-level database
+    /// and opens it, ready for its title.
+    fn create_top_level_database(&mut self, cx: &mut Context<Self>) {
+        self.start_undo_step(EditKind::Other);
+        let database_id = self.workspace.create_database("");
+        self.open_new_database(database_id, cx);
+    }
+
+    /// `/database`: creates an empty database at `block_index` of the open
+    /// page (as a sub-page, like `/page`) and opens it, ready for its title.
+    fn create_sub_database(&mut self, block_index: usize, cx: &mut Context<Self>) {
+        let parent_id = self.history.current_page();
+        if let Some(database_id) = self
+            .workspace
+            .create_sub_database(parent_id, block_index, "")
+        {
+            self.open_new_database(database_id, cx);
+        }
+    }
+
+    /// Gives a new database a "Tags" column, as Notion does, and opens it.
+    fn open_new_database(&mut self, database_id: DocumentId, cx: &mut Context<Self>) {
+        if let Err(error) = self.workspace.add_property(
+            database_id,
+            "Tags",
+            atelier_core::PropertyType::MultiSelect {
+                options: Vec::new(),
+            },
+        ) {
+            eprintln!("[database] {error}");
+        }
+        self.open_page(database_id, cx);
     }
 
     // --- The `/` menu ---------------------------------------------------------
@@ -1226,6 +1391,7 @@ impl Editor {
         let chosen_kind = match chosen_item {
             SlashMenuItem::Block(kind) => kind,
             SlashMenuItem::NewPage => return self.create_sub_page(block_index, cx),
+            SlashMenuItem::NewDatabase => return self.create_sub_database(block_index, cx),
         };
         let caret_after_change = self.edit_page(|page| {
             if page.blocks[block_index].text.is_empty() {
@@ -1327,6 +1493,10 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus_handle, cx);
+        // A database page holds only its title: nothing to add under it.
+        if self.page().is_database() {
+            return self.close_fields(cx);
+        }
         let last_block = self
             .page()
             .blocks
@@ -1353,39 +1523,87 @@ impl Editor {
     /// having to report what it did.
     fn sync_block_list(&mut self) {
         let page_id = self.history.current_page();
-        let page = self
-            .workspace
-            .page(page_id)
-            .expect("the open page is the most recently used, so it stays loaded");
-        let new_blocks = &page.blocks;
+        // A database shows its rows' values: make sure they are in memory
+        // (cheap when they already are).
+        if self.workspace.info(page_id).map(|info| info.kind) == Some(DocumentKind::Database) {
+            self.workspace.open_database(page_id);
+        }
+        let new_items = self.list_items();
 
         if self.listed_page != page_id || self.block_list.item_count() == 0 {
             self.listed_page = page_id;
-            self.listed_blocks = new_blocks.iter().map(|block| block.id).collect();
-            // One item per block, plus the empty area under them.
-            self.block_list.reset(new_blocks.len() + 1);
+            self.block_list.reset(new_items.len());
+            self.listed_items = new_items;
             return;
         }
 
-        let old_blocks = &self.listed_blocks;
-        let same_start = old_blocks
+        let old_items = &self.listed_items;
+        let same_start = old_items
             .iter()
-            .zip(new_blocks)
-            .take_while(|(old_id, new_block)| **old_id == new_block.id)
+            .zip(&new_items)
+            .take_while(|(old_item, new_item)| old_item == new_item)
             .count();
-        if same_start == old_blocks.len() && same_start == new_blocks.len() {
+        if same_start == old_items.len() && same_start == new_items.len() {
             return;
         }
-        let same_end = old_blocks[same_start..]
+        let same_end = old_items[same_start..]
             .iter()
             .rev()
-            .zip(new_blocks[same_start..].iter().rev())
-            .take_while(|(old_id, new_block)| **old_id == new_block.id)
+            .zip(new_items[same_start..].iter().rev())
+            .take_while(|(old_item, new_item)| old_item == new_item)
             .count();
-        let changed_old_items = same_start..old_blocks.len() - same_end;
-        let changed_new_count = new_blocks.len() - same_end - same_start;
+        let changed_old_items = same_start..old_items.len() - same_end;
+        let changed_new_count = new_items.len() - same_end - same_start;
         self.block_list.splice(changed_old_items, changed_new_count);
-        self.listed_blocks = new_blocks.iter().map(|block| block.id).collect();
+        self.listed_items = new_items;
+    }
+
+    /// Scrolls the open database's table sideways (trackpad, or Shift with
+    /// a mouse wheel), from its first column to its last.
+    fn scroll_table_sideways(
+        &mut self,
+        event: &ScrollEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(database) = self
+            .open_database_id()
+            .and_then(|database_id| self.workspace.database(database_id))
+        else {
+            return;
+        };
+        let sideways = event.delta.pixel_delta(px(20.)).x;
+        if sideways == px(0.) {
+            return;
+        }
+        let visible_width = window.viewport_size().width
+            - px(theme::SIDEBAR_WIDTH)
+            - px(2. * theme::DATABASE_SIDE_PADDING);
+        let hidden_width = (table::table_width(database.properties()) - visible_width).max(px(0.));
+        self.table_scroll_x = (self.table_scroll_x - sideways).clamp(px(0.), hidden_width);
+        cx.notify();
+    }
+
+    /// The items of the scrolling list for the open page (see [`ListItem`]).
+    fn list_items(&self) -> Vec<ListItem> {
+        let page = self.page();
+        let mut items: Vec<ListItem> = page
+            .blocks
+            .iter()
+            .map(|block| ListItem::Block(block.id))
+            .collect();
+        if let Some(database) = &page.database {
+            items.push(ListItem::TableHeader);
+            items.extend(
+                database
+                    .rows()
+                    .iter()
+                    .map(|&row_id| ListItem::TableRow(row_id)),
+            );
+            items.push(ListItem::NewTableRow);
+        }
+        items.push(ListItem::Tail);
+        items
     }
 
     /// If the cursor moved, makes sure its block is drawn in this frame, so
@@ -1461,18 +1679,45 @@ impl Editor {
                         )
                     })
                     .child(block_element)
+                    .children(self.render_page_properties(cx))
                     .into_any_element()
             } else {
                 block_element
             }
         } else {
-            div()
-                .id("page-tail")
-                .h(px(PAGE_TAIL_HEIGHT))
-                .cursor(CursorStyle::IBeam)
-                .on_mouse_down(MouseButton::Left, cx.listener(Self::on_tail_mouse_down))
-                .into_any_element()
+            match self.listed_items.get(item_index) {
+                Some(ListItem::TableHeader) => self.render_table_header(cx),
+                Some(&ListItem::TableRow(row_id)) => {
+                    let row_index = item_index - block_count - 1;
+                    self.render_table_row(row_index, row_id, cx)
+                }
+                Some(ListItem::NewTableRow) => self.render_new_table_row(cx),
+                _ => div()
+                    .id("page-tail")
+                    .h(px(PAGE_TAIL_HEIGHT))
+                    .cursor(CursorStyle::IBeam)
+                    .on_mouse_down(MouseButton::Left, cx.listener(Self::on_tail_mouse_down))
+                    .into_any_element(),
+            }
         };
+        // A database's table is wider than a page: it takes the window's
+        // width, with a margin on each side.
+        if self.page().is_database() {
+            // The table (everything after the title) scrolls sideways as one.
+            let is_table_item = item_index >= block_count;
+            return div()
+                .w_full()
+                .px(px(theme::DATABASE_SIDE_PADDING))
+                .overflow_hidden()
+                .child(
+                    div()
+                        .when(is_table_item, |table_item| {
+                            table_item.relative().left(-self.table_scroll_x)
+                        })
+                        .child(item_content),
+                )
+                .into_any_element();
+        }
         div()
             .w_full()
             .flex()
@@ -1935,10 +2180,15 @@ fn displayed_title(title: &str) -> &str {
     if title.is_empty() { "Untitled" } else { title }
 }
 
-/// The icon shown for a page: its emoji, or a page sign when it has none.
+/// The icon shown for a page: its emoji, or a page (or database) sign when
+/// it has none.
 fn displayed_icon(info: Option<&DocumentInfo>) -> SharedString {
+    let default_icon = match info.map(|info| info.kind) {
+        Some(DocumentKind::Database) => "🗃️",
+        _ => "📄",
+    };
     info.and_then(|info| info.icon.clone())
-        .unwrap_or_else(|| "📄".to_string())
+        .unwrap_or_else(|| default_icon.to_string())
         .into()
 }
 
@@ -2006,6 +2256,11 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
+        if self.has_focused_field() {
+            let range = self.field_range_from_utf16(&range_utf16);
+            actual_range.replace(self.field_range_to_utf16(&range));
+            return Some(self.field_text()[range].to_string());
+        }
         let range = self.range_from_utf16(&range_utf16);
         actual_range.replace(self.range_to_utf16(&range));
         Some(self.caret_block_text()[range].to_string())
@@ -2017,6 +2272,10 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
+        if self.has_focused_field() {
+            let (range, reversed) = self.field_selection_utf16();
+            return Some(UTF16Selection { range, reversed });
+        }
         Some(UTF16Selection {
             range: self.range_to_utf16(&self.selected_range()),
             reversed: self.caret.offset < self.selection_anchor,
@@ -2024,12 +2283,16 @@ impl EntityInputHandler for Editor {
     }
 
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        if self.has_focused_field() {
+            return self.field_marked_range_utf16();
+        }
         self.marked_range
             .as_ref()
             .map(|marked_range| self.range_to_utf16(marked_range))
     }
 
     fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {
+        self.field_unmark();
         self.marked_range = None;
     }
 
@@ -2043,6 +2306,10 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.has_focused_field() {
+            let range = range_utf16.map(|utf16_range| self.field_range_from_utf16(&utf16_range));
+            return self.field_replace_text(range, new_text, false, cx);
+        }
         self.start_undo_step(EditKind::Typing);
         self.insert_text(range_utf16, new_text, cx);
     }
@@ -2057,6 +2324,10 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.has_focused_field() {
+            let range = range_utf16.map(|utf16_range| self.field_range_from_utf16(&utf16_range));
+            return self.field_replace_text(range, new_text, true, cx);
+        }
         if !self.page().blocks[self.caret.block].kind.has_text() {
             return;
         }
@@ -2096,6 +2367,10 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
+        // The IME window then appears at its default place.
+        if self.has_focused_field() {
+            return None;
+        }
         let layout = self.block_layout(self.caret.block)?;
         let range = self.range_from_utf16(&range_utf16);
         let start = layout.position_for_index(range.start)?;
@@ -2112,6 +2387,9 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<usize> {
+        if self.has_focused_field() {
+            return None;
+        }
         let offset = self.offset_at_position(self.caret.block, position);
         Some(self.offset_to_utf16(offset))
     }
@@ -2225,6 +2503,7 @@ impl Render for Editor {
                         div()
                             .flex_1()
                             .relative()
+                            .on_scroll(cx.listener(Self::scroll_table_sideways))
                             .child(
                                 list(
                                     self.block_list.clone(),

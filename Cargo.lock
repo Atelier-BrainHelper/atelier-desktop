@@ -383,6 +383,7 @@ dependencies = [
  "postcard",
  "rusqlite",
  "serde",
+ "unicode-normalization",
  "unicode-segmentation",
  "uuid",
  "zeroize",

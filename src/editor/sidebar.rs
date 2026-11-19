@@ -5,7 +5,7 @@
 //! contents, so they stay cheap with thousands of pages: only the rows that
 //! are visible are built.
 
-use atelier_core::DocumentId;
+use atelier_core::{DocumentId, DocumentKind};
 use gpui::{
     AnyElement, Context, CursorStyle, FontWeight, IntoElement, MouseButton, SharedString, Window,
     anchored, deferred, div, prelude::*, px,
@@ -23,7 +23,9 @@ struct SidebarRow {
 
 impl Editor {
     /// Visible rows of the sidebar, top to bottom: the top-level pages, and
-    /// the sub-pages of unfolded pages right under their parent.
+    /// the sub-pages of unfolded pages right under their parent. The rows of
+    /// a database are never listed (there may be thousands): its table
+    /// shows them.
     fn sidebar_rows(&self) -> Vec<SidebarRow> {
         let mut rows = Vec::new();
         // Rows still to place, the next one last: popping from the end walks
@@ -38,6 +40,7 @@ impl Editor {
         while let Some(row) = pending_rows.pop() {
             if self.expanded_in_sidebar.contains(&row.page_id)
                 && let Some(info) = self.workspace.info(row.page_id)
+                && info.kind != DocumentKind::Database
             {
                 pending_rows.extend(info.children.iter().rev().map(|&child_id| SidebarRow {
                     page_id: child_id,
@@ -114,6 +117,27 @@ impl Editor {
                     .px(px(6.))
                     .children(rows),
             )
+            .child(
+                div()
+                    .id("new-database")
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .mx(px(6.))
+                    .mb(px(10.))
+                    .px(px(8.))
+                    .h(px(28.))
+                    .rounded(px(6.))
+                    .text_color(theme::text_muted())
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(|style| style.bg(theme::hover()))
+                    .child("🗃️")
+                    .child("New database")
+                    .on_click(cx.listener(|editor, _, window, cx| {
+                        window.focus(&editor.focus_handle, cx);
+                        editor.create_top_level_database(cx);
+                    })),
+            )
     }
 
     /// One page in the sidebar: a fold arrow (if it has sub-pages), its icon
@@ -126,7 +150,8 @@ impl Editor {
     ) -> AnyElement {
         let page_id = row.page_id;
         let info = self.workspace.info(page_id);
-        let has_sub_pages = info.is_some_and(|info| !info.children.is_empty());
+        let has_sub_pages = info
+            .is_some_and(|info| info.kind != DocumentKind::Database && !info.children.is_empty());
         let is_expanded = self.expanded_in_sidebar.contains(&page_id);
         let is_open_page = page_id == self.history.current_page();
         let title = displayed_title(info.map_or("", |info| info.title.as_str())).to_string();

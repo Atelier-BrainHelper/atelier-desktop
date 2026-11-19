@@ -7,7 +7,10 @@
 
 use std::time::Instant;
 
-use atelier_core::{Block, BlockKind, DocumentId, Workspace};
+use atelier_core::{
+    Block, BlockKind, Currency, DocumentId, NumberFormat, NumberStyle, OptionColor, PropertyId,
+    PropertyType, PropertyValue, SelectOption, Workspace,
+};
 
 use crate::perf;
 
@@ -166,6 +169,8 @@ pub fn fill_welcome(workspace: &mut Workspace) -> DocumentId {
         ]);
     });
 
+    fill_reading_list(workspace);
+
     let inbox = workspace.create_page("Inbox");
     fill_page(
         workspace,
@@ -176,6 +181,138 @@ pub fn fill_welcome(workspace: &mut Workspace) -> DocumentId {
 
     debug_assert_eq!(workspace.validate(), Ok(()));
     welcome_page
+}
+
+/// The ids of the options of a select, multi-select or status property, in
+/// their order.
+fn option_ids(
+    workspace: &Workspace,
+    database_id: DocumentId,
+    property: PropertyId,
+) -> Vec<atelier_core::SelectOptionId> {
+    workspace
+        .database(database_id)
+        .and_then(|database| database.property(property))
+        .map(|property| property.kind.option_ids())
+        .unwrap_or_default()
+}
+
+/// Adds a "Reading list" database at the top level: a few books with every
+/// kind of value, to show what a database table looks like. Returns it.
+pub fn fill_reading_list(workspace: &mut Workspace) -> DocumentId {
+    use PropertyValue::*;
+
+    let books = workspace.create_database("Reading list");
+    workspace.edit_page(books, |page| page.icon = Some("📚".to_string()));
+    let add = |workspace: &mut Workspace, name: &str, kind: PropertyType| {
+        workspace
+            .add_property(books, name, kind)
+            .expect("the reading list is a database")
+    };
+    let author = add(workspace, "Author", PropertyType::Text);
+    let status = add(
+        workspace,
+        "Status",
+        PropertyType::status_with_default_options(),
+    );
+    let genres = add(
+        workspace,
+        "Genres",
+        PropertyType::MultiSelect {
+            options: vec![
+                SelectOption::new("Novel", OptionColor::Purple),
+                SelectOption::new("Science fiction", OptionColor::Blue),
+                SelectOption::new("Classic", OptionColor::Brown),
+                SelectOption::new("Essay", OptionColor::Green),
+            ],
+        },
+    );
+    let rating = add(
+        workspace,
+        "Rating",
+        PropertyType::Number {
+            format: NumberFormat::default(),
+        },
+    );
+    let price = add(
+        workspace,
+        "Price",
+        PropertyType::Number {
+            format: NumberFormat {
+                style: NumberStyle::Currency(Currency::Euro),
+                decimal_places: Some(2),
+            },
+        },
+    );
+    let owned = add(workspace, "Owned", PropertyType::Checkbox);
+    let link = add(workspace, "Link", PropertyType::Url);
+
+    let statuses = option_ids(workspace, books, status);
+    let (not_started, in_progress, done) = (statuses[0], statuses[1], statuses[2]);
+    let genre_ids = option_ids(workspace, books, genres);
+    let (novel, science_fiction, classic, essay) =
+        (genre_ids[0], genre_ids[1], genre_ids[2], genre_ids[3]);
+
+    let rows = [
+        (
+            "Dune",
+            "Frank Herbert",
+            done,
+            vec![novel, science_fiction],
+            Some(5.0),
+            9.9,
+            true,
+        ),
+        (
+            "Emma",
+            "Jane Austen",
+            in_progress,
+            vec![novel, classic],
+            Some(4.0),
+            7.5,
+            true,
+        ),
+        (
+            "The Left Hand of Darkness",
+            "Ursula K. Le Guin",
+            not_started,
+            vec![novel, science_fiction],
+            None,
+            11.0,
+            false,
+        ),
+        (
+            "Sapiens",
+            "Yuval Noah Harari",
+            not_started,
+            vec![essay],
+            None,
+            12.5,
+            false,
+        ),
+    ];
+    for (title, author_name, book_status, book_genres, book_rating, book_price, is_owned) in rows {
+        let row = workspace
+            .add_database_row(books, title)
+            .expect("the reading list is a database");
+        let mut set = |property, value| {
+            workspace
+                .set_property_value(row, property, value)
+                .expect("the sample values fit their properties");
+        };
+        set(author, Text(author_name.to_string()));
+        set(status, Status(book_status));
+        set(genres, MultiSelect(book_genres));
+        if let Some(book_rating) = book_rating {
+            set(rating, Number(book_rating));
+        }
+        set(price, Number(book_price));
+        set(owned, Checkbox(is_owned));
+        if title == "Dune" {
+            set(link, Url("en.wikipedia.org/wiki/Dune_(novel)".to_string()));
+        }
+    }
+    books
 }
 
 /// A workspace with one page of `block_count` blocks of mixed types, each

@@ -1,0 +1,592 @@
+//! The menu of a database property, opened by clicking its column header
+//! (like Notion's): its name, "Edit property" (options or number format),
+//! "Change type", "Duplicate property" and "Delete property". The "+" at
+//! the end of the header opens the same menu on its "new property" page:
+//! a list of types.
+//!
+//! Filter, sort, group, hide and wrap belong to views, which come later
+//! (ADR 0008); the menu will gain them then.
+//!
+//! Every change goes through `Workspace::edit_database`, which also updates
+//! the rows (a retyped property converts their values), and is one undo
+//! step. The name is saved when the menu closes (Enter, Escape, a click
+//! outside).
+
+use std::mem::discriminant;
+
+use atelier_core::{
+    Currency, DocumentId, EditKind, NumberFormat, NumberStyle, PropertyId, PropertyType,
+    SelectOption, StatusGroup, StatusOption,
+};
+use gpui::{AnyElement, Context, div, prelude::*, px};
+
+use super::Editor;
+use super::cell_editing::{OPTION_COLORS, has_options, menu_line, menu_panel, options_of};
+use super::table::{option_pill, property_icon};
+use super::text_field::TextField;
+use crate::theme;
+
+/// The open property menu.
+pub(super) struct PropertyMenu {
+    /// The database whose property this is.
+    pub(super) database: DocumentId,
+    /// The property, `None` for the "+" menu (choosing the type of a new
+    /// property).
+    pub(super) property: Option<PropertyId>,
+    /// The name being typed.
+    name: TextField,
+    /// What the menu shows.
+    page: MenuPage,
+}
+
+/// The pages of the property menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MenuPage {
+    /// The name and the actions.
+    Main,
+    /// The options (colors, removal) or the number format.
+    EditProperty,
+    /// The list of types to change to.
+    ChangeType,
+    /// The list of types for a new property.
+    NewProperty,
+}
+
+impl PropertyMenu {
+    /// The name field, when it takes typing (on the menu's first page).
+    pub(super) fn name_field(&self) -> Option<&TextField> {
+        (self.page == MenuPage::Main && self.property.is_some()).then_some(&self.name)
+    }
+
+    pub(super) fn name_field_mut(&mut self) -> Option<&mut TextField> {
+        (self.page == MenuPage::Main && self.property.is_some()).then_some(&mut self.name)
+    }
+}
+
+/// The types offered for a new property, or to change to. Created and
+/// last edited times come with the pages' dates.
+fn offered_types() -> Vec<PropertyType> {
+    vec![
+        PropertyType::Text,
+        PropertyType::Number {
+            format: NumberFormat::default(),
+        },
+        PropertyType::Select {
+            options: Vec::new(),
+        },
+        PropertyType::MultiSelect {
+            options: Vec::new(),
+        },
+        PropertyType::status_with_default_options(),
+        PropertyType::Checkbox,
+        PropertyType::Url,
+        PropertyType::Email,
+        PropertyType::Phone,
+    ]
+}
+
+/// The number formats offered, with their names.
+fn number_formats() -> Vec<(&'static str, NumberStyle)> {
+    vec![
+        ("Number", NumberStyle::Plain),
+        ("Number with commas", NumberStyle::Thousands),
+        ("Percent", NumberStyle::Percent),
+        ("Euro", NumberStyle::Currency(Currency::Euro)),
+        ("Dollar", NumberStyle::Currency(Currency::Dollar)),
+        ("Pound", NumberStyle::Currency(Currency::Pound)),
+        ("Yen", NumberStyle::Currency(Currency::Yen)),
+        ("Swiss franc", NumberStyle::Currency(Currency::SwissFranc)),
+    ]
+}
+
+/// The type a property gets when the user picks `chosen` in "Change type",
+/// keeping what can be kept: options go from one option type to another
+/// (with their ids, so cells keep their choice), and a number keeps its
+/// format.
+fn changed_kind(old: &PropertyType, chosen: &PropertyType) -> PropertyType {
+    let old_options: Vec<SelectOption> = match old {
+        PropertyType::Select { options } | PropertyType::MultiSelect { options } => options.clone(),
+        PropertyType::Status { options } => {
+            options.iter().map(|status| status.option.clone()).collect()
+        }
+        _ => Vec::new(),
+    };
+    match chosen {
+        PropertyType::Select { .. } => PropertyType::Select {
+            options: old_options,
+        },
+        PropertyType::MultiSelect { .. } => PropertyType::MultiSelect {
+            options: old_options,
+        },
+        PropertyType::Status { .. } => match old {
+            PropertyType::Status { .. } => old.clone(),
+            _ if old_options.is_empty() => PropertyType::status_with_default_options(),
+            _ => PropertyType::Status {
+                options: old_options
+                    .into_iter()
+                    .map(|option| StatusOption {
+                        option,
+                        group: StatusGroup::ToDo,
+                    })
+                    .collect(),
+            },
+        },
+        PropertyType::Number { .. } => match old {
+            PropertyType::Number { .. } => old.clone(),
+            _ => chosen.clone(),
+        },
+        _ => chosen.clone(),
+    }
+}
+
+impl Editor {
+    // --- Opening and closing ----------------------------------------------------
+
+    /// Opens the menu of a property (a click on its header).
+    pub(super) fn open_property_menu(
+        &mut self,
+        database: DocumentId,
+        property: PropertyId,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_fields(cx);
+        let Some(definition) = self
+            .workspace
+            .database(database)
+            .and_then(|database| database.property(property))
+        else {
+            return;
+        };
+        self.property_menu = Some(PropertyMenu {
+            database,
+            property: Some(property),
+            name: TextField::new(definition.name.clone()),
+            page: MenuPage::Main,
+        });
+        cx.notify();
+    }
+
+    /// Opens the "+" menu: the types of a new property.
+    pub(super) fn open_new_property_menu(&mut self, database: DocumentId, cx: &mut Context<Self>) {
+        self.close_fields(cx);
+        self.property_menu = Some(PropertyMenu {
+            database,
+            property: None,
+            name: TextField::default(),
+            page: MenuPage::NewProperty,
+        });
+        cx.notify();
+    }
+
+    /// Closes the property menu, saving its name if it changed (and isn't
+    /// blank).
+    pub(super) fn close_property_menu(&mut self, cx: &mut Context<Self>) {
+        let Some(menu) = self.property_menu.take() else {
+            return;
+        };
+        cx.notify();
+        let Some(property) = menu.property else {
+            return;
+        };
+        let new_name = menu.name.text().trim().to_string();
+        let current_name = self
+            .workspace
+            .database(menu.database)
+            .and_then(|database| database.property(property))
+            .map(|definition| definition.name.clone());
+        if new_name.is_empty() || current_name.as_deref() == Some(new_name.as_str()) {
+            return;
+        }
+        self.start_undo_step(EditKind::Other);
+        report(
+            self.workspace
+                .edit_database(menu.database, |database, rows| {
+                    database.rename_property(property, new_name, rows.iter_mut())
+                }),
+        );
+    }
+
+    /// Shows another page of the menu.
+    fn show_menu_page(&mut self, page: MenuPage, cx: &mut Context<Self>) {
+        if let Some(menu) = &mut self.property_menu {
+            menu.page = page;
+        }
+        cx.notify();
+    }
+
+    /// The database and property of the open menu.
+    fn menu_target(&self) -> Option<(DocumentId, PropertyId)> {
+        let menu = self.property_menu.as_ref()?;
+        Some((menu.database, menu.property?))
+    }
+
+    // --- Actions ----------------------------------------------------------------
+
+    /// "+" menu: adds a property of this type, named after it, then shows
+    /// its menu with the name selected, ready to be typed over.
+    fn add_property_of_type(&mut self, kind: PropertyType, cx: &mut Context<Self>) {
+        let Some(database) = self.property_menu.as_ref().map(|menu| menu.database) else {
+            return;
+        };
+        self.start_undo_step(EditKind::Other);
+        let name = kind.label().to_string();
+        let Some(property) = report(self.workspace.add_property(database, name.clone(), kind))
+        else {
+            return;
+        };
+        self.property_menu = Some(PropertyMenu {
+            database,
+            property: Some(property),
+            name: TextField::all_selected(name),
+            page: MenuPage::Main,
+        });
+        cx.notify();
+    }
+
+    /// "Change type": converts the property and its values.
+    fn change_property_type(&mut self, chosen: PropertyType, cx: &mut Context<Self>) {
+        let Some((database, property)) = self.menu_target() else {
+            return;
+        };
+        let Some(old_kind) = self
+            .workspace
+            .database(database)
+            .and_then(|database| database.property(property))
+            .map(|definition| definition.kind.clone())
+        else {
+            return;
+        };
+        let new_kind = changed_kind(&old_kind, &chosen);
+        if new_kind != old_kind {
+            self.start_undo_step(EditKind::Other);
+            report(self.workspace.edit_database(database, |database, rows| {
+                database.change_property_type(property, new_kind, rows.iter_mut())
+            }));
+        }
+        self.show_menu_page(MenuPage::Main, cx);
+    }
+
+    /// "Edit property" of a number: its display format.
+    fn set_number_style(&mut self, style: NumberStyle, cx: &mut Context<Self>) {
+        let Some((database, property)) = self.menu_target() else {
+            return;
+        };
+        let new_kind = PropertyType::Number {
+            format: NumberFormat {
+                style,
+                decimal_places: None,
+            },
+        };
+        self.start_undo_step(EditKind::Other);
+        report(self.workspace.edit_database(database, |database, rows| {
+            database.change_property_type(property, new_kind, rows.iter_mut())
+        }));
+        cx.notify();
+    }
+
+    /// "Edit property" of an option: gives it the next color.
+    fn recolor_option(&mut self, option: atelier_core::SelectOptionId, cx: &mut Context<Self>) {
+        let Some((database, property)) = self.menu_target() else {
+            return;
+        };
+        let current_color = self
+            .workspace
+            .database(database)
+            .and_then(|database| database.property(property))
+            .and_then(|definition| {
+                options_of(&definition.kind)
+                    .into_iter()
+                    .find(|(id, _, _)| *id == option)
+                    .map(|(_, _, color)| color)
+            });
+        let next_color = OPTION_COLORS
+            .iter()
+            .position(|color| Some(*color) == current_color)
+            .map_or(OPTION_COLORS[0], |index| {
+                OPTION_COLORS[(index + 1) % OPTION_COLORS.len()]
+            });
+        self.start_undo_step(EditKind::Other);
+        report(self.workspace.edit_database(database, |database, rows| {
+            database.recolor_option(property, option, next_color, rows.iter_mut())
+        }));
+        cx.notify();
+    }
+
+    /// "Edit property": removes an option (cells that used it lose it).
+    fn remove_option(&mut self, option: atelier_core::SelectOptionId, cx: &mut Context<Self>) {
+        let Some((database, property)) = self.menu_target() else {
+            return;
+        };
+        self.start_undo_step(EditKind::Other);
+        report(self.workspace.edit_database(database, |database, rows| {
+            database.remove_option(property, option, rows.iter_mut())
+        }));
+        cx.notify();
+    }
+
+    /// "Duplicate property", with its values.
+    fn duplicate_property(&mut self, cx: &mut Context<Self>) {
+        let Some((database, property)) = self.menu_target() else {
+            return;
+        };
+        self.close_property_menu(cx);
+        self.start_undo_step(EditKind::Other);
+        report(self.workspace.edit_database(database, |database, rows| {
+            database.duplicate_property(property, rows.iter_mut())
+        }));
+    }
+
+    /// "Delete property", with its values (Cmd+Z brings them back).
+    fn delete_property(&mut self, cx: &mut Context<Self>) {
+        let Some((database, property)) = self.menu_target() else {
+            return;
+        };
+        self.property_menu = None;
+        self.start_undo_step(EditKind::Other);
+        report(self.workspace.edit_database(database, |database, rows| {
+            database.remove_property(property, rows.iter_mut())
+        }));
+        cx.notify();
+    }
+
+    // --- Drawing ------------------------------------------------------------------
+
+    /// The open property menu, drawn under its header cell.
+    pub(super) fn render_property_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(menu) = &self.property_menu else {
+            return div().into_any_element();
+        };
+        let definition = menu.property.and_then(|property| {
+            self.workspace
+                .database(menu.database)
+                .and_then(|database| database.property(property))
+        });
+        let mut lines: Vec<AnyElement> = Vec::new();
+        match (menu.page, definition) {
+            (MenuPage::NewProperty, _) => {
+                lines.push(menu_heading("Type"));
+                lines.extend(
+                    offered_types()
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, kind)| {
+                            let label = kind.label();
+                            menu_line(("new-property-type", index))
+                                .child(property_icon(&kind))
+                                .child(label)
+                                .on_click(cx.listener(move |editor, _, _, cx| {
+                                    editor.add_property_of_type(kind.clone(), cx);
+                                }))
+                                .into_any_element()
+                        }),
+                );
+            }
+            (MenuPage::Main, Some(definition)) => {
+                lines.push(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.))
+                        .p(px(8.))
+                        .child(
+                            div()
+                                .size(px(28.))
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(4.))
+                                .border_1()
+                                .border_color(theme::border())
+                                .child(property_icon(&definition.kind)),
+                        )
+                        .child(
+                            menu.name.render(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h(px(28.))
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .px(px(8.))
+                                    .rounded(px(4.))
+                                    .overflow_hidden()
+                                    .border_1()
+                                    .border_color(theme::accent()),
+                                "Property name",
+                            ),
+                        )
+                        .into_any_element(),
+                );
+                // The title is the pages' title: it can only be renamed.
+                if definition.kind != PropertyType::Title {
+                    let editable = has_options(&definition.kind)
+                        || matches!(definition.kind, PropertyType::Number { .. });
+                    if editable {
+                        lines.push(submenu_line(
+                            "edit-property",
+                            "⚙️",
+                            "Edit property",
+                            cx,
+                            |editor, cx| editor.show_menu_page(MenuPage::EditProperty, cx),
+                        ));
+                    }
+                    lines.push(submenu_line(
+                        "change-type",
+                        "🔁",
+                        "Change type",
+                        cx,
+                        |editor, cx| editor.show_menu_page(MenuPage::ChangeType, cx),
+                    ));
+                    lines.push(menu_separator());
+                    lines.push(
+                        menu_line("duplicate-property")
+                            .child("📑")
+                            .child("Duplicate property")
+                            .on_click(cx.listener(|editor, _, _, cx| editor.duplicate_property(cx)))
+                            .into_any_element(),
+                    );
+                    lines.push(
+                        menu_line("delete-property")
+                            .text_color(theme::danger())
+                            .child("🗑️")
+                            .child("Delete property")
+                            .on_click(cx.listener(|editor, _, _, cx| editor.delete_property(cx)))
+                            .into_any_element(),
+                    );
+                }
+            }
+            (MenuPage::ChangeType, Some(definition)) => {
+                lines.push(back_line("Change type", cx));
+                lines.extend(
+                    offered_types()
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, kind)| {
+                            let is_current = discriminant(&kind) == discriminant(&definition.kind);
+                            menu_line(("change-type-to", index))
+                                .child(property_icon(&kind))
+                                .child(kind.label())
+                                .child(div().flex_1())
+                                .when(is_current, |line| line.child("✓"))
+                                .on_click(cx.listener(move |editor, _, _, cx| {
+                                    editor.change_property_type(kind.clone(), cx);
+                                }))
+                                .into_any_element()
+                        }),
+                );
+            }
+            (MenuPage::EditProperty, Some(definition)) => {
+                lines.push(back_line("Edit property", cx));
+                if let PropertyType::Number { format } = &definition.kind {
+                    lines.push(menu_heading("Number format"));
+                    lines.extend(number_formats().into_iter().enumerate().map(
+                        |(index, (label, style))| {
+                            menu_line(("number-format", index))
+                                .child(label)
+                                .child(div().flex_1())
+                                .when(format.style == style, |line| line.child("✓"))
+                                .on_click(cx.listener(move |editor, _, _, cx| {
+                                    editor.set_number_style(style, cx);
+                                }))
+                                .into_any_element()
+                        },
+                    ));
+                } else {
+                    lines.push(menu_heading("Options · click one to change its color"));
+                    lines.extend(options_of(&definition.kind).into_iter().enumerate().map(
+                        |(index, (option, name, color))| {
+                            menu_line(("edit-option", index))
+                                .child(option_pill(name, color, false))
+                                .child(div().flex_1())
+                                .child(
+                                    div()
+                                        .id(("remove-option", index))
+                                        .px(px(6.))
+                                        .rounded(px(4.))
+                                        .text_color(theme::text_muted())
+                                        .hover(|style| {
+                                            style.bg(theme::border()).text_color(theme::danger())
+                                        })
+                                        .child("×")
+                                        .on_click(cx.listener(move |editor, _, _, cx| {
+                                            cx.stop_propagation();
+                                            editor.remove_option(option, cx);
+                                        })),
+                                )
+                                .on_click(cx.listener(move |editor, _, _, cx| {
+                                    editor.recolor_option(option, cx);
+                                }))
+                                .into_any_element()
+                        },
+                    ));
+                }
+            }
+            // The property was removed meanwhile (undo): nothing to show.
+            _ => {}
+        }
+        menu_panel("property-menu")
+            .pt(px(4.))
+            .children(lines)
+            .on_mouse_down_out(cx.listener(|editor, _, _, cx| editor.close_property_menu(cx)))
+            .into_any_element()
+    }
+}
+
+/// Prints a refused change (the menu then stays as it was), and gives back
+/// the result of an accepted one. A free function rather than a method: it
+/// is called with `self.workspace` borrowed for the change itself.
+fn report<T>(result: Result<T, atelier_core::DatabaseError>) -> Option<T> {
+    result.map_err(|error| eprintln!("[database] {error}")).ok()
+}
+
+/// A small grey title inside a menu.
+fn menu_heading(text: &'static str) -> AnyElement {
+    div()
+        .px(px(10.))
+        .pt(px(6.))
+        .pb(px(2.))
+        .text_size(px(12.))
+        .text_color(theme::text_muted())
+        .child(text)
+        .into_any_element()
+}
+
+/// A thin line between groups of menu lines.
+fn menu_separator() -> AnyElement {
+    div()
+        .my(px(4.))
+        .mx(px(10.))
+        .h(px(1.))
+        .bg(theme::border())
+        .into_any_element()
+}
+
+/// A menu line that opens another page of the menu ("›" on its right).
+fn submenu_line(
+    id: &'static str,
+    icon: &'static str,
+    label: &'static str,
+    cx: &mut Context<Editor>,
+    open: impl Fn(&mut Editor, &mut Context<Editor>) + 'static,
+) -> AnyElement {
+    menu_line(id)
+        .child(icon)
+        .child(label)
+        .child(div().flex_1())
+        .child(div().text_color(theme::text_muted()).child("›"))
+        .on_click(cx.listener(move |editor, _, _, cx| open(editor, cx)))
+        .into_any_element()
+}
+
+/// The first line of a sub-page: "‹" and its title, back to the first page.
+fn back_line(title: &'static str, cx: &mut Context<Editor>) -> AnyElement {
+    menu_line("menu-back")
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .child(div().text_color(theme::text_muted()).child("‹"))
+        .child(title)
+        .on_click(cx.listener(|editor, _, _, cx| editor.show_menu_page(MenuPage::Main, cx)))
+        .into_any_element()
+}
