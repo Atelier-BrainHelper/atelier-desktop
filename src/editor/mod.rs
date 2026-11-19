@@ -99,6 +99,8 @@ actions!(
         GoForward,
         Undo,
         Redo,
+        Indent,
+        Outdent,
     ]
 );
 
@@ -174,6 +176,9 @@ pub fn bind_keys(cx: &mut App) {
         shortcut(&format!("{command_key}-x"), Box::new(Cut)),
         shortcut(&format!("{command_key}-v"), Box::new(Paste)),
         shortcut(&format!("{command_key}-enter"), Box::new(ToggleTodo)),
+        // Nesting blocks, as in Notion.
+        shortcut("tab", Box::new(Indent)),
+        shortcut("shift-tab", Box::new(Outdent)),
         // "Turn into…": same shortcuts as Notion.
         shortcut(&format!("{command_key}-alt-0"), Box::new(TurnIntoText)),
         shortcut(&format!("{command_key}-alt-1"), Box::new(TurnIntoHeading1)),
@@ -337,6 +342,9 @@ pub struct Editor {
     /// How far the open database's table is scrolled sideways (the page
     /// itself scrolls up and down).
     table_scroll_x: Pixels,
+    /// For each block of the open page, whether it is hidden in a closed
+    /// toggle: computed once per frame, read while drawing the list.
+    hidden_blocks: Vec<bool>,
     /// The page whose "…" menu is open in the sidebar, if any.
     sidebar_menu: Option<DocumentId>,
     /// A measurement waiting for the next frame (see the `perf` module):
@@ -456,6 +464,7 @@ impl Editor {
             cell_editor: None,
             property_menu: None,
             table_scroll_x: px(0.),
+            hidden_blocks: Vec::new(),
             sidebar_menu: None,
             pending_timing: Some(("first frame since launch", perf::process_start())),
             block_layouts: Rc::default(),
@@ -656,18 +665,20 @@ impl Editor {
     }
 
     /// Nearest block above `block_index` that can hold the cursor (skips
-    /// dividers).
+    /// dividers, and blocks hidden in closed toggles).
     fn previous_text_block(&self, block_index: usize) -> Option<usize> {
+        let page = self.page();
         (0..block_index)
             .rev()
-            .find(|&index| self.page().blocks[index].kind.has_text())
+            .find(|&index| page.blocks[index].kind.has_text() && !page.is_hidden(index))
     }
 
     /// Nearest block below `block_index` that can hold the cursor (skips
-    /// dividers).
+    /// dividers, and blocks hidden in closed toggles).
     fn next_text_block(&self, block_index: usize) -> Option<usize> {
-        (block_index + 1..self.page().blocks.len())
-            .find(|&index| self.page().blocks[index].kind.has_text())
+        let page = self.page();
+        (block_index + 1..page.blocks.len())
+            .find(|&index| page.blocks[index].kind.has_text() && !page.is_hidden(index))
     }
 
     /// Deletes the selected text. Returns `true` if there was a selection.
@@ -1085,14 +1096,53 @@ impl Editor {
         }
     }
 
+    /// Cmd+Enter: ticks or unticks a to-do, or opens or closes a toggle.
     fn toggle_todo(&mut self, _: &ToggleTodo, _: &mut Window, cx: &mut Context<Self>) {
         // A field outside the page has the keyboard: nothing to tick.
         if self.has_focused_field() {
             return;
         }
+        let caret_block = self.caret.block;
+        if matches!(
+            self.page().blocks[caret_block].kind,
+            BlockKind::Toggle { .. }
+        ) {
+            return self.toggle_open(caret_block, cx);
+        }
+        self.start_undo_step(EditKind::Other);
+        self.edit_page(|page| page.toggle_todo(caret_block));
+        cx.notify();
+    }
+
+    /// Opens or closes a toggle (its arrow, or Cmd+Enter). The cursor leaves
+    /// the children it hides.
+    fn toggle_open(&mut self, block_index: usize, cx: &mut Context<Self>) {
+        self.start_undo_step(EditKind::Other);
+        let caret = self.caret;
+        let new_caret = self.edit_page(|page| page.toggle_open(block_index, caret));
+        self.set_caret(new_caret, cx);
+    }
+
+    /// Tab: nests the block under the one above (Notion's rules, in the
+    /// core). The cursor stays where it is.
+    fn indent(&mut self, _: &Indent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.has_focused_field() {
+            return;
+        }
         self.start_undo_step(EditKind::Other);
         let caret_block = self.caret.block;
-        self.edit_page(|page| page.toggle_todo(caret_block));
+        self.edit_page(|page| page.indent(caret_block));
+        cx.notify();
+    }
+
+    /// Shift+Tab: moves the block one level up.
+    fn outdent(&mut self, _: &Outdent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.has_focused_field() {
+            return;
+        }
+        self.start_undo_step(EditKind::Other);
+        let caret_block = self.caret.block;
+        self.edit_page(|page| page.outdent(caret_block));
         cx.notify();
     }
 
@@ -1663,9 +1713,18 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let block_count = self.page().blocks.len();
+        // A block hidden in a closed toggle stays in the list, with no
+        // height: list positions keep matching block positions.
+        if self.hidden_blocks.get(item_index).copied().unwrap_or(false) {
+            return div().into_any_element();
+        }
         let item_content = if item_index < block_count {
             let editor_focused = self.focus_handle.is_focused(window);
-            let block_element = self.render_block(item_index, editor_focused, cx);
+            let depth = self.page().blocks[item_index].depth;
+            let block_element = div()
+                .pl(px(theme::INDENT_WIDTH * depth as f32))
+                .child(self.render_block(item_index, editor_focused, cx))
+                .into_any_element();
             if item_index == 0 {
                 div()
                     .pt(px(PAGE_TOP_PADDING))
@@ -1988,7 +2047,11 @@ impl Editor {
                 .justify_center()
         };
         match kind {
-            BlockKind::Bulleted => Some(gutter().child("•").into_any_element()),
+            // The bullet changes shape inside another bullet, as in Notion.
+            BlockKind::Bulleted => {
+                let bullet = ["•", "◦", "▪"][self.page().bullet_level(block_index) % 3];
+                Some(gutter().child(bullet).into_any_element())
+            }
             BlockKind::Numbered => Some(
                 gutter()
                     .child(format!("{}.", self.page().list_number(block_index)))
@@ -1999,12 +2062,31 @@ impl Editor {
                     .child(self.render_checkbox(block_index, checked, cx))
                     .into_any_element(),
             ),
-            // Folding comes with nested blocks; for now the arrow only shows
-            // what kind of block this is.
-            BlockKind::Toggle => Some(
+            // The arrow opens and closes the toggle.
+            BlockKind::Toggle { open } => Some(
                 gutter()
-                    .text_color(theme::text_muted())
-                    .child("▸")
+                    .child(
+                        div()
+                            .id(("toggle-arrow", block_index))
+                            .size(px(20.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.))
+                            .text_color(theme::text_muted())
+                            .cursor(CursorStyle::PointingHand)
+                            .hover(|style| style.bg(theme::hover()))
+                            .child(if open { "▾" } else { "▸" })
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |editor, _, window, cx| {
+                                    // Folding must not also move the cursor.
+                                    cx.stop_propagation();
+                                    window.focus(&editor.focus_handle, cx);
+                                    editor.toggle_open(block_index, cx);
+                                }),
+                            ),
+                    )
                     .into_any_element(),
             ),
             BlockKind::Callout => Some(gutter().child("💡").into_any_element()),
@@ -2205,7 +2287,7 @@ fn placeholder(kind: BlockKind, has_caret: bool) -> &'static str {
         BlockKind::Heading4 => "Heading 4",
         BlockKind::Bulleted | BlockKind::Numbered => "List",
         BlockKind::Todo { .. } => "To-do",
-        BlockKind::Toggle => "Toggle",
+        BlockKind::Toggle { .. } => "Toggle",
         BlockKind::Quote => "Quote",
         BlockKind::Callout => "Type something…",
         BlockKind::Divider | BlockKind::Page { .. } => "",
@@ -2423,6 +2505,7 @@ impl Render for Editor {
         }
         let block_count = self.page().blocks.len();
         *self.block_layouts.borrow_mut() = vec![None; block_count];
+        self.hidden_blocks = self.page().hidden_blocks();
 
         div()
             .size_full()
@@ -2461,6 +2544,8 @@ impl Render for Editor {
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(Self::toggle_todo))
+            .on_action(cx.listener(Self::indent))
+            .on_action(cx.listener(Self::outdent))
             .on_action(cx.listener(Self::show_character_palette))
             .on_action(cx.listener(Self::go_back))
             .on_action(cx.listener(Self::go_forward))
@@ -2486,7 +2571,7 @@ impl Render for Editor {
                 editor.turn_into(BlockKind::Numbered, cx)
             }))
             .on_action(cx.listener(|editor, _: &TurnIntoToggle, _, cx| {
-                editor.turn_into(BlockKind::Toggle, cx)
+                editor.turn_into(BlockKind::Toggle { open: true }, cx)
             }))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))

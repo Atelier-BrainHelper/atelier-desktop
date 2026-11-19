@@ -116,6 +116,10 @@ pub const SIDEBAR_WIDTH: f32 = 248.;
 /// Width of the left gutter holding bullets, numbers and checkboxes.
 pub const MARKER_WIDTH: f32 = 26.;
 
+/// How far each level of nested blocks is shifted to the right: one
+/// marker's width, so a child's text lines up after its parent's bullet.
+pub const INDENT_WIDTH: f32 = MARKER_WIDTH;
+
 /// Typography of one block type.
 pub struct BlockMetrics {
     /// Text size.
@@ -142,7 +146,7 @@ pub fn metrics(kind: BlockKind) -> BlockMetrics {
         | BlockKind::Bulleted
         | BlockKind::Numbered
         | BlockKind::Todo { .. }
-        | BlockKind::Toggle
+        | BlockKind::Toggle { .. }
         | BlockKind::Quote
         | BlockKind::Callout
         | BlockKind::Divider

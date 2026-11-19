@@ -106,7 +106,14 @@ pub fn fill_welcome(workspace: &mut Workspace) -> DocumentId {
                 Bulleted,
                 "⌘⌥0 to ⌘⌥7: Text, Heading 1-3, To-do, Bullets, Numbers, Toggle",
             ),
-            (Bulleted, "⌘Enter ticks or unticks a to-do"),
+            (
+                Bulleted,
+                "⌘Enter ticks a to-do, or opens and closes a toggle",
+            ),
+            (
+                Bulleted,
+                "Tab and ⇧Tab nest a block under the one above, or move it back",
+            ),
             (Bulleted, "⌘[ and ⌘] go back and forward between pages"),
             (
                 Bulleted,
@@ -133,7 +140,16 @@ pub fn fill_welcome(workspace: &mut Workspace) -> DocumentId {
                 "Type \"#\", \"-\", \"1.\", \"[]\", \">\", \"|\" or a quote then a space at the start of a line, or \"---\" for a divider.",
             ),
             (Heading4, "A few of them"),
-            (Toggle, "A toggle list (folding comes with nested blocks)"),
+            (
+                Toggle { open: false },
+                "A toggle list: click its arrow (or ⌘Enter) to open it",
+            ),
+            (Paragraph, "Hidden inside the toggle until you open it."),
+            (
+                Bulleted,
+                "Tab nests a block under the one above, ⇧Tab moves it back",
+            ),
+            (Bulleted, "Lists nest too, and their bullets change shape"),
             (
                 Callout,
                 "A callout, to make a note stand out. Type \"/callout\" to add one.",
@@ -146,6 +162,18 @@ pub fn fill_welcome(workspace: &mut Workspace) -> DocumentId {
             (Paragraph, "Pages can hold pages too:"),
         ],
     );
+    // Nest the toggle's content inside it, and one bullet under another.
+    workspace.edit_page(block_types, |page| {
+        if let Some(toggle) = page
+            .blocks
+            .iter()
+            .position(|block| matches!(block.kind, Toggle { .. }))
+        {
+            page.blocks[toggle + 1].depth = 1;
+            page.blocks[toggle + 2].depth = 1;
+            page.blocks[toggle + 3].depth = 2;
+        }
+    });
     add_sub_page(
         workspace,
         block_types,
@@ -163,7 +191,7 @@ pub fn fill_welcome(workspace: &mut Workspace) -> DocumentId {
                 Numbered,
                 "Selection across blocks, a trash for deleted pages",
             ),
-            Block::new(Numbered, "Drag and drop blocks, nesting (Tab)"),
+            Block::new(Numbered, "Drag and drop blocks"),
             Block::new(Numbered, "Inline formatting (bold, italic, links)"),
             Block::new(Numbered, "Unlocking with Touch ID (needs a signed app)"),
         ]);
@@ -402,7 +430,7 @@ impl StressRandom {
             14 => Heading3,
             15 => Quote,
             16 => Callout,
-            17 => Toggle,
+            17 => Toggle { open: true },
             18 => Divider,
             _ => Heading4,
         };
