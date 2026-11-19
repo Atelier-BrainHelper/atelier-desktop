@@ -114,6 +114,14 @@ pub fn fill_welcome(workspace: &mut Workspace) -> DocumentId {
                 Bulleted,
                 "Tab and ⇧Tab nest a block under the one above, or move it back",
             ),
+            (
+                Bulleted,
+                "Esc selects the block, ⇧↑ / ⇧↓ select more, or drag across blocks",
+            ),
+            (
+                Bulleted,
+                "On selected blocks: Delete, Tab, ⌘D duplicates, ⌘C copies, Enter edits",
+            ),
             (Bulleted, "⌘[ and ⌘] go back and forward between pages"),
             (
                 Bulleted,

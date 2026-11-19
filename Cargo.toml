@@ -31,6 +31,10 @@ zeroize = "1.9.1"
 # Temporary folders for the tests of the startup (opening a workspace
 # folder). MIT OR Apache-2.0.
 tempfile = "3.27"
+# The same GPUI with its test context, for the editor's UI tests: a window
+# without a screen, simulated keys and mouse (approved on 2026-11-19). Only
+# compiled for tests. Apache-2.0.
+gpui = { version = "0.2.2", git = "https://github.com/zed-industries/zed", rev = "ba63a022c9a22ca66d68ef2a8f0bb9b5b0a9984d", features = ["test-support"] }
 
 # Dependencies (GPUI) are optimized even in debug builds, so the app stays
 # smooth while we develop, and our own code still compiles fast.

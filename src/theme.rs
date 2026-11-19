@@ -42,6 +42,12 @@ pub fn selection() -> Hsla {
     rgba(0x2383e238).into()
 }
 
+/// Background of selected blocks (Escape, Shift+arrows, a drag across
+/// blocks): lighter than a text selection, as in Notion.
+pub fn block_selection() -> Hsla {
+    rgba(0x2383e224).into()
+}
+
 /// Text cursor color.
 pub fn caret() -> Hsla {
     rgb(0x37352f).into()

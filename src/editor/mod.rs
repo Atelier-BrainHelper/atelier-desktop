@@ -6,7 +6,8 @@
 //!   text input event for the open page. Each change to the page goes
 //!   through [`Workspace::edit_page`], which keeps the sidebar's index up to
 //!   date. The cursor ([`Caret`]) lives in
-//!   one block at a time; a selection never spans several blocks (yet).
+//!   one block at a time, and so does a text selection; several blocks are
+//!   selected as whole blocks instead (`block_selection`).
 //! - The editor contains **no editing rules**: when the user presses Enter, it
 //!   calls [`Page::split`] from `atelier-core` and moves the cursor where the
 //!   core says. This file is only about input and drawing.
@@ -18,6 +19,7 @@
 //! - The core counts text positions in UTF-8 bytes; the operating system's
 //!   text input (IME) counts in UTF-16 units. The "IME" section at the bottom
 //!   converts between the two.
+//! - `block_selection`: selecting whole blocks, and what keys do to them;
 //! - `sidebar`: the sidebar and the top bar;
 //! - `table`: the table of a database page, and the properties of its rows;
 //! - `cell_editing`: editing a database cell in place, and the keyboard
@@ -25,10 +27,13 @@
 //! - `property_menu`: the menu of a database property (its header);
 //! - `text_field`: a single-line text field (cells, property names).
 
+mod block_selection;
 mod cell_editing;
 mod property_menu;
 mod sidebar;
 mod table;
+#[cfg(test)]
+mod test_support;
 mod text_field;
 
 use std::{
@@ -55,6 +60,7 @@ use gpui::{
 use crate::navigation::NavigationHistory;
 use crate::perf;
 use crate::theme;
+use block_selection::BlockSelection;
 use text_field::FieldKey;
 
 actions!(
@@ -101,6 +107,9 @@ actions!(
         Redo,
         Indent,
         Outdent,
+        SelectBlockUp,
+        SelectBlockDown,
+        DuplicateBlocks,
     ]
 );
 
@@ -179,6 +188,10 @@ pub fn bind_keys(cx: &mut App) {
         // Nesting blocks, as in Notion.
         shortcut("tab", Box::new(Indent)),
         shortcut("shift-tab", Box::new(Outdent)),
+        // Selecting whole blocks, as in Notion (ADR 0010).
+        shortcut("shift-up", Box::new(SelectBlockUp)),
+        shortcut("shift-down", Box::new(SelectBlockDown)),
+        shortcut(&format!("{command_key}-d"), Box::new(DuplicateBlocks)),
         // "Turn into…": same shortcuts as Notion.
         shortcut(&format!("{command_key}-alt-0"), Box::new(TurnIntoText)),
         shortcut(&format!("{command_key}-alt-1"), Box::new(TurnIntoHeading1)),
@@ -331,6 +344,13 @@ pub struct Editor {
     preferred_x: Option<Pixels>,
     /// True while the mouse button is held down for a drag selection.
     is_selecting: bool,
+    /// Whole blocks selected (Escape, Shift+arrows, a drag across blocks):
+    /// the cursor is hidden and keys act on them. Cleared whenever the
+    /// cursor moves (see [`Editor::set_caret`]).
+    block_selection: Option<BlockSelection>,
+    /// The selected blocks with their children, computed once per frame and
+    /// read while drawing the list (empty when no block is selected).
+    selected_blocks: Range<usize>,
     /// The `/` menu, when open.
     slash_menu: Option<SlashMenu>,
     /// The database cell being edited, if any: it then receives the
@@ -460,6 +480,8 @@ impl Editor {
             marked_range: None,
             preferred_x: None,
             is_selecting: false,
+            block_selection: None,
+            selected_blocks: 0..0,
             slash_menu: None,
             cell_editor: None,
             property_menu: None,
@@ -647,6 +669,7 @@ impl Editor {
         self.close_fields(cx);
         self.caret = caret;
         self.selection_anchor = caret.offset;
+        self.block_selection = None;
         self.marked_range = None;
         self.preferred_x = None;
         self.refresh_slash_menu();
@@ -826,7 +849,7 @@ impl Editor {
     }
 
     fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
-        if self.field_key(FieldKey::SelectAll, cx) {
+        if self.field_key(FieldKey::SelectAll, cx) || self.select_all_blocks(cx) {
             return;
         }
         self.selection_anchor = 0;
@@ -840,6 +863,9 @@ impl Editor {
         if let Some(slash_menu) = &mut self.slash_menu {
             slash_menu.highlighted_item = slash_menu.highlighted_item.saturating_sub(1);
             return cx.notify();
+        }
+        if self.move_block_selection(false, cx) {
+            return;
         }
         self.move_vertically(false, cx);
     }
@@ -855,6 +881,9 @@ impl Editor {
                     (slash_menu.highlighted_item + 1).min(item_count.saturating_sub(1));
             }
             return cx.notify();
+        }
+        if self.move_block_selection(true, cx) {
+            return;
         }
         self.move_vertically(true, cx);
     }
@@ -929,6 +958,9 @@ impl Editor {
         if self.field_key(FieldKey::Backspace, cx) {
             return;
         }
+        if self.delete_selected_blocks(cx) {
+            return;
+        }
         self.delete_backward(previous_boundary, cx);
     }
 
@@ -939,6 +971,9 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         if self.field_key(FieldKey::DeleteWordBackward, cx) {
+            return;
+        }
+        if self.delete_selected_blocks(cx) {
             return;
         }
         self.delete_backward(previous_word_start, cx);
@@ -953,11 +988,17 @@ impl Editor {
         if self.field_key(FieldKey::DeleteToStart, cx) {
             return;
         }
+        if self.delete_selected_blocks(cx) {
+            return;
+        }
         self.delete_backward(|_, _| 0, cx);
     }
 
     fn delete(&mut self, _: &Delete, _: &mut Window, cx: &mut Context<Self>) {
         if self.field_key(FieldKey::Delete, cx) {
+            return;
+        }
+        if self.delete_selected_blocks(cx) {
             return;
         }
         self.delete_forward(next_boundary, cx);
@@ -970,6 +1011,9 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         if self.field_key(FieldKey::DeleteWordForward, cx) {
+            return;
+        }
+        if self.delete_selected_blocks(cx) {
             return;
         }
         self.delete_forward(next_word_end, cx);
@@ -1045,6 +1089,9 @@ impl Editor {
         if self.slash_menu.is_some() {
             return self.confirm_slash_menu(None, cx);
         }
+        if self.edit_after_block_selection(cx) {
+            return;
+        }
         self.start_undo_step(EditKind::Other);
         self.delete_selection();
         let caret = self.caret;
@@ -1056,9 +1103,17 @@ impl Editor {
         if self.has_focused_field() {
             return self.field_escape(cx);
         }
-        // First Escape closes a menu; otherwise it clears the selection.
-        if self.sidebar_menu.take().is_none() && self.slash_menu.take().is_none() {
+        // Escape undoes one thing at a time: a menu, then the selected
+        // blocks or text; with nothing left, it selects the cursor's block,
+        // as in Notion.
+        if self.sidebar_menu.take().is_some()
+            || self.slash_menu.take().is_some()
+            || self.block_selection.take().is_some()
+        {
+        } else if !self.selected_range().is_empty() {
             self.selection_anchor = self.caret.offset;
+        } else {
+            self.select_caret_block(cx);
         }
         cx.notify();
     }
@@ -1066,6 +1121,9 @@ impl Editor {
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
         if self.has_focused_field() {
             return self.field_copy(cx);
+        }
+        if self.copy_selected_blocks(cx) {
+            return;
         }
         let selected_range = self.selected_range();
         if !selected_range.is_empty() {
@@ -1078,6 +1136,10 @@ impl Editor {
         if self.has_focused_field() {
             return self.field_cut(cx);
         }
+        if self.copy_selected_blocks(cx) {
+            self.delete_selected_blocks(cx);
+            return;
+        }
         self.copy(&Copy, window, cx);
         self.start_undo_step(EditKind::Other);
         if self.delete_selection() {
@@ -1089,6 +1151,10 @@ impl Editor {
         if self.has_focused_field() {
             return self.field_paste(cx);
         }
+        // Pasting over selected blocks will come with copying blocks.
+        if self.block_selection.is_some() {
+            return;
+        }
         if let Some(pasted_text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             // A paste is undone on its own, never with the typing around it.
             self.start_undo_step(EditKind::Other);
@@ -1098,8 +1164,9 @@ impl Editor {
 
     /// Cmd+Enter: ticks or unticks a to-do, or opens or closes a toggle.
     fn toggle_todo(&mut self, _: &ToggleTodo, _: &mut Window, cx: &mut Context<Self>) {
-        // A field outside the page has the keyboard: nothing to tick.
-        if self.has_focused_field() {
+        // A field outside the page has the keyboard, or blocks are
+        // selected: no cursor block to tick.
+        if self.has_focused_field() || self.block_selection.is_some() {
             return;
         }
         let caret_block = self.caret.block;
@@ -1126,7 +1193,7 @@ impl Editor {
     /// Tab: nests the block under the one above (Notion's rules, in the
     /// core). The cursor stays where it is.
     fn indent(&mut self, _: &Indent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.has_focused_field() {
+        if self.has_focused_field() || self.indent_selected_blocks(false, cx) {
             return;
         }
         self.start_undo_step(EditKind::Other);
@@ -1137,7 +1204,7 @@ impl Editor {
 
     /// Shift+Tab: moves the block one level up.
     fn outdent(&mut self, _: &Outdent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.has_focused_field() {
+        if self.has_focused_field() || self.indent_selected_blocks(true, cx) {
             return;
         }
         self.start_undo_step(EditKind::Other);
@@ -1150,7 +1217,7 @@ impl Editor {
     /// except for a divider, which sends it to the new paragraph below.
     fn turn_into(&mut self, new_kind: BlockKind, cx: &mut Context<Self>) {
         // A field outside the page has the keyboard: no block to turn.
-        if self.has_focused_field() {
+        if self.has_focused_field() || self.turn_selected_blocks_into(new_kind, cx) {
             return;
         }
         self.start_undo_step(EditKind::Other);
@@ -1513,6 +1580,16 @@ impl Editor {
                 self.set_caret(Caret::new(block_index, text_end), cx);
                 self.selection_anchor = 0;
             }
+            // Shift+click on another block selects the blocks in between.
+            _ if event.modifiers.shift
+                && (block_index != self.caret.block || self.block_selection.is_some()) =>
+            {
+                let anchor = self
+                    .block_selection
+                    .map_or(self.caret.block, |selection| selection.anchor);
+                self.is_selecting = false;
+                self.select_blocks(anchor, block_index, cx);
+            }
             _ if event.modifiers.shift && block_index == self.caret.block => {
                 self.select_to(clicked_offset, cx)
             }
@@ -1520,9 +1597,13 @@ impl Editor {
         }
     }
 
-    /// Extends the selection while dragging with the button held down.
+    /// Extends the selection while dragging with the button held down: text
+    /// inside the block where the drag started, whole blocks beyond it.
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.is_selecting && event.pressed_button == Some(MouseButton::Left) {
+            if self.drag_across_blocks(event.position.y, cx) {
+                return;
+            }
             let offset = self.offset_at_position(self.caret.block, event.position);
             if offset != self.caret.offset {
                 self.select_to(offset, cx);
@@ -1721,9 +1802,15 @@ impl Editor {
         let item_content = if item_index < block_count {
             let editor_focused = self.focus_handle.is_focused(window);
             let depth = self.page().blocks[item_index].depth;
+            let is_selected = self.selected_blocks.contains(&item_index);
             let block_element = div()
                 .pl(px(theme::INDENT_WIDTH * depth as f32))
-                .child(self.render_block(item_index, editor_focused, cx))
+                .child(
+                    div()
+                        .rounded(px(4.))
+                        .when(is_selected, |block| block.bg(theme::block_selection()))
+                        .child(self.render_block(item_index, editor_focused, cx)),
+                )
                 .into_any_element();
             if item_index == 0 {
                 div()
@@ -1874,7 +1961,9 @@ impl Editor {
         // text has been laid out: the layout is ready to use when it paints.
         let text_layout = styled_text.layout().clone();
         let block_layouts = self.block_layouts.clone();
-        let draws_caret = has_caret && self.selected_range().is_empty();
+        // Selected blocks hide the cursor: keys act on the blocks.
+        let draws_caret =
+            has_caret && self.selected_range().is_empty() && self.block_selection.is_none();
         let reveals_caret = has_caret && self.reveal_caret_in_frame;
         let caret_offset = self.caret.offset;
         let focus_handle = self.focus_handle.clone();
@@ -2392,6 +2481,10 @@ impl EntityInputHandler for Editor {
             let range = range_utf16.map(|utf16_range| self.field_range_from_utf16(&utf16_range));
             return self.field_replace_text(range, new_text, false, cx);
         }
+        // Typing does nothing while blocks are selected.
+        if self.block_selection.is_some() {
+            return;
+        }
         self.start_undo_step(EditKind::Typing);
         self.insert_text(range_utf16, new_text, cx);
     }
@@ -2409,6 +2502,9 @@ impl EntityInputHandler for Editor {
         if self.has_focused_field() {
             let range = range_utf16.map(|utf16_range| self.field_range_from_utf16(&utf16_range));
             return self.field_replace_text(range, new_text, true, cx);
+        }
+        if self.block_selection.is_some() {
+            return;
         }
         if !self.page().blocks[self.caret.block].kind.has_text() {
             return;
@@ -2506,6 +2602,7 @@ impl Render for Editor {
         let block_count = self.page().blocks.len();
         *self.block_layouts.borrow_mut() = vec![None; block_count];
         self.hidden_blocks = self.page().hidden_blocks();
+        self.selected_blocks = self.selected_group().unwrap_or(0..0);
 
         div()
             .size_full()
@@ -2546,6 +2643,19 @@ impl Render for Editor {
             .on_action(cx.listener(Self::toggle_todo))
             .on_action(cx.listener(Self::indent))
             .on_action(cx.listener(Self::outdent))
+            .on_action(cx.listener(|editor, _: &SelectBlockUp, _, cx| {
+                if !editor.has_focused_field() {
+                    editor.extend_block_selection(false, cx);
+                }
+            }))
+            .on_action(cx.listener(|editor, _: &SelectBlockDown, _, cx| {
+                if !editor.has_focused_field() {
+                    editor.extend_block_selection(true, cx);
+                }
+            }))
+            .on_action(cx.listener(|editor, _: &DuplicateBlocks, _, cx| {
+                editor.duplicate_blocks(cx);
+            }))
             .on_action(cx.listener(Self::show_character_palette))
             .on_action(cx.listener(Self::go_back))
             .on_action(cx.listener(Self::go_forward))
