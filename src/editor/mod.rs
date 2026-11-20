@@ -23,6 +23,7 @@
 //! - `block_drag`: dragging blocks by their ⋮⋮ handle;
 //! - `block_menu`: the menu of a ⋮⋮ click or a right-click on a block;
 //! - `notice`: the bar that shows errors (a page that can't be opened…);
+//! - `text_styles`: Cmd+B, Cmd+I, Cmd+U, Cmd+Shift+S and Cmd+E on text;
 //! - `trash`: the trash panel, the bar of a trashed page, and the
 //!   confirmation before deleting for good;
 //! - `sidebar`: the sidebar and the top bar;
@@ -43,6 +44,7 @@ mod table;
 #[cfg(test)]
 pub(crate) mod test_support;
 mod text_field;
+mod text_styles;
 mod trash;
 
 use std::{
@@ -55,12 +57,12 @@ use std::{
 
 use atelier_core::{
     Block, BlockId, BlockKind, Caret, DocumentId, DocumentInfo, DocumentKind, EditKind, Page,
-    PageCaret, PageDeletion, Workspace, blocks_from_markdown, decode_blocks, next_boundary,
-    next_word_end, previous_boundary, previous_word_start,
+    PageCaret, PageDeletion, TextMark, TextStyle, Workspace, blocks_from_markdown, decode_blocks,
+    next_boundary, next_word_end, previous_boundary, previous_word_start,
 };
 use gpui::{
     Action, AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler,
-    EntityInputHandler, FocusHandle, Focusable, Font, FontWeight, Hsla, KeyBinding,
+    EntityInputHandler, FocusHandle, Focusable, Font, FontStyle, FontWeight, Hsla, KeyBinding,
     KeyBindingContextPredicate, ListAlignment, ListState, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, SharedString, StrikethroughStyle,
     StyledText, Task, TextLayout, TextRun, UTF16Selection, UnderlineStyle, Window, actions,
@@ -126,6 +128,11 @@ actions!(
         DuplicateBlocks,
         MoveBlocksUp,
         MoveBlocksDown,
+        ToggleBold,
+        ToggleItalic,
+        ToggleUnderline,
+        ToggleStrikethrough,
+        ToggleInlineCode,
     ]
 );
 
@@ -202,6 +209,15 @@ pub fn bind_keys(cx: &mut App) {
         shortcut("shift-up", Box::new(SelectBlockUp)),
         shortcut("shift-down", Box::new(SelectBlockDown)),
         shortcut(&format!("{command_key}-d"), Box::new(DuplicateBlocks)),
+        // Text styles, as in Notion (Ctrl instead of Cmd outside macOS).
+        shortcut(&format!("{command_key}-b"), Box::new(ToggleBold)),
+        shortcut(&format!("{command_key}-i"), Box::new(ToggleItalic)),
+        shortcut(&format!("{command_key}-u"), Box::new(ToggleUnderline)),
+        shortcut(
+            &format!("{command_key}-shift-s"),
+            Box::new(ToggleStrikethrough),
+        ),
+        shortcut(&format!("{command_key}-e"), Box::new(ToggleInlineCode)),
         // Moving blocks up and down, with their children, as in Notion.
         shortcut(&format!("{command_key}-shift-up"), Box::new(MoveBlocksUp)),
         shortcut(
@@ -381,6 +397,9 @@ pub struct Editor {
     marquee: Option<Marquee>,
     /// The block menu (⋮⋮ click or right-click), when open.
     block_menu: Option<BlockMenu>,
+    /// Styles turned on (`true`) or off for the next typed text, by a style
+    /// shortcut with only a cursor; forgotten when the cursor moves.
+    pending_styles: Vec<(TextStyle, bool)>,
     /// The message of the notice bar (an error), if any.
     notice: Option<SharedString>,
     /// Whether the trash panel (from the bottom of the sidebar) is open.
@@ -523,6 +542,7 @@ impl Editor {
             block_drag: None,
             marquee: None,
             block_menu: None,
+            pending_styles: Vec::new(),
             notice: None,
             trash_panel_open: false,
             confirmation: None,
@@ -721,6 +741,7 @@ impl Editor {
         self.caret = caret;
         self.selection_anchor = caret.offset;
         self.block_selection = None;
+        self.pending_styles.clear();
         self.marked_range = None;
         self.preferred_x = None;
         self.refresh_slash_menu();
@@ -1370,6 +1391,8 @@ impl Editor {
         else {
             return;
         };
+        // A style turned on with only a cursor goes on the typed text.
+        self.apply_pending_styles(caret_block, range.start..caret_after_typing.offset);
         // Markdown shortcuts are checked after every insertion: the core only
         // reacts to an exact shortcut (`# `, `---`…) at the start of a paragraph.
         let new_caret = self
@@ -1384,7 +1407,10 @@ impl Editor {
                 highlighted_item: 0,
             });
         }
+        // Typing goes on with the same pending styles.
+        let pending_styles = std::mem::take(&mut self.pending_styles);
         self.set_caret(new_caret, cx);
+        self.pending_styles = pending_styles;
     }
 
     // --- Pages and navigation ------------------------------------------------
@@ -2166,10 +2192,17 @@ impl Editor {
         });
         block_font.weight = metrics.weight;
         let shows_real_text = has_caret && !block.text.is_empty();
+        // The placeholder of an empty block has no styles.
+        let marks: &[TextMark] = if block.text.is_empty() {
+            &[]
+        } else {
+            &block.marks
+        };
         let runs = text_runs(
             displayed_text.len(),
             block_font,
             text_color,
+            marks,
             shows_real_text.then(|| self.selected_range()),
             shows_real_text.then(|| self.marked_range.clone()).flatten(),
             is_ticked_todo,
@@ -2525,14 +2558,14 @@ impl Editor {
     }
 }
 
-/// Splits a block's text into styled runs: stretches of text sharing one
-/// style. The text is cut wherever the style changes: the selection gets a
-/// background color, IME composition is underlined, and a ticked to-do is
-/// struck through.
+/// The pieces of a block's text that are drawn the same way: cut wherever
+/// a style starts or ends (bold, italic… from the block's marks), and where
+/// the selection and the text being composed by the IME start and end.
 fn text_runs(
     text_length: usize,
     font: Font,
     color: Hsla,
+    marks: &[TextMark],
     selected_range: Option<Range<usize>>,
     marked_range: Option<Range<usize>>,
     struck_through: bool,
@@ -2540,6 +2573,12 @@ fn text_runs(
     let mut style_changes = vec![0, text_length];
     for range in selected_range.iter().chain(marked_range.iter()) {
         style_changes.extend([range.start.min(text_length), range.end.min(text_length)]);
+    }
+    for mark in marks {
+        style_changes.extend([
+            mark.range.start.min(text_length),
+            mark.range.end.min(text_length),
+        ]);
     }
     style_changes.sort_unstable();
     style_changes.dedup();
@@ -2552,18 +2591,47 @@ fn text_runs(
                     .as_ref()
                     .is_some_and(|range| range.contains(&run_start))
             };
+            let has_style = |style: TextStyle| {
+                marks
+                    .iter()
+                    .any(|mark| mark.style == style && mark.range.contains(&run_start))
+            };
+            let is_code = has_style(TextStyle::Code);
+            let mut run_font = font.clone();
+            if has_style(TextStyle::Bold) {
+                // Bold, or heavier if the block already is (a heading).
+                run_font.weight = FontWeight(run_font.weight.0.max(FontWeight::BOLD.0));
+            }
+            if has_style(TextStyle::Italic) {
+                run_font.style = FontStyle::Italic;
+            }
+            if is_code {
+                run_font.family = theme::CODE_FONT_FAMILY.into();
+            }
+            let run_color = if is_code {
+                theme::inline_code_text()
+            } else {
+                color
+            };
+            let underlined = starts_inside(&marked_range) || has_style(TextStyle::Underline);
+            let struck = struck_through || has_style(TextStyle::Strikethrough);
+            let background = if starts_inside(&selected_range) {
+                Some(theme::selection())
+            } else {
+                is_code.then(theme::inline_code_background)
+            };
             TextRun {
                 len: run_bounds[1] - run_start,
-                font: font.clone(),
-                color,
-                background_color: starts_inside(&selected_range).then(theme::selection),
-                underline: starts_inside(&marked_range).then(|| UnderlineStyle {
-                    color: Some(color),
+                font: run_font,
+                color: run_color,
+                background_color: background,
+                underline: underlined.then(|| UnderlineStyle {
+                    color: Some(run_color),
                     thickness: px(1.),
                     wavy: false,
                 }),
-                strikethrough: struck_through.then(|| StrikethroughStyle {
-                    color: Some(color),
+                strikethrough: struck.then(|| StrikethroughStyle {
+                    color: Some(run_color),
                     thickness: px(1.),
                 }),
             }
@@ -2886,6 +2954,21 @@ impl Render for Editor {
             .on_action(cx.listener(|editor, _: &DuplicateBlocks, _, cx| {
                 editor.duplicate_blocks(cx);
             }))
+            .on_action(cx.listener(|editor, _: &ToggleBold, _, cx| {
+                editor.toggle_text_style(TextStyle::Bold, cx);
+            }))
+            .on_action(cx.listener(|editor, _: &ToggleItalic, _, cx| {
+                editor.toggle_text_style(TextStyle::Italic, cx);
+            }))
+            .on_action(cx.listener(|editor, _: &ToggleUnderline, _, cx| {
+                editor.toggle_text_style(TextStyle::Underline, cx);
+            }))
+            .on_action(cx.listener(|editor, _: &ToggleStrikethrough, _, cx| {
+                editor.toggle_text_style(TextStyle::Strikethrough, cx);
+            }))
+            .on_action(cx.listener(|editor, _: &ToggleInlineCode, _, cx| {
+                editor.toggle_text_style(TextStyle::Code, cx);
+            }))
             .on_action(cx.listener(|editor, _: &MoveBlocksUp, _, cx| {
                 editor.move_blocks_vertically(false, cx);
             }))
@@ -3000,6 +3083,36 @@ mod tests {
             assert_eq!(editor.caret, Caret::new(1, 0));
             assert_eq!(editor.selected_range(), 0..13);
         });
+    }
+
+    // --- Drawing styles ---------------------------------------------------------
+
+    #[test]
+    fn styled_text_is_cut_into_runs_drawn_with_their_style() {
+        use atelier_core::{TextMark, TextStyle};
+        // "bold code": bold on 0..4, code on 5..9.
+        let marks = [
+            TextMark::new(0..4, TextStyle::Bold),
+            TextMark::new(5..9, TextStyle::Code),
+        ];
+        let runs = super::text_runs(
+            9,
+            gpui::font("Inter"),
+            crate::theme::text(),
+            &marks,
+            None,
+            None,
+            false,
+        );
+        let lengths: Vec<usize> = runs.iter().map(|run| run.len).collect();
+        assert_eq!(lengths, [4, 1, 4]);
+        assert_eq!(runs[0].font.weight, gpui::FontWeight::BOLD);
+        assert_eq!(runs[1].font.weight, gpui::FontWeight::default());
+        assert_eq!(runs[2].font.family.as_ref(), crate::theme::CODE_FONT_FAMILY);
+        assert!(
+            runs[2].background_color.is_some(),
+            "inline code has a background"
+        );
     }
 
     // --- Code blocks ------------------------------------------------------------

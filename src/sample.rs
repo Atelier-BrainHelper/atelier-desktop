@@ -142,6 +142,10 @@ pub fn fill_welcome(workspace: &mut Workspace) -> DocumentId {
                 Bulleted,
                 "```  starts a code block: Enter adds a line, Enter on an empty line leaves it",
             ),
+            (
+                Bulleted,
+                "⌘B bold, ⌘I italic, ⌘U underline, ⌘⇧S strikethrough, ⌘E inline code",
+            ),
             (Bulleted, "⌘[ and ⌘] go back and forward between pages"),
             (
                 Bulleted,

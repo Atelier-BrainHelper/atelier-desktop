@@ -125,6 +125,16 @@ pub fn sidebar_selected() -> Hsla {
     rgba(0x37352f14).into()
 }
 
+/// Background of inline code (Cmd+E), as in Notion: a faint grey.
+pub fn inline_code_background() -> Hsla {
+    rgba(0x8783781f).into()
+}
+
+/// Text of inline code: a soft red, as in Notion.
+pub fn inline_code_text() -> Hsla {
+    rgb(0xeb5757).into()
+}
+
 /// Background of code blocks: a light grey, a little cooler than callouts.
 pub fn code_background() -> Hsla {
     rgb(0xf3f3f1).into()
