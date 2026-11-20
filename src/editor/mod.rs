@@ -39,6 +39,7 @@ mod block_menu;
 mod block_selection;
 mod cell_editing;
 mod link_editor;
+mod mentions;
 mod notice;
 mod property_menu;
 mod sidebar;
@@ -79,6 +80,7 @@ use block_drag::BlockDrag;
 use block_menu::BlockMenu;
 use block_selection::{BlockSelection, Marquee};
 use link_editor::LinkEditor;
+use mentions::MentionMenu;
 use text_field::FieldKey;
 use trash::Confirmation;
 
@@ -364,6 +366,9 @@ enum ListItem {
     TableHeader,
     TableRow(DocumentId),
     NewTableRow,
+    /// The pages mentioning the open page, with how many there are (so the
+    /// list measures it again when that changes).
+    Backlinks(usize),
     Tail,
 }
 
@@ -418,6 +423,8 @@ pub struct Editor {
     selected_blocks: Range<usize>,
     /// The `/` menu, when open.
     slash_menu: Option<SlashMenu>,
+    /// The `@` menu (mention a page), when open.
+    mention_menu: Option<MentionMenu>,
     /// The database cell being edited, if any: it then receives the
     /// keyboard (see the `cell_editing` module).
     cell_editor: Option<cell_editing::CellEditor>,
@@ -556,6 +563,7 @@ impl Editor {
             confirmation: None,
             selected_blocks: 0..0,
             slash_menu: None,
+            mention_menu: None,
             cell_editor: None,
             property_menu: None,
             table_scroll_x: px(0.),
@@ -753,6 +761,7 @@ impl Editor {
         self.marked_range = None;
         self.preferred_x = None;
         self.refresh_slash_menu();
+        self.refresh_mention_menu();
         self.reveal_caret = true;
         cx.notify();
     }
@@ -767,6 +776,7 @@ impl Editor {
         self.caret.offset = offset;
         self.preferred_x = None;
         self.refresh_slash_menu();
+        self.refresh_mention_menu();
         self.reveal_caret = true;
         cx.notify();
     }
@@ -948,6 +958,9 @@ impl Editor {
             slash_menu.highlighted_item = slash_menu.highlighted_item.saturating_sub(1);
             return cx.notify();
         }
+        if self.move_mention_menu_highlight(false, cx) {
+            return;
+        }
         if self.move_block_menu_highlight(false, cx) || self.move_block_selection(false, cx) {
             return;
         }
@@ -965,6 +978,9 @@ impl Editor {
                     (slash_menu.highlighted_item + 1).min(item_count.saturating_sub(1));
             }
             return cx.notify();
+        }
+        if self.move_mention_menu_highlight(true, cx) {
+            return;
         }
         if self.move_block_menu_highlight(true, cx) || self.move_block_selection(true, cx) {
             return;
@@ -984,7 +1000,7 @@ impl Editor {
         let Some(layout) = self.block_layout(block_index) else {
             return;
         };
-        let Some(caret_position) = layout.position_for_index(self.caret.offset) else {
+        let Some(caret_position) = self.position_of_offset(block_index, self.caret.offset) else {
             return;
         };
         let line_height = layout.line_height();
@@ -1176,6 +1192,9 @@ impl Editor {
         if self.slash_menu.is_some() {
             return self.confirm_slash_menu(None, cx);
         }
+        if self.confirm_mention_menu(None, cx) {
+            return;
+        }
         if self.pick_highlighted_block_menu_line(cx) || self.edit_after_block_selection(cx) {
             return;
         }
@@ -1203,6 +1222,7 @@ impl Editor {
         // as in Notion.
         if self.sidebar_menu.take().is_some()
             || self.slash_menu.take().is_some()
+            || self.mention_menu.take().is_some()
             || self.block_selection.take().is_some()
         {
         } else if !self.selected_range().is_empty() {
@@ -1222,8 +1242,7 @@ impl Editor {
         }
         let selected_range = self.selected_range();
         if !selected_range.is_empty() {
-            let selected_text = self.caret_block_text()[selected_range].to_string();
-            cx.write_to_clipboard(ClipboardItem::new_string(selected_text));
+            cx.write_to_clipboard(ClipboardItem::new_string(self.selected_text_with_labels()));
         }
     }
 
@@ -1426,6 +1445,9 @@ impl Editor {
                 highlighted_item: 0,
             });
         }
+        if new_text == "@" {
+            self.open_mention_menu(new_caret.block, range.start);
+        }
         // Typing goes on with the same pending styles.
         let pending_styles = std::mem::take(&mut self.pending_styles);
         self.set_caret(new_caret, cx);
@@ -1548,6 +1570,7 @@ impl Editor {
         self.expanded_in_sidebar
             .extend(self.workspace.ancestors(page_id));
         self.slash_menu = None;
+        self.mention_menu = None;
         self.is_selecting = false;
         self.table_scroll_x = px(0.);
         let title_end = self.page().title().len();
@@ -1708,9 +1731,12 @@ impl Editor {
         } else {
             position.y
         };
-        let offset = layout
+        let displayed_offset = layout
             .index_for_position(point(position.x, clamped_y))
             .unwrap_or_else(|closest_offset| closest_offset);
+        let offset = self
+            .displayed_text(block_index)
+            .stored_offset(displayed_offset);
         // An empty block shows placeholder text: clamp to the real text.
         offset.min(self.page().blocks[block_index].text.len())
     }
@@ -1727,6 +1753,13 @@ impl Editor {
         window.focus(&self.focus_handle, cx);
         if !self.page().blocks[block_index].kind.has_text() {
             return;
+        }
+        // A click on a mention opens its page, as in Notion.
+        if event.click_count == 1
+            && !event.modifiers.shift
+            && let Some(mentioned_page) = self.mention_at_point(block_index, event.position)
+        {
+            return self.open_page(mentioned_page, cx);
         }
         let clicked_offset = self.offset_at_position(block_index, event.position);
         // Cmd+click (Ctrl+click) on a link opens it.
@@ -1917,6 +1950,10 @@ impl Editor {
             );
             items.push(ListItem::NewTableRow);
         }
+        let backlink_count = self.backlink_count();
+        if backlink_count > 0 {
+            items.push(ListItem::Backlinks(backlink_count));
+        }
         items.push(ListItem::Tail);
         items
     }
@@ -2041,6 +2078,9 @@ impl Editor {
                     self.render_table_row(row_index, row_id, cx)
                 }
                 Some(ListItem::NewTableRow) => self.render_new_table_row(cx),
+                Some(ListItem::Backlinks(_)) => self
+                    .render_backlinks(cx)
+                    .unwrap_or_else(|| div().into_any_element()),
                 _ => div()
                     .id("page-tail")
                     .h(px(PAGE_TAIL_HEIGHT))
@@ -2200,30 +2240,35 @@ impl Editor {
         let has_caret = editor_focused && block_index == self.caret.block;
         let is_ticked_todo = matches!(kind, BlockKind::Todo { checked: true });
 
+        // Mentions are drawn as their labels: offsets go through it.
+        let block_text = self.displayed_text(block_index);
         let (displayed_text, text_color): (SharedString, _) = if block.text.is_empty() {
             (placeholder(kind, has_caret).into(), theme::placeholder())
         } else if is_ticked_todo {
-            (block.text.clone().into(), theme::text_muted())
+            (block_text.text.clone().into(), theme::text_muted())
         } else {
-            (block.text.clone().into(), theme::text())
+            (block_text.text.clone().into(), theme::text())
         };
 
         let mut block_font = font(theme::block_font_family(kind, block.font));
         block_font.weight = metrics.weight;
         let shows_real_text = has_caret && !block.text.is_empty();
         // The placeholder of an empty block has no styles.
-        let marks: &[TextMark] = if block.text.is_empty() {
-            &[]
+        let marks = if block.text.is_empty() {
+            Vec::new()
         } else {
-            &block.marks
+            block_text.displayed_marks(&block.marks)
         };
         let runs = text_runs(
             displayed_text.len(),
             block_font,
             text_color,
-            marks,
-            shows_real_text.then(|| self.selected_range()),
-            shows_real_text.then(|| self.marked_range.clone()).flatten(),
+            &marks,
+            shows_real_text.then(|| block_text.displayed_range(&self.selected_range())),
+            shows_real_text
+                .then_some(self.marked_range.as_ref())
+                .flatten()
+                .map(|marked_range| block_text.displayed_range(marked_range)),
             is_ticked_todo,
         );
         let styled_text = StyledText::new(displayed_text).with_runs(runs);
@@ -2236,7 +2281,7 @@ impl Editor {
         let draws_caret =
             has_caret && self.selected_range().is_empty() && self.block_selection.is_none();
         let reveals_caret = has_caret && self.reveal_caret_in_frame;
-        let caret_offset = self.caret.offset;
+        let caret_offset = block_text.displayed_offset(self.caret.offset);
         let focus_handle = self.focus_handle.clone();
         let editor = cx.entity();
         let caret_overlay = canvas(
@@ -2336,6 +2381,16 @@ impl Editor {
                         anchored()
                             .snap_to_window_with_margin(px(8.))
                             .child(self.render_slash_menu(cx)),
+                    )
+                    .with_priority(1),
+                )
+            })
+            .when(has_caret && self.mention_menu.is_some(), |block_element| {
+                block_element.child(
+                    deferred(
+                        anchored()
+                            .snap_to_window_with_margin(px(8.))
+                            .child(self.render_mention_menu(cx)),
                     )
                     .with_priority(1),
                 )
@@ -2619,10 +2674,16 @@ fn text_runs(
             let is_link = marks
                 .iter()
                 .any(|mark| mark.style.is_link() && mark.range.contains(&run_start));
+            let is_mention = marks.iter().any(|mark| {
+                mark.style.mentioned_page().is_some() && mark.range.contains(&run_start)
+            });
             let mut run_font = font.clone();
             if has_style(TextStyle::Bold) {
                 // Bold, or heavier if the block already is (a heading).
                 run_font.weight = FontWeight(run_font.weight.0.max(FontWeight::BOLD.0));
+            }
+            if is_mention {
+                run_font.weight = FontWeight(run_font.weight.0.max(FontWeight::MEDIUM.0));
             }
             if has_style(TextStyle::Italic) {
                 run_font.style = FontStyle::Italic;
@@ -2634,6 +2695,8 @@ fn text_runs(
                 theme::inline_code_text()
             } else if is_link {
                 theme::link()
+            } else if is_mention {
+                theme::mention()
             } else {
                 color
             };
@@ -2872,8 +2935,10 @@ impl EntityInputHandler for Editor {
         }
         let layout = self.block_layout(self.caret.block)?;
         let range = self.range_from_utf16(&range_utf16);
-        let start = layout.position_for_index(range.start)?;
-        let end = layout.position_for_index(range.end).unwrap_or(start);
+        let start = self.position_of_offset(self.caret.block, range.start)?;
+        let end = self
+            .position_of_offset(self.caret.block, range.end)
+            .unwrap_or(start);
         Some(Bounds::from_corners(
             start,
             point(end.x.max(start.x), start.y + layout.line_height()),

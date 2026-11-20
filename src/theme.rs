@@ -144,6 +144,12 @@ pub fn link() -> Hsla {
     accent()
 }
 
+/// Text of page mentions (`@Page`): the plain text color, a little bolder
+/// when drawn, so a mention reads as a name rather than a web link.
+pub fn mention() -> Hsla {
+    text()
+}
+
 /// Background of inline code (Cmd+E), as in Notion: a faint grey.
 pub fn inline_code_background() -> Hsla {
     rgba(0x8783781f).into()

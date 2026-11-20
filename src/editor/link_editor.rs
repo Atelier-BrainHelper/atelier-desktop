@@ -144,7 +144,7 @@ impl Editor {
     fn link_field_position(&self, block_index: usize, offset: usize) -> Point<Pixels> {
         self.block_layout(block_index)
             .and_then(|layout| {
-                let position = layout.position_for_index(offset)?;
+                let position = self.position_of_offset(block_index, offset)?;
                 Some(point(position.x, position.y + layout.line_height()))
             })
             .unwrap_or_default()

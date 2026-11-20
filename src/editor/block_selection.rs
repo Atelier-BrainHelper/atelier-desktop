@@ -30,7 +30,7 @@
 
 use std::ops::Range;
 
-use atelier_core::{BlockKind, Caret, EditKind, blocks_to_markdown, encode_blocks};
+use atelier_core::{BlockKind, Caret, EditKind, blocks_to_markdown_with_titles, encode_blocks};
 use gpui::{
     AnyElement, ClipboardItem, Context, MouseDownEvent, Pixels, Point, Window, div, prelude::*, px,
 };
@@ -289,7 +289,7 @@ impl Editor {
         };
         let blocks = &self.page().blocks[group];
         cx.write_to_clipboard(ClipboardItem::new_string_with_metadata(
-            blocks_to_markdown(blocks),
+            blocks_to_markdown_with_titles(blocks, &|page| self.mention_title(page)),
             encode_blocks(blocks),
         ));
         true
