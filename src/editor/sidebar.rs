@@ -7,12 +7,12 @@
 
 use atelier_core::{DocumentId, DocumentKind};
 use gpui::{
-    AnyElement, Context, CursorStyle, FontWeight, IntoElement, MouseButton, SharedString, Window,
-    anchored, deferred, div, prelude::*, px,
+    AnyElement, Context, Corners, CursorStyle, FontWeight, IntoElement, MouseButton, Pixels,
+    SharedString, Window, anchored, deferred, div, prelude::*, px,
 };
 
 use super::{Editor, GoBack, GoForward, displayed_icon, displayed_title};
-use crate::theme;
+use crate::{theme, window_frame};
 
 /// One visible row of the sidebar's tree.
 struct SidebarRow {
@@ -62,7 +62,15 @@ impl Editor {
 
     /// The sidebar: a "Pages" section with a "+" button and the tree of
     /// pages.
-    pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    ///
+    /// `window_corners`: the rounding of the window's corners (see
+    /// `window_frame`), since the sidebar's background fills the left ones.
+    pub(super) fn render_sidebar(
+        &self,
+        window_corners: Corners<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let rows: Vec<AnyElement> = self
             .sidebar_rows()
             .into_iter()
@@ -77,12 +85,19 @@ impl Editor {
             .flex()
             .flex_col()
             .bg(theme::sidebar_background())
+            .rounded_tl(window_corners.top_left)
+            .rounded_bl(window_corners.bottom_left)
             .border_r_1()
             .border_color(theme::border())
             .text_size(px(14.))
             .line_height(px(20.))
-            // Room for the macOS window buttons (red, yellow, green).
-            .child(div().h(px(40.)).flex_none())
+            // Room for the macOS window buttons (red, yellow, green). On
+            // Linux, it moves the window, like the rest of the top bar.
+            .child(
+                window_frame::drag_area("sidebar-drag-area", window, cx)
+                    .h(px(theme::TOP_BAR_HEIGHT))
+                    .flex_none(),
+            )
             .child(
                 div()
                     .flex()
@@ -293,8 +308,14 @@ impl Editor {
     }
 
     /// The top bar: back and forward buttons, then the breadcrumb of the open
-    /// page (its ancestors, then itself), each part clickable.
-    pub(super) fn render_top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// page (its ancestors, then itself), each part clickable. On Linux, its
+    /// empty part moves the window and it ends with the window buttons (see
+    /// `window_frame`).
+    pub(super) fn render_top_bar(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let open_page = self.history.current_page();
         let mut breadcrumb_pages = self.workspace.ancestors(open_page);
         breadcrumb_pages.push(open_page);
@@ -333,7 +354,7 @@ impl Editor {
         }
 
         div()
-            .h(px(40.))
+            .h(px(theme::TOP_BAR_HEIGHT))
             .flex_none()
             .flex()
             .items_center()
@@ -357,6 +378,12 @@ impl Editor {
             ))
             .child(div().w(px(8.)))
             .children(breadcrumb)
+            .child(
+                window_frame::drag_area("top-bar-drag-area", window, cx)
+                    .flex_1()
+                    .h_full(),
+            )
+            .children(window_frame::window_buttons(window))
     }
 
     /// A back or forward arrow, greyed out when there is nowhere to go.

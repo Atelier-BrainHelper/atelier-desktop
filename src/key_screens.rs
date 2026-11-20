@@ -17,13 +17,13 @@ use atelier_core::{
     RecoveryPhrase, StoreError, Workspace,
 };
 use gpui::{
-    ClipboardItem, Context, FocusHandle, Focusable, FontWeight, KeyDownEvent, Render, SharedString,
-    Window, div, prelude::*, px,
+    App, ClipboardItem, Context, FocusHandle, Focusable, FontWeight, KeyDownEvent, Render,
+    SharedString, Window, div, prelude::*, px,
 };
 use zeroize::Zeroizing;
 
 use crate::startup::ready_to_show;
-use crate::theme;
+use crate::{theme, window_frame};
 
 // --- The phrase to keep ---------------------------------------------------------
 
@@ -71,7 +71,7 @@ impl RecoveryPhraseScreen {
 }
 
 impl Render for RecoveryPhraseScreen {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let word_grid =
             div()
                 .flex()
@@ -116,7 +116,7 @@ impl Render for RecoveryPhraseScreen {
                 cx.notify();
             }));
 
-        screen_frame()
+        let screen = screen_frame(window, cx)
             .child(title("Your recovery phrase"))
             .child(explanation(
                 "These 24 words open your workspace on another computer, or if this Mac's keychain is lost. \
@@ -140,7 +140,8 @@ impl Render for RecoveryPhraseScreen {
                         |screen, _, window, cx| screen.continue_to_workspace(window, cx),
                     )),
                 ),
-            )
+            );
+        window_frame::frame(screen, window)
     }
 }
 
@@ -279,7 +280,7 @@ impl Focusable for UnlockScreen {
 }
 
 impl Render for UnlockScreen {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (title_text, explanation_text, submit_label) = self.texts();
         let typed_words = self.typed.split_whitespace().count();
         let field_text: SharedString = if self.typed.is_empty() {
@@ -287,53 +288,53 @@ impl Render for UnlockScreen {
         } else {
             self.typed.to_string().into()
         };
-        screen_frame()
-            .track_focus(&self.focus_handle)
-            .on_key_down(cx.listener(Self::on_key_down))
-            .child(title(title_text))
-            .child(explanation(explanation_text))
-            .child(
-                div()
-                    .min_h(px(90.))
-                    .p(px(12.))
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(theme::border())
-                    .text_color(if self.typed.is_empty() {
-                        theme::placeholder()
-                    } else {
-                        theme::text()
-                    })
-                    .child(field_text),
-            )
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(theme::text_muted())
-                    .child(format!("{typed_words} of 24 words")),
-            )
-            .when_some(self.error.clone(), |screen, error| {
-                screen.child(
+        let screen =
+            screen_frame(window, cx)
+                .track_focus(&self.focus_handle)
+                .on_key_down(cx.listener(Self::on_key_down))
+                .child(title(title_text))
+                .child(explanation(explanation_text))
+                .child(
                     div()
-                        .text_size(px(13.))
-                        .text_color(theme::danger())
-                        .child(error),
+                        .min_h(px(90.))
+                        .p(px(12.))
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(theme::border())
+                        .text_color(if self.typed.is_empty() {
+                            theme::placeholder()
+                        } else {
+                            theme::text()
+                        })
+                        .child(field_text),
                 )
-            })
-            .child(
-                div()
-                    .flex()
-                    .gap(px(10.))
-                    .child(
-                        button("paste", "Paste", false)
-                            .on_click(cx.listener(|screen, _, _, cx| screen.paste(cx))),
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme::text_muted())
+                        .child(format!("{typed_words} of 24 words")),
+                )
+                .when_some(self.error.clone(), |screen, error| {
+                    screen.child(
+                        div()
+                            .text_size(px(13.))
+                            .text_color(theme::danger())
+                            .child(error),
                     )
-                    .child(
-                        button("submit", submit_label, true).on_click(
+                })
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(10.))
+                        .child(
+                            button("paste", "Paste", false)
+                                .on_click(cx.listener(|screen, _, _, cx| screen.paste(cx))),
+                        )
+                        .child(button("submit", submit_label, true).on_click(
                             cx.listener(|screen, _, window, cx| screen.submit(window, cx)),
-                        ),
-                    ),
-            )
+                        )),
+                );
+        window_frame::frame(screen, window)
     }
 }
 
@@ -388,12 +389,12 @@ impl MissingDatabaseScreen {
 }
 
 impl Render for MissingDatabaseScreen {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let folder = self
             .missing
             .as_ref()
             .map(|missing| missing.folder().to_path_buf());
-        screen_frame()
+        let screen = screen_frame(window, cx)
             .child(title("The pages of this workspace are missing"))
             .child(explanation(
                 "The file that holds your pages (workspace.db) isn't in the workspace folder: \
@@ -415,7 +416,7 @@ impl Render for MissingDatabaseScreen {
                     .flex_wrap()
                     .gap(px(10.))
                     .when_some(folder, |buttons, folder| {
-                        buttons.child(button("show", "Show the folder in Finder", false).on_click(
+                        buttons.child(button("show", show_folder_label(), false).on_click(
                             move |_, _, cx| cx.reveal_path(&folder.join(KEYS_FILE_NAME)),
                         ))
                     })
@@ -434,7 +435,8 @@ impl Render for MissingDatabaseScreen {
                             screen.start_over(window, cx)
                         })),
                     ),
-            )
+            );
+        window_frame::frame(screen, window)
     }
 }
 
@@ -465,8 +467,13 @@ pub fn sentence(message: &str) -> String {
 
 // --- Shared pieces --------------------------------------------------------------
 
-fn screen_frame() -> gpui::Div {
-    div()
+/// The background and margins of every screen, with the window's title
+/// strip on Linux (see `window_frame`).
+fn screen_frame(window: &mut Window, cx: &mut App) -> gpui::Div {
+    let corners = window_frame::corner_radii(window);
+    window_frame::round_like_window(div(), corners)
+        .relative()
+        .children(window_frame::title_strip(window, cx))
         .size_full()
         .flex()
         .flex_col()
@@ -491,6 +498,16 @@ fn title(text: &'static str) -> impl IntoElement {
 
 fn explanation(text: &'static str) -> impl IntoElement {
     div().text_color(theme::text_muted()).child(text)
+}
+
+/// The label of the button that shows the workspace folder in the file
+/// manager, named after the one of the system.
+pub fn show_folder_label() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Show the folder in Finder"
+    } else {
+        "Show the folder"
+    }
 }
 
 /// A button: filled with the accent color when `primary`, outlined

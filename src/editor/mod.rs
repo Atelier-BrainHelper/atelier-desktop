@@ -68,6 +68,7 @@ use gpui::{
 use crate::navigation::NavigationHistory;
 use crate::perf;
 use crate::theme;
+use crate::window_frame;
 use block_drag::BlockDrag;
 use block_selection::{BlockSelection, Marquee};
 use text_field::FieldKey;
@@ -2752,11 +2753,13 @@ impl Render for Editor {
         *self.block_layouts.borrow_mut() = vec![None; block_count];
         self.hidden_blocks = self.page().hidden_blocks();
         self.selected_blocks = self.selected_group().unwrap_or(0..0);
+        let window_corners = window_frame::corner_radii(window);
 
-        div()
+        let content = div()
             .size_full()
             .flex()
             .flex_row()
+            .map(|root| window_frame::round_like_window(root, window_corners))
             .bg(theme::background())
             .text_color(theme::text())
             .font_family(theme::UI_FONT_FAMILY)
@@ -2841,14 +2844,14 @@ impl Render for Editor {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .child(self.render_sidebar(cx))
+            .child(self.render_sidebar(window_corners, window, cx))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(self.render_top_bar(cx))
+                    .child(self.render_top_bar(window, cx))
                     .children(self.render_notice(cx))
                     .children(self.render_trash_bar(cx))
                     .child(
@@ -2869,7 +2872,8 @@ impl Render for Editor {
                     ),
             )
             .children(self.render_marquee())
-            .children(self.render_confirmation(cx))
+            .children(self.render_confirmation(window_corners, cx));
+        window_frame::frame(content, window)
     }
 }
 

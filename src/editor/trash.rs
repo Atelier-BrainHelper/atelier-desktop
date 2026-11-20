@@ -8,12 +8,12 @@
 
 use atelier_core::{DocumentId, EditKind};
 use gpui::{
-    AnyElement, Context, CursorStyle, FontWeight, MouseButton, SharedString, anchored, deferred,
-    div, prelude::*, px,
+    AnyElement, Context, Corners, CursorStyle, FontWeight, MouseButton, Pixels, SharedString,
+    anchored, deferred, div, prelude::*, px,
 };
 
 use super::{Editor, displayed_icon, displayed_title};
-use crate::theme;
+use crate::{theme, window_frame};
 
 /// A deletion for good, waiting for the user to confirm it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -393,9 +393,19 @@ impl Editor {
     }
 
     /// The confirmation window, over everything, when a deletion for good
-    /// waits for a yes.
-    pub(super) fn render_confirmation(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// waits for a yes. Its veil covers the whole window, so it is rounded
+    /// like the window's corners (`window_corners`, see `window_frame`).
+    pub(super) fn render_confirmation(
+        &self,
+        window_corners: Corners<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let confirmation = self.confirmation?;
+        let undo_keys = if cfg!(target_os = "macos") {
+            "⌘Z"
+        } else {
+            "Ctrl+Z"
+        };
         let (question, details) = match confirmation {
             Confirmation::DeleteForever(page_id) => {
                 let title = self
@@ -404,12 +414,16 @@ impl Editor {
                     .map_or("", |info| info.title.as_str());
                 (
                     format!("Delete “{}” forever?", displayed_title(title)),
-                    "It is deleted with its sub-pages. ⌘Z can still bring it back until you quit Atelier.",
+                    format!(
+                        "It is deleted with its sub-pages. {undo_keys} can still bring it back until you quit Atelier."
+                    ),
                 )
             }
             Confirmation::EmptyTrash => (
                 "Empty the trash?".to_string(),
-                "Every page in the trash is deleted with its sub-pages. ⌘Z can still bring them back until you quit Atelier.",
+                format!(
+                    "Every page in the trash is deleted with its sub-pages. {undo_keys} can still bring them back until you quit Atelier."
+                ),
             ),
         };
         let button = |id: &'static str, label: &'static str| {
@@ -431,6 +445,7 @@ impl Editor {
                 .flex()
                 .items_center()
                 .justify_center()
+                .map(|veil| window_frame::round_like_window(veil, window_corners))
                 .bg(theme::backdrop())
                 .child(
                     div()

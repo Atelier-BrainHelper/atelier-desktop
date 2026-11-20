@@ -120,6 +120,28 @@ pub fn callout_background() -> Hsla {
     rgb(0xf1f1ef).into()
 }
 
+/// The thin line around the window, when the app draws its frame (Linux,
+/// see the `window_frame` module).
+pub fn window_border() -> Hsla {
+    rgba(0x0000001f).into()
+}
+
+/// The shadow around the window, when the app draws its frame.
+pub fn window_shadow() -> Hsla {
+    rgba(0x00000040).into()
+}
+
+/// Background of the minimize, maximize and close buttons, when the app
+/// draws them (Linux): a light grey disc, as in GNOME.
+pub fn window_button() -> Hsla {
+    rgba(0x37352f14).into()
+}
+
+/// Background of a hovered window button.
+pub fn window_button_hover() -> Hsla {
+    rgba(0x37352f29).into()
+}
+
 /// Background and text colors of a select, multi-select or status option,
 /// Notion's light palette.
 pub fn option_colors(color: OptionColor) -> (Hsla, Hsla) {
@@ -145,6 +167,17 @@ pub const DATABASE_SIDE_PADDING: f32 = 96.;
 pub const PAGE_WIDTH: f32 = 708.;
 /// Width of the sidebar in pixels.
 pub const SIDEBAR_WIDTH: f32 = 248.;
+/// Height of the top bar (back and forward, breadcrumb), and of the empty
+/// band at the top of the sidebar that leaves room for the macOS window
+/// buttons.
+pub const TOP_BAR_HEIGHT: f32 = 40.;
+/// Width of the shadow around the window, when the app draws its frame
+/// (Linux). The mouse resizes the window from this margin.
+pub const WINDOW_SHADOW_SIZE: f32 = 12.;
+/// Rounding of the window's corners, when the app draws its frame.
+pub const WINDOW_CORNER_RADIUS: f32 = 10.;
+/// Diameter of the minimize, maximize and close buttons (Linux).
+pub const WINDOW_BUTTON_SIZE: f32 = 24.;
 /// Width of the left gutter holding bullets, numbers and checkboxes.
 pub const MARKER_WIDTH: f32 = 26.;
 

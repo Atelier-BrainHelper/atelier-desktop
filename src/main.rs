@@ -11,7 +11,8 @@
 //! - [`key_screens`]: the recovery phrase to keep, or to type;
 //! - [`sample`]: the welcome pages, and big generated workspaces;
 //! - [`perf`]: timings printed with `--timings`;
-//! - [`fonts`]: the fonts shipped with the app.
+//! - [`fonts`]: the fonts shipped with the app;
+//! - [`window_frame`]: the window's shadow, edges and buttons on Linux.
 //!
 //! The editing rules themselves live in `atelier-core` (the core repository,
 //! next to this one).
@@ -24,6 +25,7 @@ mod perf;
 mod sample;
 mod startup;
 mod theme;
+mod window_frame;
 
 use atelier_core::{DocumentId, Workspace};
 use editor::Editor;
@@ -119,6 +121,9 @@ fn open_editor_window(workspace: Workspace, start_page: DocumentId, cx: &mut App
                     appears_transparent: true,
                     traffic_light_position: Some(point(px(14.), px(13.))),
                 }),
+                // On Linux, the app draws the window's frame (see
+                // `window_frame`).
+                window_decorations: window_frame::requested_decorations(),
                 window_min_size: Some(size(px(720.), px(480.))),
                 // Identifier used by Linux desktops (Wayland) to group
                 // windows and find the app icon.
@@ -163,6 +168,8 @@ fn open_small_window<V: Render + 'static>(
                     appears_transparent: true,
                     traffic_light_position: Some(point(px(14.), px(13.))),
                 }),
+                window_decorations: window_frame::requested_decorations(),
+                app_id: Some("atelier".into()),
                 ..Default::default()
             },
             build_view,
@@ -215,8 +222,11 @@ struct StartupMessage {
 }
 
 impl Render for StartupMessage {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let corners = window_frame::corner_radii(window);
+        let message = window_frame::round_like_window(div(), corners)
+            .relative()
+            .children(window_frame::title_strip(window, cx))
             .size_full()
             .flex()
             .flex_col()
@@ -255,7 +265,7 @@ impl Render for StartupMessage {
                                 .border_color(theme::border())
                                 .text_size(px(14.))
                                 .cursor_pointer()
-                                .child("Show the folder in Finder")
+                                .child(key_screens::show_folder_label())
                                 .on_click(move |_, _, cx| {
                                     cx.reveal_path(&folder.join(atelier_core::KEYS_FILE_NAME))
                                 }),
@@ -274,7 +284,8 @@ impl Render for StartupMessage {
                             .child("Quit")
                             .on_click(|_, _, cx| cx.quit()),
                     ),
-            )
+            );
+        window_frame::frame(message, window)
     }
 }
 
