@@ -115,6 +115,8 @@ actions!(
         SelectBlockUp,
         SelectBlockDown,
         DuplicateBlocks,
+        MoveBlocksUp,
+        MoveBlocksDown,
     ]
 );
 
@@ -197,6 +199,12 @@ pub fn bind_keys(cx: &mut App) {
         shortcut("shift-up", Box::new(SelectBlockUp)),
         shortcut("shift-down", Box::new(SelectBlockDown)),
         shortcut(&format!("{command_key}-d"), Box::new(DuplicateBlocks)),
+        // Moving blocks up and down, with their children, as in Notion.
+        shortcut(&format!("{command_key}-shift-up"), Box::new(MoveBlocksUp)),
+        shortcut(
+            &format!("{command_key}-shift-down"),
+            Box::new(MoveBlocksDown),
+        ),
         // "Turn into…": same shortcuts as Notion.
         shortcut(&format!("{command_key}-alt-0"), Box::new(TurnIntoText)),
         shortcut(&format!("{command_key}-alt-1"), Box::new(TurnIntoHeading1)),
@@ -2771,6 +2779,12 @@ impl Render for Editor {
             }))
             .on_action(cx.listener(|editor, _: &DuplicateBlocks, _, cx| {
                 editor.duplicate_blocks(cx);
+            }))
+            .on_action(cx.listener(|editor, _: &MoveBlocksUp, _, cx| {
+                editor.move_blocks_vertically(false, cx);
+            }))
+            .on_action(cx.listener(|editor, _: &MoveBlocksDown, _, cx| {
+                editor.move_blocks_vertically(true, cx);
             }))
             .on_action(cx.listener(Self::show_character_palette))
             .on_action(cx.listener(Self::go_back))

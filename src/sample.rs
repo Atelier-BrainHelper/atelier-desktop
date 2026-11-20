@@ -126,6 +126,10 @@ pub fn fill_welcome(workspace: &mut Workspace) -> DocumentId {
                 Bulleted,
                 "Drag the ⋮⋮ handle left of a block to move it; drag right to nest it",
             ),
+            (
+                Bulleted,
+                "⌘⇧↑ / ⌘⇧↓ move a block (or the selected ones) up or down",
+            ),
             (Bulleted, "⌘[ and ⌘] go back and forward between pages"),
             (
                 Bulleted,

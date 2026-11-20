@@ -19,7 +19,9 @@
 //!   the blocks it crosses are selected (a click there leaves the
 //!   selection).
 //!
-//! What it does: Up/Down move it, Shift+Up/Down extend it, Backspace and
+//! What it does: Up/Down move it, Shift+Up/Down extend it, Cmd+Shift+Up
+//! and Cmd+Shift+Down move the blocks themselves (also without a selection:
+//! then the cursor's block moves, and the cursor with it), Backspace and
 //! Delete delete the blocks, Tab and Shift+Tab nest them, Cmd+D duplicates
 //! them, Cmd+Option+0…7 turn them into another type, Cmd+C and Cmd+X copy
 //! their text. Enter goes back to editing at the end of the selection;
@@ -230,6 +232,38 @@ impl Editor {
         self.start_undo_step(EditKind::Other);
         if let Some(copies) = self.edit_page(|page| page.duplicate_blocks(group)) {
             self.select_blocks(copies.start, copies.end - 1, cx);
+        }
+    }
+
+    /// Cmd+Shift+Up or Cmd+Shift+Down: moves the selected blocks, or the
+    /// cursor's block, above the previous sibling or below the next one,
+    /// with their children (rules in the core: `Page::move_blocks_up`). The
+    /// selection or the cursor follows the blocks.
+    pub(super) fn move_blocks_vertically(&mut self, moving_down: bool, cx: &mut Context<Self>) {
+        if self.has_focused_field() {
+            return;
+        }
+        let selected_group = self.selected_group();
+        let caret = self.caret;
+        let group = match &selected_group {
+            Some(group) => group.clone(),
+            None => self.page().group_between(caret.block, caret.block),
+        };
+        self.start_undo_step(EditKind::Other);
+        let moved = self.edit_page(|page| {
+            if moving_down {
+                page.move_blocks_down(group.clone())
+            } else {
+                page.move_blocks_up(group.clone())
+            }
+        });
+        let Some(moved) = moved else {
+            return;
+        };
+        match selected_group {
+            Some(_) => self.select_blocks(moved.start, moved.end - 1, cx),
+            // The cursor's block leads its group: it is the group's first.
+            None => self.set_caret(Caret::new(moved.start, caret.offset), cx),
         }
     }
 
@@ -632,6 +666,38 @@ mod tests {
             );
         });
         assert_eq!(outline(&editor, cx).len(), 5, "Enter added no block");
+    }
+
+    #[gpui::test]
+    fn cmd_shift_up_moves_the_cursor_block_and_the_cursor_follows(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(3, 1));
+        cx.simulate_keystrokes("cmd-shift-up");
+        assert_eq!(texts(outline(&editor, cx)), ["T", "b", "a", "a1", "c"]);
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.caret, Caret::new(1, 1));
+            assert_eq!(editor.block_selection, None);
+        });
+    }
+
+    #[gpui::test]
+    fn cmd_shift_down_moves_the_selected_blocks_and_keeps_them_selected(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
+        let before = outline(&editor, cx);
+        cx.simulate_keystrokes("escape cmd-shift-down");
+        assert_eq!(texts(outline(&editor, cx)), ["T", "b", "a", "a1", "c"]);
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.selected_group(), Some(2..4), "\"a\" and its child");
+        });
+        cx.simulate_keystrokes("cmd-z");
+        assert_eq!(outline(&editor, cx), before, "one undo step");
+    }
+
+    #[gpui::test]
+    fn cmd_shift_up_on_the_first_block_does_nothing(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
+        let before = outline(&editor, cx);
+        cx.simulate_keystrokes("cmd-shift-up");
+        assert_eq!(outline(&editor, cx), before);
     }
 
     #[gpui::test]
