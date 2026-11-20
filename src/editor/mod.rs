@@ -2208,11 +2208,7 @@ impl Editor {
             (block.text.clone().into(), theme::text())
         };
 
-        let mut block_font = font(if kind == BlockKind::Code {
-            theme::CODE_FONT_FAMILY
-        } else {
-            theme::UI_FONT_FAMILY
-        });
+        let mut block_font = font(theme::block_font_family(kind, block.font));
         block_font.weight = metrics.weight;
         let shows_real_text = has_caret && !block.text.is_empty();
         // The placeholder of an empty block has no styles.

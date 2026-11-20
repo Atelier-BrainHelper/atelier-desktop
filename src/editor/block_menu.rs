@@ -1,12 +1,12 @@
 //! The block menu, as in Notion: a click on a block's ⋮⋮ handle, or a
 //! right-click on the block, selects it (or keeps the selection it belongs
 //! to) and opens a menu of what can be done to the selected blocks:
-//! "Turn into" (a second page listing the block types), "Duplicate",
-//! "Copy" and "Delete".
+//! "Turn into" (a second page listing the block types), "Font" (a page
+//! listing the fonts), "Duplicate", "Copy" and "Delete".
 //!
 //! The menu is driven by the mouse or the keyboard: Up and Down move the
-//! highlight, Enter (or Right on "Turn into") picks, Left goes back from the
-//! list of types, Escape closes. What each action does is the core's job
+//! highlight, Enter (or Right on "Turn into" and "Font") picks, Left goes
+//! back from a list, Escape closes. What each action does is the core's job
 //! (`Page::turn_blocks_into`, `duplicate_blocks`, `delete_blocks`), called
 //! through the block selection's own functions.
 //!
@@ -14,7 +14,7 @@
 //! apart from how it is drawn ([`Editor::render_block_menu`]), so the look
 //! can change without touching the behavior.
 
-use atelier_core::BlockKind;
+use atelier_core::{BlockFont, BlockKind, EditKind};
 use gpui::{
     AnyElement, Context, MouseButton, Pixels, Point, SharedString, Window, anchored, deferred, div,
     prelude::*, px,
@@ -35,19 +35,33 @@ pub(super) struct BlockMenu {
     pub(super) highlighted: usize,
 }
 
-/// The two pages of the block menu.
+/// The pages of the block menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum BlockMenuPage {
     /// The actions ([`BlockMenuAction`]).
     Main,
     /// The block types of "Turn into" ([`turn_into_kinds`]).
     TurnInto,
+    /// The fonts ([`BlockFont::ALL`]).
+    Font,
+}
+
+impl BlockMenuPage {
+    /// How many lines the page has.
+    fn line_count(self) -> usize {
+        match self {
+            BlockMenuPage::Main => BlockMenuAction::ALL.len(),
+            BlockMenuPage::TurnInto => turn_into_kinds().len(),
+            BlockMenuPage::Font => BlockFont::ALL.len(),
+        }
+    }
 }
 
 /// One line of the main page of the block menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum BlockMenuAction {
     TurnInto,
+    Font,
     Duplicate,
     Copy,
     Delete,
@@ -55,8 +69,9 @@ pub(super) enum BlockMenuAction {
 
 impl BlockMenuAction {
     /// The lines of the main page, in order.
-    pub(super) const ALL: [BlockMenuAction; 4] = [
+    pub(super) const ALL: [BlockMenuAction; 5] = [
         BlockMenuAction::TurnInto,
+        BlockMenuAction::Font,
         BlockMenuAction::Duplicate,
         BlockMenuAction::Copy,
         BlockMenuAction::Delete,
@@ -65,6 +80,7 @@ impl BlockMenuAction {
     fn label(self) -> &'static str {
         match self {
             BlockMenuAction::TurnInto => "Turn into",
+            BlockMenuAction::Font => "Font",
             BlockMenuAction::Duplicate => "Duplicate",
             BlockMenuAction::Copy => "Copy",
             BlockMenuAction::Delete => "Delete",
@@ -75,7 +91,7 @@ impl BlockMenuAction {
     fn shortcut_hint(self) -> &'static str {
         let mac = cfg!(target_os = "macos");
         match self {
-            BlockMenuAction::TurnInto => "›",
+            BlockMenuAction::TurnInto | BlockMenuAction::Font => "›",
             BlockMenuAction::Duplicate if mac => "⌘D",
             BlockMenuAction::Duplicate => "Ctrl+D",
             BlockMenuAction::Copy if mac => "⌘C",
@@ -84,9 +100,19 @@ impl BlockMenuAction {
         }
     }
 
+    /// The page this line opens, for "Turn into" and "Font".
+    fn opened_page(self) -> Option<BlockMenuPage> {
+        match self {
+            BlockMenuAction::TurnInto => Some(BlockMenuPage::TurnInto),
+            BlockMenuAction::Font => Some(BlockMenuPage::Font),
+            _ => None,
+        }
+    }
+
     fn id(self) -> &'static str {
         match self {
             BlockMenuAction::TurnInto => "block-menu-turn-into",
+            BlockMenuAction::Font => "block-menu-font",
             BlockMenuAction::Duplicate => "block-menu-duplicate",
             BlockMenuAction::Copy => "block-menu-copy",
             BlockMenuAction::Delete => "block-menu-delete",
@@ -161,10 +187,7 @@ impl Editor {
         let Some(menu) = &mut self.block_menu else {
             return false;
         };
-        let line_count = match menu.page {
-            BlockMenuPage::Main => BlockMenuAction::ALL.len(),
-            BlockMenuPage::TurnInto => turn_into_kinds().len(),
-        };
+        let line_count = menu.page.line_count();
         menu.highlighted = if moving_down {
             (menu.highlighted + 1).min(line_count - 1)
         } else {
@@ -187,25 +210,27 @@ impl Editor {
             BlockMenuPage::TurnInto => {
                 self.turn_selection_into(turn_into_kinds()[menu.highlighted], cx);
             }
+            BlockMenuPage::Font => self.set_selection_font(BlockFont::ALL[menu.highlighted], cx),
         }
         true
     }
 
-    /// Right on "Turn into" opens its list; Left on the list goes back.
-    /// Returns `false` when the menu isn't open (the arrows then move the
-    /// cursor as usual).
+    /// Right on "Turn into" or "Font" opens its list; Left on a list goes
+    /// back. Returns `false` when the menu isn't open (the arrows then move
+    /// the cursor as usual).
     pub(super) fn switch_block_menu_page(&mut self, forward: bool, cx: &mut Context<Self>) -> bool {
         let Some(menu) = &mut self.block_menu else {
             return false;
         };
-        let on_turn_into =
-            BlockMenuAction::ALL.get(menu.highlighted) == Some(&BlockMenuAction::TurnInto);
-        match (menu.page, forward) {
-            (BlockMenuPage::Main, true) if on_turn_into => {
-                menu.page = BlockMenuPage::TurnInto;
+        let opened_page = BlockMenuAction::ALL
+            .get(menu.highlighted)
+            .and_then(|action| action.opened_page());
+        match (menu.page, forward, opened_page) {
+            (BlockMenuPage::Main, true, Some(page)) => {
+                menu.page = page;
                 menu.highlighted = 0;
             }
-            (BlockMenuPage::TurnInto, false) => {
+            (BlockMenuPage::TurnInto | BlockMenuPage::Font, false, _) => {
                 menu.page = BlockMenuPage::Main;
                 menu.highlighted = 0;
             }
@@ -219,14 +244,15 @@ impl Editor {
 
     /// Runs an action of the main page on the selected blocks.
     fn run_block_menu_action(&mut self, action: BlockMenuAction, cx: &mut Context<Self>) {
-        match action {
-            BlockMenuAction::TurnInto => {
-                if let Some(menu) = &mut self.block_menu {
-                    menu.page = BlockMenuPage::TurnInto;
-                    menu.highlighted = 0;
-                }
-                return cx.notify();
+        if let Some(page) = action.opened_page() {
+            if let Some(menu) = &mut self.block_menu {
+                menu.page = page;
+                menu.highlighted = 0;
             }
+            return cx.notify();
+        }
+        match action {
+            BlockMenuAction::TurnInto | BlockMenuAction::Font => {}
             BlockMenuAction::Duplicate => self.duplicate_blocks(cx),
             BlockMenuAction::Copy => {
                 self.copy_selected_blocks(cx);
@@ -236,6 +262,27 @@ impl Editor {
             }
         }
         self.close_block_menu(cx);
+    }
+
+    /// Draws the selected blocks in `font`, and closes the menu.
+    fn set_selection_font(&mut self, font: BlockFont, cx: &mut Context<Self>) {
+        if let Some(group) = self.selected_group() {
+            self.start_undo_step(EditKind::Other);
+            self.edit_page(|page| page.set_font(group, font));
+        }
+        self.close_block_menu(cx);
+    }
+
+    /// The font of all the selected blocks, if they share one (its line in
+    /// the "Font" page is ticked).
+    fn selection_font(&self) -> Option<BlockFont> {
+        let group = self.selected_group()?;
+        let mut fonts = self.page().blocks[group]
+            .iter()
+            .filter(|block| block.kind.has_text())
+            .map(|block| block.font);
+        let first = fonts.next()?;
+        fonts.all(|font| font == first).then_some(first)
     }
 
     /// Turns the selected blocks into `kind`, and closes the menu.
@@ -287,19 +334,46 @@ impl Editor {
                     .into_any_element()
                 })
                 .collect(),
+            BlockMenuPage::Font => {
+                let current_font = self.selection_font();
+                BlockFont::ALL
+                    .into_iter()
+                    .enumerate()
+                    .map(|(line_index, font)| {
+                        let tick = if current_font == Some(font) {
+                            "✓"
+                        } else {
+                            ""
+                        };
+                        block_menu_line(
+                            ("block-menu-font-choice", line_index),
+                            font.label(),
+                            tick,
+                            menu.highlighted == line_index,
+                        )
+                        .debug_selector(move || format!("block-menu-font-{line_index}"))
+                        .on_click(cx.listener(move |editor, _, _, cx| {
+                            editor.set_selection_font(font, cx);
+                        }))
+                        .into_any_element()
+                    })
+                    .collect()
+            }
         };
-        let title = match menu.page {
+        let back_label = match menu.page {
             BlockMenuPage::Main => None,
-            BlockMenuPage::TurnInto => Some(
-                menu_line("block-menu-back")
-                    .text_size(px(12.))
-                    .text_color(theme::text_muted())
-                    .child("‹ Turn into")
-                    .on_click(cx.listener(|editor, _, _, cx| {
-                        editor.switch_block_menu_page(false, cx);
-                    })),
-            ),
+            BlockMenuPage::TurnInto => Some("‹ Turn into"),
+            BlockMenuPage::Font => Some("‹ Font"),
         };
+        let title = back_label.map(|label| {
+            menu_line("block-menu-back")
+                .text_size(px(12.))
+                .text_color(theme::text_muted())
+                .child(label)
+                .on_click(cx.listener(|editor, _, _, cx| {
+                    editor.switch_block_menu_page(false, cx);
+                }))
+        });
         Some(
             deferred(
                 anchored()
@@ -352,7 +426,7 @@ fn block_menu_line(
 
 #[cfg(test)]
 mod tests {
-    use atelier_core::{BlockKind, Caret};
+    use atelier_core::{BlockFont, BlockKind, Caret};
     use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
 
     use super::*;
@@ -503,6 +577,73 @@ mod tests {
             texts(&editor, cx),
             ["T", "a", "a1", "b", "c"],
             "nothing else changed"
+        );
+    }
+
+    fn fonts(editor: &gpui::Entity<Editor>, cx: &mut VisualTestContext) -> Vec<BlockFont> {
+        editor.read_with(cx, |editor, _| {
+            editor
+                .page()
+                .blocks
+                .iter()
+                .map(|block| block.font)
+                .collect()
+        })
+    }
+
+    #[gpui::test]
+    fn font_in_the_menu_draws_the_selected_blocks_in_serif(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(4, 0));
+        click_handle(&editor, 1, cx);
+        click("block-menu-font", cx);
+        assert_eq!(menu_page(&editor, cx), Some(BlockMenuPage::Font));
+        click("block-menu-font-1", cx);
+        assert_eq!(
+            fonts(&editor, cx),
+            [
+                BlockFont::Sans,
+                BlockFont::Serif,
+                BlockFont::Serif,
+                BlockFont::Sans,
+                BlockFont::Sans
+            ],
+            "\"a\" and its child"
+        );
+        assert_eq!(menu_page(&editor, cx), None);
+        cx.simulate_keystrokes("secondary-z");
+        assert_eq!(fonts(&editor, cx), [BlockFont::Sans; 5], "one undo step");
+    }
+
+    #[gpui::test]
+    fn the_font_page_works_with_the_keyboard_and_ticks_the_current_font(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(4, 0));
+        click_handle(&editor, 3, cx);
+        // "Font" is the second line.
+        cx.simulate_keystrokes("down right");
+        assert_eq!(menu_page(&editor, cx), Some(BlockMenuPage::Font));
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.selection_font(), Some(BlockFont::Sans));
+        });
+        cx.simulate_keystrokes("down enter");
+        assert_eq!(fonts(&editor, cx)[3], BlockFont::Serif);
+    }
+
+    #[test]
+    fn code_keeps_its_fixed_width_font_whatever_the_block_font() {
+        use crate::theme::{
+            CODE_FONT_FAMILY, SERIF_FONT_FAMILY, UI_FONT_FAMILY, block_font_family,
+        };
+        assert_eq!(
+            block_font_family(BlockKind::Paragraph, BlockFont::Serif),
+            SERIF_FONT_FAMILY
+        );
+        assert_eq!(
+            block_font_family(BlockKind::Heading1, BlockFont::Sans),
+            UI_FONT_FAMILY
+        );
+        assert_eq!(
+            block_font_family(BlockKind::Code, BlockFont::Serif),
+            CODE_FONT_FAMILY
         );
     }
 

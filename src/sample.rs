@@ -150,6 +150,10 @@ pub fn fill_welcome(workspace: &mut Workspace) -> DocumentId {
                 Bulleted,
                 "Type **bold**, *italic*, ~~strikethrough~~ or `code`; ⌘K links the selected text",
             ),
+            (
+                Bulleted,
+                "Block menu › Font › Serif draws a block in a serif font",
+            ),
             (Bulleted, "⌘[ and ⌘] go back and forward between pages"),
             (
                 Bulleted,

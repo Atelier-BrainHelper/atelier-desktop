@@ -5,12 +5,26 @@
 //! The palette is deliberately close to Notion's: warm dark grey text on
 //! white, and one blue accent.
 
-use atelier_core::{BlockKind, OptionColor};
+use atelier_core::{BlockFont, BlockKind, OptionColor};
 use gpui::{FontWeight, Hsla, Pixels, px, rgb, rgba};
 
 /// The font of the whole interface and of page text, shipped with the app
 /// (see the `fonts` module).
 pub const UI_FONT_FAMILY: &str = "Inter";
+
+/// Serif font a block can be drawn in (the block menu's "Font"), shipped
+/// with the app like Inter (see `fonts`).
+pub const SERIF_FONT_FAMILY: &str = "Source Serif 4";
+
+/// The font family of a block's text: fixed-width for code, whatever the
+/// block's font, otherwise the block's own.
+pub fn block_font_family(kind: BlockKind, font: BlockFont) -> &'static str {
+    match (kind, font) {
+        (BlockKind::Code, _) => CODE_FONT_FAMILY,
+        (_, BlockFont::Serif) => SERIF_FONT_FAMILY,
+        (_, BlockFont::Sans) => UI_FONT_FAMILY,
+    }
+}
 
 /// Fixed-width font of code blocks: the system's own until a monospace font
 /// is chosen and shipped with the app, like Inter.
