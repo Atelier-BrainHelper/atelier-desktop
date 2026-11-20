@@ -9,7 +9,9 @@
 //! - Typing `@` (at the start of the text or after a space) opens a menu of
 //!   pages, filtered by what is typed after it; Enter or a click puts the
 //!   mention in place of `@query`.
-//! - A click on a mention opens its page.
+//! - A click on a mention opens its page. A page in the trash is drawn
+//!   "@Deleted page"; one deleted for good has no mentions left (the core
+//!   removes them).
 //! - Under the last block, "Backlinks" lists the pages that mention the
 //!   open page.
 
@@ -137,11 +139,14 @@ pub(super) struct MentionMenu {
 
 impl Editor {
     /// The name a mention of `page` shows after its `@`: the page's title,
-    /// or "Deleted page" once the page is deleted for good.
+    /// or "Deleted page" while the page is in the trash (restoring it
+    /// brings its name back; deleting it for good removes its mentions).
     pub(super) fn mention_title(&self, page: DocumentId) -> String {
         match self.workspace.info(page) {
-            Some(info) => displayed_title(&info.title).to_string(),
-            None => "Deleted page".to_string(),
+            Some(info) if !self.workspace.is_in_trash(page) => {
+                displayed_title(&info.title).to_string()
+            }
+            _ => "Deleted page".to_string(),
         }
     }
 
@@ -623,6 +628,29 @@ mod ui_tests {
                 .workspace
                 .edit_page(kyoto, |page| page.replace_text(0, 5..5, "-fu"));
             assert_eq!(editor.displayed_text(1).text, "@Kyoto-fu");
+        });
+    }
+
+    #[gpui::test]
+    fn a_page_in_the_trash_is_mentioned_as_deleted_until_restored(cx: &mut TestAppContext) {
+        let (editor, cx, kyoto) = journal(cx);
+        mention_kyoto(&editor, cx);
+        editor.update(cx, |editor, _| {
+            editor.workspace.move_to_trash(kyoto).unwrap();
+            assert_eq!(editor.displayed_text(1).text, "@Deleted page");
+            editor.workspace.restore(kyoto).unwrap();
+            assert_eq!(editor.displayed_text(1).text, "@Kyoto");
+        });
+    }
+
+    #[gpui::test]
+    fn a_page_deleted_for_good_leaves_no_mention(cx: &mut TestAppContext) {
+        let (editor, cx, kyoto) = journal(cx);
+        mention_kyoto(&editor, cx);
+        editor.update(cx, |editor, _| {
+            editor.workspace.move_to_trash(kyoto).unwrap();
+            editor.workspace.empty_trash();
+            assert_eq!(editor.displayed_text(1).text, "");
         });
     }
 
