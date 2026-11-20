@@ -27,6 +27,13 @@ unicode-segmentation = "1.12"
 # OR Apache-2.0.
 zeroize = "1.9.1"
 
+# On Linux, GPUI only opens windows with a window system enabled: Wayland
+# (most recent desktops) and X11 (older ones, and apps under XWayland). The
+# same GPUI as above, with these two options turned on (approved on
+# 2026-11-20).
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "ba63a022c9a22ca66d68ef2a8f0bb9b5b0a9984d", features = ["wayland", "x11"] }
+
 [dev-dependencies]
 # Temporary folders for the tests of the startup (opening a workspace
 # folder). MIT OR Apache-2.0.
