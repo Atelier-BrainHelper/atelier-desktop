@@ -128,7 +128,9 @@ actions!(
 /// Registers the editor's keyboard shortcuts.
 ///
 /// Shortcuts use Cmd on macOS and Ctrl elsewhere; word-by-word movement and
-/// deletion use Option on macOS and Ctrl elsewhere. They only apply inside
+/// deletion use Option on macOS and Ctrl elsewhere. Since Ctrl+arrows move by
+/// word outside macOS, the start and end of a block are only reached with
+/// Home and End there (Cmd+arrows on macOS). They only apply inside
 /// the `"Editor"` key context (see [`Editor`]'s `render`).
 ///
 /// Shortcuts are written for a US (QWERTY) keyboard and adapted to the
@@ -180,16 +182,8 @@ pub fn bind_keys(cx: &mut App) {
         ),
         shortcut("home", Box::new(BlockStart)),
         shortcut("end", Box::new(BlockEnd)),
-        shortcut(&format!("{command_key}-left"), Box::new(BlockStart)),
-        shortcut(&format!("{command_key}-right"), Box::new(BlockEnd)),
-        shortcut(
-            &format!("{command_key}-shift-left"),
-            Box::new(SelectToBlockStart),
-        ),
-        shortcut(
-            &format!("{command_key}-shift-right"),
-            Box::new(SelectToBlockEnd),
-        ),
+        shortcut("shift-home", Box::new(SelectToBlockStart)),
+        shortcut("shift-end", Box::new(SelectToBlockEnd)),
         shortcut(&format!("{command_key}-a"), Box::new(SelectAll)),
         shortcut("enter", Box::new(Enter)),
         shortcut("escape", Box::new(Escape)),
@@ -219,17 +213,25 @@ pub fn bind_keys(cx: &mut App) {
         shortcut(&format!("{command_key}-alt-5"), Box::new(TurnIntoBulleted)),
         shortcut(&format!("{command_key}-alt-6"), Box::new(TurnIntoNumbered)),
         shortcut(&format!("{command_key}-alt-7"), Box::new(TurnIntoToggle)),
-        shortcut("ctrl-cmd-space", Box::new(ShowCharacterPalette)),
         // Back and forward between pages, as in Notion and web browsers.
         shortcut(&format!("{command_key}-["), Box::new(GoBack)),
         shortcut(&format!("{command_key}-]"), Box::new(GoForward)),
         shortcut(&format!("{command_key}-z"), Box::new(Undo)),
         shortcut(&format!("{command_key}-shift-z"), Box::new(Redo)),
     ];
-    // Cmd+Backspace deletes to the start of the block, as in every macOS
-    // text field. Elsewhere Ctrl+Backspace already deletes a word.
     if cfg!(target_os = "macos") {
-        bindings.push(shortcut("cmd-backspace", Box::new(DeleteToBlockStart)));
+        bindings.extend([
+            // Cmd+arrows go to the start or end of the block, and
+            // Cmd+Backspace deletes to its start, as in every macOS text
+            // field. Elsewhere Ctrl+arrows and Ctrl+Backspace already work
+            // by word, and Home and End do the rest.
+            shortcut("cmd-left", Box::new(BlockStart)),
+            shortcut("cmd-right", Box::new(BlockEnd)),
+            shortcut("cmd-shift-left", Box::new(SelectToBlockStart)),
+            shortcut("cmd-shift-right", Box::new(SelectToBlockEnd)),
+            shortcut("cmd-backspace", Box::new(DeleteToBlockStart)),
+            shortcut("ctrl-cmd-space", Box::new(ShowCharacterPalette)),
+        ]);
     } else {
         // Ctrl+Y is the usual Redo on Windows and Linux.
         bindings.push(shortcut("ctrl-y", Box::new(Redo)));
@@ -2868,5 +2870,52 @@ impl Render for Editor {
             )
             .children(self.render_marquee())
             .children(self.render_confirmation(cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use atelier_core::{BlockKind, Caret};
+    use gpui::TestAppContext;
+
+    use crate::editor::test_support::open_editor;
+
+    const PAGE: &[(BlockKind, &str, usize)] = &[
+        (BlockKind::Title, "T", 0),
+        (BlockKind::Paragraph, "one two three", 0),
+    ];
+
+    /// The word key is Option on macOS and Ctrl elsewhere.
+    const WORD_KEY: &str = if cfg!(target_os = "macos") {
+        "alt"
+    } else {
+        "ctrl"
+    };
+
+    #[gpui::test]
+    fn the_word_key_with_arrows_moves_by_word(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 5));
+        cx.simulate_keystrokes(&format!("{WORD_KEY}-right"));
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.caret, Caret::new(1, 7), "end of \"two\"");
+        });
+        cx.simulate_keystrokes(&format!("{WORD_KEY}-left {WORD_KEY}-left"));
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.caret, Caret::new(1, 0), "start of \"one\"");
+        });
+    }
+
+    #[gpui::test]
+    fn home_and_end_go_to_the_start_and_end_of_the_block(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 5));
+        cx.simulate_keystrokes("end");
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.caret, Caret::new(1, 13));
+        });
+        cx.simulate_keystrokes("shift-home");
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.caret, Caret::new(1, 0));
+            assert_eq!(editor.selected_range(), 0..13);
+        });
     }
 }

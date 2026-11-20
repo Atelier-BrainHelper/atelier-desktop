@@ -290,7 +290,7 @@ mod tests {
                 "the moved blocks stay selected"
             );
         });
-        cx.simulate_keystrokes("cmd-z");
+        cx.simulate_keystrokes("secondary-z");
         assert_eq!(outline(&editor, cx), before, "one undo step");
     }
 

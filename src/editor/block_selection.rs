@@ -541,7 +541,7 @@ mod tests {
             assert_eq!(editor.block_selection, None);
             assert_eq!(editor.caret, Caret::new(0, 1), "end of the block above");
         });
-        cx.simulate_keystrokes("cmd-z");
+        cx.simulate_keystrokes("secondary-z");
         assert_eq!(outline(&editor, cx), before);
     }
 
@@ -588,7 +588,7 @@ mod tests {
     #[gpui::test]
     fn cmd_d_duplicates_and_selects_the_copies(cx: &mut TestAppContext) {
         let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
-        cx.simulate_keystrokes("escape cmd-d");
+        cx.simulate_keystrokes("escape secondary-d");
         assert_eq!(
             texts(outline(&editor, cx)),
             ["T", "a", "a1", "a", "a1", "b", "c"]
@@ -601,14 +601,14 @@ mod tests {
     #[gpui::test]
     fn cmd_d_without_a_selection_duplicates_the_cursor_block(cx: &mut TestAppContext) {
         let (editor, cx) = open_editor(cx, PAGE, Caret::new(3, 0));
-        cx.simulate_keystrokes("cmd-d");
+        cx.simulate_keystrokes("secondary-d");
         assert_eq!(texts(outline(&editor, cx)), ["T", "a", "a1", "b", "b", "c"]);
     }
 
     #[gpui::test]
     fn turn_into_changes_every_selected_block(cx: &mut TestAppContext) {
         let (editor, cx) = open_editor(cx, PAGE, Caret::new(3, 0));
-        cx.simulate_keystrokes("shift-down cmd-alt-5");
+        cx.simulate_keystrokes("shift-down secondary-alt-5");
         editor.read_with(cx, |editor, _| {
             let kinds: Vec<BlockKind> = editor
                 .page()
@@ -638,8 +638,10 @@ mod tests {
             "shift-right",
             "alt-shift-left",
             "alt-shift-right",
-            "cmd-shift-left",
-            "cmd-shift-right",
+            "secondary-shift-left",
+            "secondary-shift-right",
+            "shift-home",
+            "shift-end",
         ] {
             cx.simulate_keystrokes(keys);
             editor.read_with(cx, |editor, _| {
@@ -671,7 +673,7 @@ mod tests {
     #[gpui::test]
     fn cmd_shift_up_moves_the_cursor_block_and_the_cursor_follows(cx: &mut TestAppContext) {
         let (editor, cx) = open_editor(cx, PAGE, Caret::new(3, 1));
-        cx.simulate_keystrokes("cmd-shift-up");
+        cx.simulate_keystrokes("secondary-shift-up");
         assert_eq!(texts(outline(&editor, cx)), ["T", "b", "a", "a1", "c"]);
         editor.read_with(cx, |editor, _| {
             assert_eq!(editor.caret, Caret::new(1, 1));
@@ -683,12 +685,12 @@ mod tests {
     fn cmd_shift_down_moves_the_selected_blocks_and_keeps_them_selected(cx: &mut TestAppContext) {
         let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
         let before = outline(&editor, cx);
-        cx.simulate_keystrokes("escape cmd-shift-down");
+        cx.simulate_keystrokes("escape secondary-shift-down");
         assert_eq!(texts(outline(&editor, cx)), ["T", "b", "a", "a1", "c"]);
         editor.read_with(cx, |editor, _| {
             assert_eq!(editor.selected_group(), Some(2..4), "\"a\" and its child");
         });
-        cx.simulate_keystrokes("cmd-z");
+        cx.simulate_keystrokes("secondary-z");
         assert_eq!(outline(&editor, cx), before, "one undo step");
     }
 
@@ -696,19 +698,19 @@ mod tests {
     fn cmd_shift_up_on_the_first_block_does_nothing(cx: &mut TestAppContext) {
         let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
         let before = outline(&editor, cx);
-        cx.simulate_keystrokes("cmd-shift-up");
+        cx.simulate_keystrokes("secondary-shift-up");
         assert_eq!(outline(&editor, cx), before);
     }
 
     #[gpui::test]
     fn a_second_cmd_a_selects_every_block(cx: &mut TestAppContext) {
         let (editor, cx) = open_editor(cx, PAGE, Caret::new(3, 0));
-        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_keystrokes("secondary-a");
         editor.read_with(cx, |editor, _| {
             assert_eq!(editor.block_selection, None);
             assert_eq!(editor.selected_range(), 0..1, "first the block's text");
         });
-        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_keystrokes("secondary-a");
         editor.read_with(cx, |editor, _| {
             assert_eq!(editor.selected_group(), Some(1..5))
         });
@@ -719,7 +721,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let (_editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
-        cx.simulate_keystrokes("shift-down cmd-c");
+        cx.simulate_keystrokes("shift-down secondary-c");
         let copied = cx
             .read_from_clipboard()
             .and_then(|item| item.text())
