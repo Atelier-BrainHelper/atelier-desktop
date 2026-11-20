@@ -146,6 +146,10 @@ pub fn fill_welcome(workspace: &mut Workspace) -> DocumentId {
                 Bulleted,
                 "⌘B bold, ⌘I italic, ⌘U underline, ⌘⇧S strikethrough, ⌘E inline code",
             ),
+            (
+                Bulleted,
+                "Type **bold**, *italic*, ~~strikethrough~~ or `code`; ⌘K links the selected text",
+            ),
             (Bulleted, "⌘[ and ⌘] go back and forward between pages"),
             (
                 Bulleted,

@@ -125,6 +125,11 @@ pub fn sidebar_selected() -> Hsla {
     rgba(0x37352f14).into()
 }
 
+/// Text of web links (Cmd+K): the accent color, underlined when drawn.
+pub fn link() -> Hsla {
+    accent()
+}
+
 /// Background of inline code (Cmd+E), as in Notion: a faint grey.
 pub fn inline_code_background() -> Hsla {
     rgba(0x8783781f).into()

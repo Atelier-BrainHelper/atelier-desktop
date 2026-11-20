@@ -24,6 +24,7 @@
 //! - `block_menu`: the menu of a ⋮⋮ click or a right-click on a block;
 //! - `notice`: the bar that shows errors (a page that can't be opened…);
 //! - `text_styles`: Cmd+B, Cmd+I, Cmd+U, Cmd+Shift+S and Cmd+E on text;
+//! - `link_editor`: web links (Cmd+K, pasting an address, Cmd+click);
 //! - `trash`: the trash panel, the bar of a trashed page, and the
 //!   confirmation before deleting for good;
 //! - `sidebar`: the sidebar and the top bar;
@@ -37,6 +38,7 @@ mod block_drag;
 mod block_menu;
 mod block_selection;
 mod cell_editing;
+mod link_editor;
 mod notice;
 mod property_menu;
 mod sidebar;
@@ -76,6 +78,7 @@ use crate::window_frame;
 use block_drag::BlockDrag;
 use block_menu::BlockMenu;
 use block_selection::{BlockSelection, Marquee};
+use link_editor::LinkEditor;
 use text_field::FieldKey;
 use trash::Confirmation;
 
@@ -133,6 +136,7 @@ actions!(
         ToggleUnderline,
         ToggleStrikethrough,
         ToggleInlineCode,
+        EditLink,
     ]
 );
 
@@ -218,6 +222,7 @@ pub fn bind_keys(cx: &mut App) {
             Box::new(ToggleStrikethrough),
         ),
         shortcut(&format!("{command_key}-e"), Box::new(ToggleInlineCode)),
+        shortcut(&format!("{command_key}-k"), Box::new(EditLink)),
         // Moving blocks up and down, with their children, as in Notion.
         shortcut(&format!("{command_key}-shift-up"), Box::new(MoveBlocksUp)),
         shortcut(
@@ -400,6 +405,8 @@ pub struct Editor {
     /// Styles turned on (`true`) or off for the next typed text, by a style
     /// shortcut with only a cursor; forgotten when the cursor moves.
     pending_styles: Vec<(TextStyle, bool)>,
+    /// The link field of Cmd+K, when open: it then receives the keyboard.
+    link_editor: Option<LinkEditor>,
     /// The message of the notice bar (an error), if any.
     notice: Option<SharedString>,
     /// Whether the trash panel (from the bottom of the sidebar) is open.
@@ -543,6 +550,7 @@ impl Editor {
             marquee: None,
             block_menu: None,
             pending_styles: Vec::new(),
+            link_editor: None,
             notice: None,
             trash_panel_open: false,
             confirmation: None,
@@ -1241,6 +1249,13 @@ impl Editor {
         let Some(clipboard) = cx.read_from_clipboard() else {
             return;
         };
+        // An address pasted over selected text makes it a link.
+        if clipboard.metadata().is_none()
+            && let Some(pasted_text) = clipboard.text()
+            && self.paste_link_over_selection(&pasted_text, cx)
+        {
+            return;
+        }
         // Blocks copied in Atelier come back exactly; text of several lines
         // is read as Markdown, one block per line; one line of text goes
         // inside the cursor's block.
@@ -1395,9 +1410,13 @@ impl Editor {
         self.apply_pending_styles(caret_block, range.start..caret_after_typing.offset);
         // Markdown shortcuts are checked after every insertion: the core only
         // reacts to an exact shortcut (`# `, `---`…) at the start of a paragraph.
-        let new_caret = self
+        let after_line_shortcut = self
             .edit_page(|page| page.apply_markdown_shortcut(caret_after_typing))
             .unwrap_or(caret_after_typing);
+        // `**bold**` and the other style markers, as soon as they close.
+        let new_caret = self
+            .edit_page(|page| page.apply_inline_shortcut(after_line_shortcut))
+            .unwrap_or(after_line_shortcut);
         // No `/` menu in the title, nor in code, where `/` is common.
         let typed_kind = self.page().blocks[new_caret.block].kind;
         if new_text == "/" && !matches!(typed_kind, BlockKind::Title | BlockKind::Code) {
@@ -1710,6 +1729,10 @@ impl Editor {
             return;
         }
         let clicked_offset = self.offset_at_position(block_index, event.position);
+        // Cmd+click (Ctrl+click) on a link opens it.
+        if event.modifiers.secondary(cx) && self.open_link_at(block_index, clicked_offset, cx) {
+            return;
+        }
         self.is_selecting = true;
         let text = &self.page().blocks[block_index].text;
         match event.click_count {
@@ -2597,6 +2620,9 @@ fn text_runs(
                     .any(|mark| mark.style == style && mark.range.contains(&run_start))
             };
             let is_code = has_style(TextStyle::Code);
+            let is_link = marks
+                .iter()
+                .any(|mark| mark.style.is_link() && mark.range.contains(&run_start));
             let mut run_font = font.clone();
             if has_style(TextStyle::Bold) {
                 // Bold, or heavier if the block already is (a heading).
@@ -2610,10 +2636,13 @@ fn text_runs(
             }
             let run_color = if is_code {
                 theme::inline_code_text()
+            } else if is_link {
+                theme::link()
             } else {
                 color
             };
-            let underlined = starts_inside(&marked_range) || has_style(TextStyle::Underline);
+            let underlined =
+                starts_inside(&marked_range) || has_style(TextStyle::Underline) || is_link;
             let struck = struck_through || has_style(TextStyle::Strikethrough);
             let background = if starts_inside(&selected_range) {
                 Some(theme::selection())
@@ -2969,6 +2998,9 @@ impl Render for Editor {
             .on_action(cx.listener(|editor, _: &ToggleInlineCode, _, cx| {
                 editor.toggle_text_style(TextStyle::Code, cx);
             }))
+            .on_action(cx.listener(|editor, _: &EditLink, _, cx| {
+                editor.open_link_editor(cx);
+            }))
             .on_action(cx.listener(|editor, _: &MoveBlocksUp, _, cx| {
                 editor.move_blocks_vertically(false, cx);
             }))
@@ -3034,6 +3066,7 @@ impl Render for Editor {
             )
             .children(self.render_marquee())
             .children(self.render_block_menu(cx))
+            .children(self.render_link_editor(cx))
             .children(self.render_confirmation(window_corners, cx));
         window_frame::frame(content, window)
     }
