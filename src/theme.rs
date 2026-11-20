@@ -150,6 +150,18 @@ pub fn mention() -> Hsla {
     text()
 }
 
+/// Text of inline equations (Cmd+Shift+E), drawn as their LaTeX source in
+/// the fixed-width font until they are rendered.
+pub fn equation_text() -> Hsla {
+    accent()
+}
+
+/// Background of inline equations: the inline code background, until the
+/// visual rework gives them their own.
+pub fn equation_background() -> Hsla {
+    inline_code_background()
+}
+
 /// Background of inline code (Cmd+E), as in Notion: a faint grey.
 pub fn inline_code_background() -> Hsla {
     rgba(0x8783781f).into()

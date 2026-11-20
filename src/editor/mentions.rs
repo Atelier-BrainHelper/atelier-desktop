@@ -1,10 +1,8 @@
 //! Mentions of pages in the text (`@Page`, ADR 0013 step 3).
 //!
-//! The core stores a mention as one character (`MENTION_CHARACTER`) with a
-//! mark naming the page. The editor draws it as `@` and the page's current
-//! title, so a renamed page shows its new name everywhere. The drawn text
-//! is then longer than the stored one: [`DisplayedText`] converts offsets
-//! between the two, for the cursor, clicks, the selection and the IME.
+//! A mention is an inline object (see `inline_objects`): drawn as `@` and
+//! the page's current title, so a renamed page shows its new name
+//! everywhere.
 //!
 //! - Typing `@` (at the start of the text or after a space) opens a menu of
 //!   pages, filtered by what is typed after it; Enter or a click puts the
@@ -15,10 +13,8 @@
 //! - Under the last block, "Backlinks" lists the pages that mention the
 //!   open page.
 
-use std::ops::Range;
-
-use atelier_core::{Block, Caret, DocumentId, EditKind, TextMark};
-use gpui::{AnyElement, Context, CursorStyle, FontWeight, Pixels, Point, div, prelude::*, px};
+use atelier_core::{Caret, DocumentId, EditKind};
+use gpui::{AnyElement, Context, CursorStyle, FontWeight, div, prelude::*, px};
 
 use super::{Editor, displayed_icon, displayed_title};
 use crate::theme;
@@ -26,105 +22,6 @@ use crate::theme;
 /// Most pages listed in the `@` menu: enough to choose from, short enough
 /// to read at a glance. Typing more narrows the list.
 const MENTION_MENU_LENGTH: usize = 8;
-
-/// The text of a block as drawn: every mention replaced by its label.
-pub(super) struct DisplayedText {
-    /// What is drawn.
-    pub(super) text: String,
-    /// The mentions, in text order.
-    mentions: Vec<DisplayedMention>,
-}
-
-/// Where one mention is, in the stored text and in the drawn text.
-struct DisplayedMention {
-    stored: Range<usize>,
-    displayed: Range<usize>,
-    page: DocumentId,
-}
-
-impl DisplayedText {
-    /// The drawn text of `block`, each mention replaced by `label_of` its
-    /// page.
-    pub(super) fn new(block: &Block, label_of: impl Fn(DocumentId) -> String) -> Self {
-        let mut text = String::with_capacity(block.text.len());
-        let mut mentions = Vec::new();
-        let mut copied_up_to = 0;
-        // Marks are sorted by start, and mentions never overlap.
-        for mark in &block.marks {
-            let Some(page) = mark.style.mentioned_page() else {
-                continue;
-            };
-            text.push_str(&block.text[copied_up_to..mark.range.start]);
-            let label_start = text.len();
-            text.push_str(&label_of(page));
-            mentions.push(DisplayedMention {
-                stored: mark.range.clone(),
-                displayed: label_start..text.len(),
-                page,
-            });
-            copied_up_to = mark.range.end;
-        }
-        text.push_str(&block.text[copied_up_to..]);
-        DisplayedText { text, mentions }
-    }
-
-    /// The drawn offset of a stored offset.
-    pub(super) fn displayed_offset(&self, stored_offset: usize) -> usize {
-        let mut displayed_offset = stored_offset;
-        for mention in &self.mentions {
-            if stored_offset <= mention.stored.start {
-                break;
-            }
-            if stored_offset < mention.stored.end {
-                return mention.displayed.start;
-            }
-            displayed_offset = mention.displayed.end + (stored_offset - mention.stored.end);
-        }
-        displayed_offset
-    }
-
-    /// The stored offset of a drawn offset. Inside a mention's label, the
-    /// nearer end of the mention: the cursor never goes into a mention.
-    pub(super) fn stored_offset(&self, displayed_offset: usize) -> usize {
-        let mut stored_offset = displayed_offset;
-        for mention in &self.mentions {
-            if displayed_offset <= mention.displayed.start {
-                break;
-            }
-            if displayed_offset < mention.displayed.end {
-                let nearer_start = displayed_offset - mention.displayed.start
-                    <= mention.displayed.end - displayed_offset;
-                return if nearer_start {
-                    mention.stored.start
-                } else {
-                    mention.stored.end
-                };
-            }
-            stored_offset = mention.stored.end + (displayed_offset - mention.displayed.end);
-        }
-        stored_offset
-    }
-
-    /// The drawn range of a stored range.
-    pub(super) fn displayed_range(&self, stored_range: &Range<usize>) -> Range<usize> {
-        self.displayed_offset(stored_range.start)..self.displayed_offset(stored_range.end)
-    }
-
-    /// The block's styles, moved onto the drawn text.
-    pub(super) fn displayed_marks(&self, marks: &[TextMark]) -> Vec<TextMark> {
-        marks
-            .iter()
-            .map(|mark| TextMark::new(self.displayed_range(&mark.range), mark.style.clone()))
-            .collect()
-    }
-
-    /// The drawn ranges of the mentions, with their pages.
-    fn mention_ranges(&self) -> impl Iterator<Item = (Range<usize>, DocumentId)> + '_ {
-        self.mentions
-            .iter()
-            .map(|mention| (mention.displayed.clone(), mention.page))
-    }
-}
 
 /// State of the `@` menu while it is open.
 pub(super) struct MentionMenu {
@@ -151,69 +48,8 @@ impl Editor {
     }
 
     /// How a mention of `page` is drawn: `@` and its title.
-    fn mention_label(&self, page: DocumentId) -> String {
+    pub(super) fn mention_label(&self, page: DocumentId) -> String {
         format!("@{}", self.mention_title(page))
-    }
-
-    /// The drawn text of a block of the open page.
-    pub(super) fn displayed_text(&self, block_index: usize) -> DisplayedText {
-        DisplayedText::new(&self.page().blocks[block_index], |page| {
-            self.mention_label(page)
-        })
-    }
-
-    /// Where a stored offset of a block is on screen, from the last frame's
-    /// layout: the top of the cursor there.
-    pub(super) fn position_of_offset(
-        &self,
-        block_index: usize,
-        offset: usize,
-    ) -> Option<Point<Pixels>> {
-        let displayed_offset = self.displayed_text(block_index).displayed_offset(offset);
-        self.block_layout(block_index)?
-            .position_for_index(displayed_offset)
-    }
-
-    /// The selected text with each mention written as its label, for the
-    /// clipboard.
-    pub(super) fn selected_text_with_labels(&self) -> String {
-        let displayed_text = self.displayed_text(self.caret.block);
-        let selected_range = displayed_text.displayed_range(&self.selected_range());
-        displayed_text.text[selected_range].to_string()
-    }
-
-    /// The page mentioned under a point of a block, if any: what a click
-    /// opens.
-    pub(super) fn mention_at_point(
-        &self,
-        block_index: usize,
-        position: Point<Pixels>,
-    ) -> Option<DocumentId> {
-        let layout = self.block_layout(block_index)?;
-        let line_height = layout.line_height();
-        self.displayed_text(block_index)
-            .mention_ranges()
-            .find(|(displayed, _)| {
-                let (Some(start), Some(end)) = (
-                    layout.position_for_index(displayed.start),
-                    layout.position_for_index(displayed.end),
-                ) else {
-                    return false;
-                };
-                // A label on one line: between its two ends. One wrapped
-                // over two lines: on the first line after its start, or on
-                // the second before its end.
-                let on_line = |line_top: Pixels| {
-                    position.y >= line_top && position.y < line_top + line_height
-                };
-                if start.y == end.y {
-                    on_line(start.y) && position.x >= start.x && position.x < end.x
-                } else {
-                    (on_line(start.y) && position.x >= start.x)
-                        || (on_line(end.y) && position.x < end.x)
-                }
-            })
-            .map(|(_, page)| page)
     }
 
     // --- The `@` menu ---------------------------------------------------------
@@ -449,92 +285,8 @@ impl Editor {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use atelier_core::{BlockKind, MENTION_CHARACTER, TextStyle};
-
-    /// A block "a" + mention + "bc" + mention, the mentions drawn as
-    /// "@Kyoto" and "@Osaka".
-    fn block_with_two_mentions() -> (Block, DocumentId, DocumentId) {
-        let (kyoto, osaka) = (DocumentId::new(), DocumentId::new());
-        let mention_length = MENTION_CHARACTER.len_utf8();
-        let text = format!("a{MENTION_CHARACTER}bc{MENTION_CHARACTER}");
-        let first = 1..1 + mention_length;
-        let second = first.end + 2..first.end + 2 + mention_length;
-        let block = Block::new(BlockKind::Paragraph, text).with_marks(vec![
-            TextMark::new(first, TextStyle::Mention { page: kyoto }),
-            TextMark::new(second, TextStyle::Mention { page: osaka }),
-        ]);
-        (block, kyoto, osaka)
-    }
-
-    fn displayed(block: &Block, kyoto: DocumentId) -> DisplayedText {
-        DisplayedText::new(block, |page| {
-            if page == kyoto { "@Kyoto" } else { "@Osaka" }.to_string()
-        })
-    }
-
-    #[test]
-    fn mentions_are_drawn_as_their_labels() {
-        let (block, kyoto, _) = block_with_two_mentions();
-        assert_eq!(displayed(&block, kyoto).text, "a@Kyotobc@Osaka");
-    }
-
-    #[test]
-    fn offsets_after_a_mention_move_by_its_label() {
-        let (block, kyoto, _) = block_with_two_mentions();
-        let displayed_text = displayed(&block, kyoto);
-        // Stored: "a" (0) mention (1..4) "bc" (4..6) mention (6..9).
-        assert_eq!(displayed_text.displayed_offset(0), 0);
-        assert_eq!(displayed_text.displayed_offset(1), 1);
-        assert_eq!(displayed_text.displayed_offset(4), 7);
-        assert_eq!(displayed_text.displayed_offset(6), 9);
-        assert_eq!(displayed_text.displayed_offset(9), 15);
-        for stored_offset in [0, 1, 4, 5, 6, 9] {
-            let displayed_offset = displayed_text.displayed_offset(stored_offset);
-            assert_eq!(
-                displayed_text.stored_offset(displayed_offset),
-                stored_offset
-            );
-        }
-    }
-
-    #[test]
-    fn a_point_inside_a_label_goes_to_the_nearer_end_of_the_mention() {
-        let (block, kyoto, _) = block_with_two_mentions();
-        let displayed_text = displayed(&block, kyoto);
-        // "@Kyoto" is drawn at 1..7.
-        assert_eq!(displayed_text.stored_offset(2), 1);
-        assert_eq!(displayed_text.stored_offset(4), 1);
-        assert_eq!(displayed_text.stored_offset(5), 4);
-        assert_eq!(displayed_text.stored_offset(13), 9);
-    }
-
-    #[test]
-    fn styles_move_onto_the_drawn_text() {
-        let (block, kyoto, osaka) = block_with_two_mentions();
-        let displayed_text = displayed(&block, kyoto);
-        assert_eq!(
-            displayed_text.displayed_marks(&block.marks),
-            [
-                TextMark::new(1..7, TextStyle::Mention { page: kyoto }),
-                TextMark::new(9..15, TextStyle::Mention { page: osaka }),
-            ]
-        );
-    }
-
-    #[test]
-    fn a_text_without_mentions_is_drawn_as_it_is() {
-        let block = Block::new(BlockKind::Paragraph, "plain");
-        let displayed_text = DisplayedText::new(&block, |_| unreachable!());
-        assert_eq!(displayed_text.text, "plain");
-        assert_eq!(displayed_text.stored_offset(3), 3);
-    }
-}
-
-#[cfg(test)]
 mod ui_tests {
-    use atelier_core::{MENTION_CHARACTER, TextStyle, Workspace};
+    use atelier_core::{INLINE_OBJECT_CHARACTER, TextMark, TextStyle, Workspace};
     use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, px};
 
     use super::*;
@@ -573,7 +325,7 @@ mod ui_tests {
         cx.simulate_keystrokes("enter");
         editor.read_with(cx, |editor, _| {
             let block = &editor.page().blocks[1];
-            assert_eq!(block.text, MENTION_CHARACTER.to_string());
+            assert_eq!(block.text, INLINE_OBJECT_CHARACTER.to_string());
             assert_eq!(
                 block.marks,
                 [TextMark::new(0..3, TextStyle::Mention { page: kyoto })]

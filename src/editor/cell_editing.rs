@@ -114,7 +114,10 @@ impl Editor {
     /// Whether the keyboard goes to a field outside the page: an edited
     /// cell, or the property menu.
     pub(super) fn has_focused_field(&self) -> bool {
-        self.cell_editor.is_some() || self.property_menu.is_some() || self.link_editor.is_some()
+        self.cell_editor.is_some()
+            || self.property_menu.is_some()
+            || self.link_editor.is_some()
+            || self.equation_editor.is_some()
     }
 
     /// The text field that receives typing, if any. The property menu's name
@@ -122,6 +125,9 @@ impl Editor {
     fn focused_field(&self) -> Option<&TextField> {
         if let Some(link_editor) = &self.link_editor {
             return Some(&link_editor.field);
+        }
+        if let Some(equation_editor) = &self.equation_editor {
+            return Some(&equation_editor.field);
         }
         match &self.property_menu {
             Some(menu) => menu.name_field(),
@@ -135,6 +141,9 @@ impl Editor {
     fn focused_field_mut(&mut self) -> Option<&mut TextField> {
         if let Some(link_editor) = &mut self.link_editor {
             return Some(&mut link_editor.field);
+        }
+        if let Some(equation_editor) = &mut self.equation_editor {
+            return Some(&mut equation_editor.field);
         }
         match &mut self.property_menu {
             Some(menu) => menu.name_field_mut(),
@@ -171,6 +180,9 @@ impl Editor {
     pub(super) fn field_enter(&mut self, cx: &mut Context<Self>) {
         if self.link_editor.is_some() {
             return self.apply_link(cx);
+        }
+        if self.equation_editor.is_some() {
+            return self.apply_equation(cx);
         }
         if self.property_menu.is_some() {
             return self.close_property_menu(cx);
@@ -255,6 +267,7 @@ impl Editor {
     /// in the page).
     pub(super) fn close_fields(&mut self, cx: &mut Context<Self>) {
         self.close_link_editor(cx);
+        self.close_equation_editor(cx);
         self.close_property_menu(cx);
         self.finish_cell_edit(cx);
     }

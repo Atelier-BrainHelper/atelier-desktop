@@ -25,6 +25,10 @@
 //! - `notice`: the bar that shows errors (a page that can't be opened…);
 //! - `text_styles`: Cmd+B, Cmd+I, Cmd+U, Cmd+Shift+S and Cmd+E on text;
 //! - `link_editor`: web links (Cmd+K, pasting an address, Cmd+click);
+//! - `inline_objects`: how mentions and equations are drawn in the text,
+//!   and clicks on them;
+//! - `mentions`: the `@` menu and the backlinks;
+//! - `equation_editor`: inline equations (Cmd+Shift+E, the source field);
 //! - `trash`: the trash panel, the bar of a trashed page, and the
 //!   confirmation before deleting for good;
 //! - `sidebar`: the sidebar and the top bar;
@@ -38,6 +42,8 @@ mod block_drag;
 mod block_menu;
 mod block_selection;
 mod cell_editing;
+mod equation_editor;
+mod inline_objects;
 mod link_editor;
 mod mentions;
 mod notice;
@@ -79,6 +85,8 @@ use crate::window_frame;
 use block_drag::BlockDrag;
 use block_menu::BlockMenu;
 use block_selection::{BlockSelection, Marquee};
+use equation_editor::EquationEditor;
+use inline_objects::InlineObject;
 use link_editor::LinkEditor;
 use mentions::MentionMenu;
 use text_field::FieldKey;
@@ -139,6 +147,7 @@ actions!(
         ToggleStrikethrough,
         ToggleInlineCode,
         EditLink,
+        ToggleEquation,
     ]
 );
 
@@ -225,6 +234,7 @@ pub fn bind_keys(cx: &mut App) {
         ),
         shortcut(&format!("{command_key}-e"), Box::new(ToggleInlineCode)),
         shortcut(&format!("{command_key}-k"), Box::new(EditLink)),
+        shortcut(&format!("{command_key}-shift-e"), Box::new(ToggleEquation)),
         // Moving blocks up and down, with their children, as in Notion.
         shortcut(&format!("{command_key}-shift-up"), Box::new(MoveBlocksUp)),
         shortcut(
@@ -412,6 +422,9 @@ pub struct Editor {
     pending_styles: Vec<(TextStyle, bool)>,
     /// The link field of Cmd+K, when open: it then receives the keyboard.
     link_editor: Option<LinkEditor>,
+    /// The equation field (Cmd+Shift+E, or a click on an equation), when
+    /// open: it then receives the keyboard.
+    equation_editor: Option<EquationEditor>,
     /// The message of the notice bar (an error), if any.
     notice: Option<SharedString>,
     /// Whether the trash panel (from the bottom of the sidebar) is open.
@@ -558,6 +571,7 @@ impl Editor {
             block_menu: None,
             pending_styles: Vec::new(),
             link_editor: None,
+            equation_editor: None,
             notice: None,
             trash_panel_open: false,
             confirmation: None,
@@ -1433,9 +1447,13 @@ impl Editor {
             .edit_page(|page| page.apply_markdown_shortcut(caret_after_typing))
             .unwrap_or(caret_after_typing);
         // `**bold**` and the other style markers, as soon as they close.
-        let new_caret = self
+        let after_inline_shortcut = self
             .edit_page(|page| page.apply_inline_shortcut(after_line_shortcut))
             .unwrap_or(after_line_shortcut);
+        // `$$x^2$$` becomes an equation.
+        let new_caret = self
+            .edit_page(|page| page.apply_equation_shortcut(after_inline_shortcut))
+            .unwrap_or(after_inline_shortcut);
         // No `/` menu in the title, nor in code, where `/` is common.
         let typed_kind = self.page().blocks[new_caret.block].kind;
         if new_text == "/" && !matches!(typed_kind, BlockKind::Title | BlockKind::Code) {
@@ -1754,12 +1772,18 @@ impl Editor {
         if !self.page().blocks[block_index].kind.has_text() {
             return;
         }
-        // A click on a mention opens its page, as in Notion.
+        // A click on a mention opens its page, as in Notion; on an
+        // equation, its source.
         if event.click_count == 1
             && !event.modifiers.shift
-            && let Some(mentioned_page) = self.mention_at_point(block_index, event.position)
+            && let Some((object_start, object)) = self.object_at_point(block_index, event.position)
         {
-            return self.open_page(mentioned_page, cx);
+            return match object {
+                InlineObject::Mention(page) => self.open_page(page, cx),
+                InlineObject::Equation => {
+                    self.open_equation_editor_on(block_index, object_start, cx)
+                }
+            };
         }
         let clicked_offset = self.offset_at_position(block_index, event.position);
         // Cmd+click (Ctrl+click) on a link opens it.
@@ -2677,6 +2701,9 @@ fn text_runs(
             let is_mention = marks.iter().any(|mark| {
                 mark.style.mentioned_page().is_some() && mark.range.contains(&run_start)
             });
+            let is_equation = marks.iter().any(|mark| {
+                mark.style.equation_source().is_some() && mark.range.contains(&run_start)
+            });
             let mut run_font = font.clone();
             if has_style(TextStyle::Bold) {
                 // Bold, or heavier if the block already is (a heading).
@@ -2688,10 +2715,12 @@ fn text_runs(
             if has_style(TextStyle::Italic) {
                 run_font.style = FontStyle::Italic;
             }
-            if is_code {
+            if is_code || is_equation {
                 run_font.family = theme::CODE_FONT_FAMILY.into();
             }
-            let run_color = if is_code {
+            let run_color = if is_equation {
+                theme::equation_text()
+            } else if is_code {
                 theme::inline_code_text()
             } else if is_link {
                 theme::link()
@@ -2705,6 +2734,8 @@ fn text_runs(
             let struck = struck_through || has_style(TextStyle::Strikethrough);
             let background = if starts_inside(&selected_range) {
                 Some(theme::selection())
+            } else if is_equation {
+                Some(theme::equation_background())
             } else {
                 is_code.then(theme::inline_code_background)
             };
@@ -3059,6 +3090,9 @@ impl Render for Editor {
             .on_action(cx.listener(|editor, _: &ToggleInlineCode, _, cx| {
                 editor.toggle_text_style(TextStyle::Code, cx);
             }))
+            .on_action(cx.listener(|editor, _: &ToggleEquation, _, cx| {
+                editor.toggle_equation(cx);
+            }))
             .on_action(cx.listener(|editor, _: &EditLink, _, cx| {
                 editor.open_link_editor(cx);
             }))
@@ -3128,6 +3162,7 @@ impl Render for Editor {
             .children(self.render_marquee())
             .children(self.render_block_menu(cx))
             .children(self.render_link_editor(cx))
+            .children(self.render_equation_editor(cx))
             .children(self.render_confirmation(window_corners, cx));
         window_frame::frame(content, window)
     }

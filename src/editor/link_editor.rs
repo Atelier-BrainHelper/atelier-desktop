@@ -59,7 +59,7 @@ impl Editor {
                 .unwrap_or_default();
             (selected_range, address)
         };
-        let position = self.link_field_position(block_index, range.start);
+        let position = self.field_position_below(block_index, range.start);
         self.link_editor = Some(LinkEditor {
             block_index,
             range,
@@ -140,8 +140,9 @@ impl Editor {
         true
     }
 
-    /// Where the link field opens: under the first line of the linked text.
-    fn link_field_position(&self, block_index: usize, offset: usize) -> Point<Pixels> {
+    /// Where a field about some text opens (a link's address, an
+    /// equation's source): under the line of `offset` in the block.
+    pub(super) fn field_position_below(&self, block_index: usize, offset: usize) -> Point<Pixels> {
         self.block_layout(block_index)
             .and_then(|layout| {
                 let position = self.position_of_offset(block_index, offset)?;
