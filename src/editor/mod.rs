@@ -22,6 +22,8 @@
 //! - `block_selection`: selecting whole blocks, and what keys do to them;
 //! - `block_drag`: dragging blocks by their ⋮⋮ handle;
 //! - `notice`: the bar that shows errors (a page that can't be opened…);
+//! - `trash`: the trash panel, the bar of a trashed page, and the
+//!   confirmation before deleting for good;
 //! - `sidebar`: the sidebar and the top bar;
 //! - `table`: the table of a database page, and the properties of its rows;
 //! - `cell_editing`: editing a database cell in place, and the keyboard
@@ -39,6 +41,7 @@ mod table;
 #[cfg(test)]
 pub(crate) mod test_support;
 mod text_field;
+mod trash;
 
 use std::{
     cell::RefCell,
@@ -50,7 +53,8 @@ use std::{
 
 use atelier_core::{
     Block, BlockId, BlockKind, Caret, DocumentId, DocumentInfo, DocumentKind, EditKind, Page,
-    PageCaret, Workspace, next_boundary, next_word_end, previous_boundary, previous_word_start,
+    PageCaret, PageDeletion, Workspace, next_boundary, next_word_end, previous_boundary,
+    previous_word_start,
 };
 use gpui::{
     Action, AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler,
@@ -67,6 +71,7 @@ use crate::theme;
 use block_drag::BlockDrag;
 use block_selection::{BlockSelection, Marquee};
 use text_field::FieldKey;
+use trash::Confirmation;
 
 actions!(
     editor,
@@ -370,6 +375,10 @@ pub struct Editor {
     marquee: Option<Marquee>,
     /// The message of the notice bar (an error), if any.
     notice: Option<SharedString>,
+    /// Whether the trash panel (from the bottom of the sidebar) is open.
+    trash_panel_open: bool,
+    /// A deletion for good waiting for the user's yes, if any.
+    confirmation: Option<Confirmation>,
     /// The selected blocks with their children, computed once per frame and
     /// read while drawing the list (empty when no block is selected).
     selected_blocks: Range<usize>,
@@ -506,6 +515,8 @@ impl Editor {
             block_drag: None,
             marquee: None,
             notice: None,
+            trash_panel_open: false,
+            confirmation: None,
             selected_blocks: 0..0,
             slash_menu: None,
             cell_editor: None,
@@ -1121,6 +1132,9 @@ impl Editor {
         if self.has_focused_field() {
             return self.field_enter(cx);
         }
+        if self.confirmation.is_some() {
+            return self.confirm(cx);
+        }
         if self.slash_menu.is_some() {
             return self.confirm_slash_menu(None, cx);
         }
@@ -1138,7 +1152,11 @@ impl Editor {
         if self.has_focused_field() {
             return self.field_escape(cx);
         }
-        if self.cancel_block_drag(cx) || self.finish_marquee(cx) {
+        if self.cancel_block_drag(cx)
+            || self.finish_marquee(cx)
+            || self.cancel_confirmation(cx)
+            || self.close_trash_panel(cx)
+        {
             return;
         }
         // Escape undoes one thing at a time: a menu, then the selected
@@ -1365,22 +1383,26 @@ impl Editor {
         let Some(deletion) = self.workspace.delete_page(page_id) else {
             return cx.notify();
         };
-        let open_page = self.history.current_page();
-        if deletion.deleted_documents.contains(&open_page) {
-            let destination = match deletion
-                .parent
-                .or_else(|| self.workspace.root_documents().first().copied())
-            {
-                Some(destination) => destination,
-                None => self.workspace.create_page(""),
-            };
-            self.history.visit(destination);
+        if deletion
+            .deleted_documents
+            .contains(&self.history.current_page())
+        {
+            self.go_to_a_page_outside_the_trash(deletion.parent, cx);
             self.forget_deleted_pages();
-            self.show_current_page(cx);
             return;
         }
         self.forget_deleted_pages();
-        // The page block left the open page: blocks below it moved up.
+        self.after_page_left_the_tree(&deletion, cx);
+    }
+
+    /// After a page left the tree (deleted, or moved to the trash): if its
+    /// page block left the open page, the blocks below moved up, and so does
+    /// the cursor. The open page itself, moved to the trash, stays open.
+    fn after_page_left_the_tree(&mut self, deletion: &PageDeletion, cx: &mut Context<Self>) {
+        let open_page = self.history.current_page();
+        if deletion.deleted_documents.contains(&open_page) {
+            return cx.notify();
+        }
         let mut caret = self.caret;
         if deletion.parent == Some(open_page)
             && deletion
@@ -2605,8 +2627,9 @@ impl EntityInputHandler for Editor {
             let range = range_utf16.map(|utf16_range| self.field_range_from_utf16(&utf16_range));
             return self.field_replace_text(range, new_text, false, cx);
         }
-        // Typing does nothing while blocks are selected.
-        if self.block_selection.is_some() {
+        // Typing does nothing while blocks are selected, or while a
+        // confirmation waits.
+        if self.block_selection.is_some() || self.confirmation.is_some() {
             return;
         }
         self.start_undo_step(EditKind::Typing);
@@ -2825,6 +2848,7 @@ impl Render for Editor {
                     .flex_col()
                     .child(self.render_top_bar(cx))
                     .children(self.render_notice(cx))
+                    .children(self.render_trash_bar(cx))
                     .child(
                         div()
                             .flex_1()
@@ -2843,5 +2867,6 @@ impl Render for Editor {
                     ),
             )
             .children(self.render_marquee())
+            .children(self.render_confirmation(cx))
     }
 }

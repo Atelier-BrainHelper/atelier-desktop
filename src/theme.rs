@@ -58,6 +58,22 @@ pub fn notice_text() -> Hsla {
     rgb(0x9f2f2d).into()
 }
 
+/// Background of the bar shown on a page that is in the trash (a light
+/// yellow: a warning, not an error).
+pub fn trash_bar_background() -> Hsla {
+    rgb(0xfbf3db).into()
+}
+
+/// Text of the trash bar.
+pub fn trash_bar_text() -> Hsla {
+    rgb(0x7a5a14).into()
+}
+
+/// The veil behind a confirmation window.
+pub fn backdrop() -> Hsla {
+    rgba(0x0000004d).into()
+}
+
 /// Text cursor color.
 pub fn caret() -> Hsla {
     rgb(0x37352f).into()

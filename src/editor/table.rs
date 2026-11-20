@@ -126,11 +126,10 @@ impl Editor {
         }
     }
 
-    /// Deletes a row, with its content and sub-pages (Cmd+Z brings it back).
-    fn delete_table_row(&mut self, row_id: DocumentId, cx: &mut Context<Self>) {
-        self.start_undo_step(EditKind::Other);
-        self.workspace.delete_page(row_id);
-        cx.notify();
+    /// Moves a row to the trash, with its content and sub-pages: it can be
+    /// restored into the database from there.
+    pub(super) fn delete_table_row(&mut self, row_id: DocumentId, cx: &mut Context<Self>) {
+        self.move_page_to_trash(row_id, cx);
     }
 
     /// Ticks or unticks a checkbox cell.

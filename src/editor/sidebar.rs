@@ -124,7 +124,6 @@ impl Editor {
                     .items_center()
                     .gap(px(8.))
                     .mx(px(6.))
-                    .mb(px(10.))
                     .px(px(8.))
                     .h(px(28.))
                     .rounded(px(6.))
@@ -138,6 +137,7 @@ impl Editor {
                         editor.create_top_level_database(cx);
                     })),
             )
+            .child(self.render_trash_entry(cx))
     }
 
     /// One page in the sidebar: a fold arrow (if it has sub-pages), its icon
@@ -198,6 +198,7 @@ impl Editor {
             .when(has_open_menu, |more_button| more_button.bg(theme::border()))
             .group_hover("sidebar-row", |style| style.text_color(theme::text()))
             .hover(|style| style.bg(theme::border()))
+            .debug_selector(move || format!("sidebar-more-{row_index}"))
             .child("⋯")
             .on_click(cx.listener(move |editor, _, window, cx| {
                 // Opening the menu must not also open the page.
@@ -274,18 +275,19 @@ impl Editor {
             }))
             .child(
                 div()
-                    .id("delete-page")
+                    .id("move-to-trash")
+                    .debug_selector(|| "move-to-trash".to_string())
                     .px(px(8.))
                     .py(px(4.))
                     .rounded(px(4.))
                     .cursor(CursorStyle::PointingHand)
                     .text_color(theme::danger())
                     .hover(|style| style.bg(theme::hover()))
-                    .child("Delete")
+                    .child("Move to trash")
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |editor, _, _, cx| {
                         cx.stop_propagation();
-                        editor.delete_page(page_id, cx);
+                        editor.move_page_to_trash(page_id, cx);
                     })),
             )
     }

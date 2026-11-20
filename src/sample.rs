@@ -133,7 +133,11 @@ pub fn fill_welcome(workspace: &mut Workspace) -> DocumentId {
             (Bulleted, "⌘[ and ⌘] go back and forward between pages"),
             (
                 Bulleted,
-                "⌘Z / ⌘⇧Z undo and redo, even a deleted page (\"…\" in the sidebar)",
+                "\"…\" on a page in the sidebar moves it to the Trash, at the bottom: restore it from there",
+            ),
+            (
+                Bulleted,
+                "⌘Z / ⌘⇧Z undo and redo, even a page moved to the trash",
             ),
             (
                 Bulleted,

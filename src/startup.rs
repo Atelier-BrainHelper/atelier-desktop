@@ -183,8 +183,6 @@ fn app_data_folder() -> Result<PathBuf, String> {
 mod tests {
     use super::*;
 
-    /// Keys kept in plain files of the test folder, so they survive between
-    /// two openings like the keychain would.
     #[test]
     fn the_app_starts_on_the_first_page_that_can_be_read() {
         let (workspace, pages) =
@@ -203,6 +201,8 @@ mod tests {
         assert!(message.contains("older prototype"), "{message}");
     }
 
+    /// Keys kept in plain files of the test folder, so they survive between
+    /// two openings like the keychain would.
     fn test_vault(root: &Path) -> Box<dyn KeyVault> {
         Box::new(InsecureFileKeyVault::new(root.join("keys")))
     }
