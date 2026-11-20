@@ -28,6 +28,10 @@ use gpui::{Context, MouseDownEvent, Pixels, Point, Window, px};
 use super::Editor;
 use crate::theme;
 
+/// How far the mouse may move, in pixels, between pressing and releasing
+/// the handle for it to still be a click (which opens the block menu).
+const CLICK_TOLERANCE: f32 = 4.;
+
 /// Distance from the top or bottom edge of the page where a drag scrolls.
 const DRAG_SCROLL_EDGE: f32 = 48.;
 
@@ -41,6 +45,12 @@ pub(super) struct BlockDrag {
     /// Where the mouse was pressed: moving right or left from there changes
     /// the depth.
     start_x: Pixels,
+    /// Where the mouse was pressed, in the window: a release without
+    /// moving away is a click, which opens the block menu there.
+    start_position: Point<Pixels>,
+    /// Whether the mouse moved more than a few pixels since: a drag, not a
+    /// click.
+    moved: bool,
     /// Where the blocks would land if released now, with a depth the tree
     /// allows; `None` before the mouse moves, or over their own place.
     pub(super) drop: Option<BlockPlace>,
@@ -75,6 +85,8 @@ impl Editor {
             group,
             group_depth,
             start_x: event.position.x,
+            start_position: event.position,
+            moved: false,
             drop: None,
         });
         cx.notify();
@@ -87,11 +99,15 @@ impl Editor {
             return;
         };
         let drop = self.drop_place_at(drag, position);
-        if let Some(drag) = &mut self.block_drag
-            && drag.drop != drop
-        {
-            drag.drop = drop;
-            cx.notify();
+        if let Some(drag) = &mut self.block_drag {
+            let distance = position - drag.start_position;
+            if distance.x.abs() > px(CLICK_TOLERANCE) || distance.y.abs() > px(CLICK_TOLERANCE) {
+                drag.moved = true;
+            }
+            if drag.drop != drop {
+                drag.drop = drop;
+                cx.notify();
+            }
         }
         self.scroll_near_edges(position.y, cx);
     }
@@ -108,6 +124,9 @@ impl Editor {
             if let Some(moved) = self.edit_page(|page| page.move_blocks(drag.group, place)) {
                 self.select_blocks(moved.start, moved.end - 1, cx);
             }
+        } else if !drag.moved {
+            // A click on the handle, not a drag: the block menu.
+            self.open_block_menu(drag.start_position, cx);
         }
         cx.notify();
         true

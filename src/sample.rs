@@ -130,6 +130,18 @@ pub fn fill_welcome(workspace: &mut Workspace) -> DocumentId {
                 Bulleted,
                 "⌘⇧↑ / ⌘⇧↓ move a block (or the selected ones) up or down",
             ),
+            (
+                Bulleted,
+                "Click the ⋮⋮ handle, or right-click a block: Turn into, Duplicate, Copy, Delete",
+            ),
+            (
+                Bulleted,
+                "Copy blocks and paste them anywhere; paste Markdown and it becomes blocks",
+            ),
+            (
+                Bulleted,
+                "```  starts a code block: Enter adds a line, Enter on an empty line leaves it",
+            ),
             (Bulleted, "⌘[ and ⌘] go back and forward between pages"),
             (
                 Bulleted,

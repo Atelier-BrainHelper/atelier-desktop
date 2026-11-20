@@ -12,6 +12,16 @@ use gpui::{FontWeight, Hsla, Pixels, px, rgb, rgba};
 /// (see the `fonts` module).
 pub const UI_FONT_FAMILY: &str = "Inter";
 
+/// Fixed-width font of code blocks: the system's own until a monospace font
+/// is chosen and shipped with the app, like Inter.
+pub const CODE_FONT_FAMILY: &str = if cfg!(target_os = "macos") {
+    "Menlo"
+} else if cfg!(target_os = "windows") {
+    "Consolas"
+} else {
+    "DejaVu Sans Mono"
+};
+
 /// Window background.
 pub fn background() -> Hsla {
     rgb(0xffffff).into()
@@ -113,6 +123,11 @@ pub fn sidebar_background() -> Hsla {
 /// Background of the open page's row in the sidebar.
 pub fn sidebar_selected() -> Hsla {
     rgba(0x37352f14).into()
+}
+
+/// Background of code blocks: a light grey, a little cooler than callouts.
+pub fn code_background() -> Hsla {
+    rgb(0xf3f3f1).into()
 }
 
 /// Background of callout blocks: a light warm grey, as in Notion.
@@ -224,6 +239,7 @@ pub fn metrics(kind: BlockKind) -> BlockMetrics {
         | BlockKind::Callout
         | BlockKind::Divider
         | BlockKind::Page { .. } => (16., 24., FontWeight::NORMAL, 3.),
+        BlockKind::Code => (14., 22., FontWeight::NORMAL, 6.),
     };
     BlockMetrics {
         font_size: px(font_size),

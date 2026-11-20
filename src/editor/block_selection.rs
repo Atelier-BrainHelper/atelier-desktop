@@ -30,7 +30,7 @@
 
 use std::ops::Range;
 
-use atelier_core::{BlockKind, Caret, EditKind};
+use atelier_core::{BlockKind, Caret, EditKind, blocks_to_markdown, encode_blocks};
 use gpui::{
     AnyElement, ClipboardItem, Context, MouseDownEvent, Pixels, Point, Window, div, prelude::*, px,
 };
@@ -280,32 +280,18 @@ impl Editor {
         true
     }
 
-    /// The text of the selected blocks, one line per block, for Cmd+C and
-    /// Cmd+X. Blocks keep their indentation as tabs, so a paste elsewhere
-    /// keeps the outline. `None` when no block is selected.
-    pub(super) fn selected_blocks_text(&self) -> Option<String> {
-        let group = self.selected_group()?;
-        let page = self.page();
-        let group_depth = page.blocks[group.clone()]
-            .iter()
-            .map(|block| block.depth)
-            .min()
-            .unwrap_or(0);
-        let lines: Vec<String> = page.blocks[group]
-            .iter()
-            .filter(|block| block.kind.has_text())
-            .map(|block| format!("{}{}", "\t".repeat(block.depth - group_depth), block.text))
-            .collect();
-        Some(lines.join("\n"))
-    }
-
-    /// Cmd+C while blocks are selected. Returns `false` when no block is
-    /// selected.
+    /// Cmd+C while blocks are selected: the clipboard gets them as Markdown
+    /// (for other apps) and, beside it, as blocks (a paste in Atelier gives
+    /// them back exactly). Returns `false` when no block is selected.
     pub(super) fn copy_selected_blocks(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(text) = self.selected_blocks_text() else {
+        let Some(group) = self.selected_group() else {
             return false;
         };
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        let blocks = &self.page().blocks[group];
+        cx.write_to_clipboard(ClipboardItem::new_string_with_metadata(
+            blocks_to_markdown(blocks),
+            encode_blocks(blocks),
+        ));
         true
     }
 
@@ -443,7 +429,7 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use atelier_core::{BlockKind, Caret};
-    use gpui::{Modifiers, MouseButton, TestAppContext};
+    use gpui::{ClipboardItem, Modifiers, MouseButton, TestAppContext};
 
     use super::BlockSelection;
     use crate::editor::test_support::{margin_point, open_editor, outline, point_in_block};
@@ -726,7 +712,7 @@ mod tests {
             .read_from_clipboard()
             .and_then(|item| item.text())
             .expect("the blocks' text is in the clipboard");
-        assert_eq!(copied, "a\n\ta1\nb");
+        assert_eq!(copied, "a\n  a1\nb", "as Markdown, for other apps");
     }
 
     #[gpui::test]
@@ -814,6 +800,103 @@ mod tests {
             assert_eq!(editor.caret.block, 1, "it places the cursor, as before");
         });
         cx.simulate_mouse_up(in_a, MouseButton::Left, Modifiers::none());
+    }
+
+    /// Bullets: a / a1 (in a) / b / c, under the title T.
+    const BULLETS: &[(BlockKind, &str, usize)] = &[
+        (BlockKind::Title, "T", 0),
+        (BlockKind::Bulleted, "a", 0),
+        (BlockKind::Todo { checked: true }, "a1", 1),
+        (BlockKind::Bulleted, "b", 0),
+        (BlockKind::Bulleted, "c", 0),
+    ];
+
+    #[gpui::test]
+    fn blocks_copied_in_atelier_paste_back_with_their_types_and_nesting(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, BULLETS, Caret::new(1, 0));
+        cx.simulate_keystrokes("escape secondary-c");
+        editor.update(cx, |editor, cx| editor.set_caret(Caret::new(4, 1), cx));
+        cx.simulate_keystrokes("secondary-v");
+        editor.read_with(cx, |editor, _| {
+            let pasted: Vec<(BlockKind, &str, usize)> = editor.page().blocks[5..]
+                .iter()
+                .map(|block| (block.kind, block.text.as_str(), block.depth))
+                .collect();
+            assert_eq!(
+                pasted,
+                [
+                    (BlockKind::Bulleted, "a", 0),
+                    (BlockKind::Todo { checked: true }, "a1", 1),
+                ],
+                "after \"c\", the ticked to-do still ticked"
+            );
+            assert_eq!(
+                editor.caret,
+                Caret::new(6, 2),
+                "at the end of the pasted blocks"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn markdown_from_another_app_becomes_blocks(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(4, 1));
+        cx.update(|_, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(
+                "# Plan\n- one\n  - [ ] two".into(),
+            ));
+        });
+        cx.simulate_keystrokes("secondary-v");
+        editor.read_with(cx, |editor, _| {
+            let pasted: Vec<(BlockKind, &str, usize)> = editor.page().blocks[5..]
+                .iter()
+                .map(|block| (block.kind, block.text.as_str(), block.depth))
+                .collect();
+            assert_eq!(
+                pasted,
+                [
+                    (BlockKind::Heading1, "Plan", 0),
+                    (BlockKind::Bulleted, "one", 0),
+                    (BlockKind::Todo { checked: false }, "two", 1),
+                ]
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn one_line_of_text_is_pasted_inside_the_block(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(3, 1));
+        cx.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string("- xyz".into())));
+        cx.simulate_keystrokes("secondary-v");
+        assert_eq!(texts(outline(&editor, cx)), ["T", "a", "a1", "b- xyz", "c"]);
+    }
+
+    #[gpui::test]
+    fn a_paste_over_selected_blocks_goes_after_them(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
+        cx.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string("x\ny".into())));
+        cx.simulate_keystrokes("escape secondary-v");
+        assert_eq!(
+            texts(outline(&editor, cx)),
+            ["T", "a", "a1", "x", "y", "b", "c"]
+        );
+        editor.read_with(cx, |editor, _| assert_eq!(editor.block_selection, None));
+    }
+
+    #[gpui::test]
+    fn cut_then_paste_moves_blocks_and_each_is_one_undo_step(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(3, 0));
+        cx.simulate_keystrokes("escape secondary-x");
+        assert_eq!(texts(outline(&editor, cx)), ["T", "a", "a1", "c"]);
+        editor.update(cx, |editor, cx| editor.set_caret(Caret::new(3, 1), cx));
+        cx.simulate_keystrokes("secondary-v");
+        assert_eq!(texts(outline(&editor, cx)), ["T", "a", "a1", "c", "b"]);
+        cx.simulate_keystrokes("secondary-z");
+        assert_eq!(
+            texts(outline(&editor, cx)),
+            ["T", "a", "a1", "c"],
+            "the paste undone"
+        );
     }
 
     #[gpui::test]

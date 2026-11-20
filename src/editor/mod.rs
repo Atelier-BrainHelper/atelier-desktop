@@ -21,6 +21,7 @@
 //!   converts between the two.
 //! - `block_selection`: selecting whole blocks, and what keys do to them;
 //! - `block_drag`: dragging blocks by their ⋮⋮ handle;
+//! - `block_menu`: the menu of a ⋮⋮ click or a right-click on a block;
 //! - `notice`: the bar that shows errors (a page that can't be opened…);
 //! - `trash`: the trash panel, the bar of a trashed page, and the
 //!   confirmation before deleting for good;
@@ -32,6 +33,7 @@
 //! - `text_field`: a single-line text field (cells, property names).
 
 mod block_drag;
+mod block_menu;
 mod block_selection;
 mod cell_editing;
 mod notice;
@@ -53,8 +55,8 @@ use std::{
 
 use atelier_core::{
     Block, BlockId, BlockKind, Caret, DocumentId, DocumentInfo, DocumentKind, EditKind, Page,
-    PageCaret, PageDeletion, Workspace, next_boundary, next_word_end, previous_boundary,
-    previous_word_start,
+    PageCaret, PageDeletion, Workspace, blocks_from_markdown, decode_blocks, next_boundary,
+    next_word_end, previous_boundary, previous_word_start,
 };
 use gpui::{
     Action, AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler,
@@ -70,6 +72,7 @@ use crate::perf;
 use crate::theme;
 use crate::window_frame;
 use block_drag::BlockDrag;
+use block_menu::BlockMenu;
 use block_selection::{BlockSelection, Marquee};
 use text_field::FieldKey;
 use trash::Confirmation;
@@ -376,6 +379,8 @@ pub struct Editor {
     block_drag: Option<BlockDrag>,
     /// The selection rectangle being drawn from the page margin, if any.
     marquee: Option<Marquee>,
+    /// The block menu (⋮⋮ click or right-click), when open.
+    block_menu: Option<BlockMenu>,
     /// The message of the notice bar (an error), if any.
     notice: Option<SharedString>,
     /// Whether the trash panel (from the bottom of the sidebar) is open.
@@ -517,6 +522,7 @@ impl Editor {
             block_selection: None,
             block_drag: None,
             marquee: None,
+            block_menu: None,
             notice: None,
             trash_panel_open: false,
             confirmation: None,
@@ -774,7 +780,7 @@ impl Editor {
     // Each method below runs when the matching shortcut is pressed.
 
     fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
-        if self.field_key(FieldKey::Left, cx) {
+        if self.field_key(FieldKey::Left, cx) || self.switch_block_menu_page(false, cx) {
             return;
         }
         let selected_range = self.selected_range();
@@ -790,7 +796,7 @@ impl Editor {
     }
 
     fn right(&mut self, _: &Right, _: &mut Window, cx: &mut Context<Self>) {
-        if self.field_key(FieldKey::Right, cx) {
+        if self.field_key(FieldKey::Right, cx) || self.switch_block_menu_page(true, cx) {
             return;
         }
         let selected_range = self.selected_range();
@@ -913,7 +919,7 @@ impl Editor {
             slash_menu.highlighted_item = slash_menu.highlighted_item.saturating_sub(1);
             return cx.notify();
         }
-        if self.move_block_selection(false, cx) {
+        if self.move_block_menu_highlight(false, cx) || self.move_block_selection(false, cx) {
             return;
         }
         self.move_vertically(false, cx);
@@ -931,7 +937,7 @@ impl Editor {
             }
             return cx.notify();
         }
-        if self.move_block_selection(true, cx) {
+        if self.move_block_menu_highlight(true, cx) || self.move_block_selection(true, cx) {
             return;
         }
         self.move_vertically(true, cx);
@@ -1141,7 +1147,7 @@ impl Editor {
         if self.slash_menu.is_some() {
             return self.confirm_slash_menu(None, cx);
         }
-        if self.edit_after_block_selection(cx) {
+        if self.pick_highlighted_block_menu_line(cx) || self.edit_after_block_selection(cx) {
             return;
         }
         self.start_undo_step(EditKind::Other);
@@ -1156,6 +1162,7 @@ impl Editor {
             return self.field_escape(cx);
         }
         if self.cancel_block_drag(cx)
+            || self.close_block_menu(cx)
             || self.finish_marquee(cx)
             || self.cancel_confirmation(cx)
             || self.close_trash_panel(cx)
@@ -1210,15 +1217,48 @@ impl Editor {
         if self.has_focused_field() {
             return self.field_paste(cx);
         }
-        // Pasting over selected blocks will come with copying blocks.
-        if self.block_selection.is_some() {
+        let Some(clipboard) = cx.read_from_clipboard() else {
             return;
+        };
+        // Blocks copied in Atelier come back exactly; text of several lines
+        // is read as Markdown, one block per line; one line of text goes
+        // inside the cursor's block.
+        let copied_blocks = clipboard
+            .metadata()
+            .and_then(|metadata| decode_blocks(metadata));
+        let pasted_text = clipboard.text().unwrap_or_default();
+        let blocks = match copied_blocks {
+            Some(blocks) => blocks,
+            // Lines pasted in a code block stay lines of code.
+            None if pasted_text.trim().contains('\n') && !self.pasting_into_code() => {
+                blocks_from_markdown(&pasted_text)
+            }
+            None => {
+                if self.block_selection.is_some() || pasted_text.is_empty() {
+                    return;
+                }
+                // A paste is undone on its own, never with the typing
+                // around it.
+                self.start_undo_step(EditKind::Other);
+                return self.insert_text(None, &pasted_text, cx);
+            }
+        };
+        // Over selected blocks, the paste goes after them.
+        let after_block = match self.selected_group() {
+            Some(group) => group.end - 1,
+            None => self.caret.block,
+        };
+        self.start_undo_step(EditKind::Other);
+        if let Some((_, caret)) = self.edit_page(|page| page.paste_blocks(after_block, blocks)) {
+            self.set_caret(caret, cx);
         }
-        if let Some(pasted_text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            // A paste is undone on its own, never with the typing around it.
-            self.start_undo_step(EditKind::Other);
-            self.insert_text(None, &pasted_text, cx);
-        }
+    }
+
+    /// Whether a paste would go into a code block: the cursor is in one and
+    /// no block is selected.
+    fn pasting_into_code(&self) -> bool {
+        self.block_selection.is_none()
+            && self.page().blocks[self.caret.block].kind == BlockKind::Code
     }
 
     /// Cmd+Enter: ticks or unticks a to-do, or opens or closes a toggle.
@@ -1254,6 +1294,16 @@ impl Editor {
     /// where it is.
     fn indent(&mut self, _: &Indent, _: &mut Window, cx: &mut Context<Self>) {
         if self.has_focused_field() || self.indent_selected_blocks(false, cx) {
+            return;
+        }
+        // In a code block, Tab types four spaces (the core's rule).
+        if self.page().blocks[self.caret.block].kind == BlockKind::Code {
+            self.start_undo_step(EditKind::Typing);
+            self.delete_selection();
+            let caret = self.caret;
+            if let Some(new_caret) = self.edit_page(|page| page.tab_in_code(caret)) {
+                self.set_caret(new_caret, cx);
+            }
             return;
         }
         self.start_undo_step(EditKind::Other);
@@ -1325,7 +1375,9 @@ impl Editor {
         let new_caret = self
             .edit_page(|page| page.apply_markdown_shortcut(caret_after_typing))
             .unwrap_or(caret_after_typing);
-        if new_text == "/" && self.page().blocks[new_caret.block].kind != BlockKind::Title {
+        // No `/` menu in the title, nor in code, where `/` is common.
+        let typed_kind = self.page().blocks[new_caret.block].kind;
+        if new_text == "/" && !matches!(typed_kind, BlockKind::Title | BlockKind::Code) {
             self.slash_menu = Some(SlashMenu {
                 block_index: new_caret.block,
                 slash_offset: range.start,
@@ -1894,6 +1946,20 @@ impl Editor {
                         .rounded(px(4.))
                         .when(is_selected, |block| block.bg(theme::block_selection()))
                         .when(self.is_dragged(item_index), |block| block.opacity(0.4))
+                        // A right-click opens the block menu.
+                        .when(self.has_drag_handle(item_index), |block| {
+                            block.on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |editor, event: &MouseDownEvent, window, cx| {
+                                    editor.open_block_menu_on(
+                                        item_index,
+                                        event.position,
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                            )
+                        })
                         .child(self.render_block(item_index, editor_focused, cx))
                         .when(self.has_drag_handle(item_index), |block| {
                             block.child(self.render_drag_handle(item_index, cx))
@@ -2093,7 +2159,11 @@ impl Editor {
             (block.text.clone().into(), theme::text())
         };
 
-        let mut block_font = font(theme::UI_FONT_FAMILY);
+        let mut block_font = font(if kind == BlockKind::Code {
+            theme::CODE_FONT_FAMILY
+        } else {
+            theme::UI_FONT_FAMILY
+        });
         block_font.weight = metrics.weight;
         let shows_real_text = has_caret && !block.text.is_empty();
         let runs = text_runs(
@@ -2187,6 +2257,12 @@ impl Editor {
                 row.bg(theme::callout_background())
                     .rounded(px(4.))
                     .px(px(12.))
+                    .py(px(12.))
+            })
+            .when(kind == BlockKind::Code, |row| {
+                row.bg(theme::code_background())
+                    .rounded(px(4.))
+                    .px(px(16.))
                     .py(px(12.))
             });
 
@@ -2336,7 +2412,8 @@ impl Editor {
             | BlockKind::Heading4
             | BlockKind::Quote
             | BlockKind::Divider
-            | BlockKind::Page { .. } => None,
+            | BlockKind::Page { .. }
+            | BlockKind::Code => None,
         }
     }
 
@@ -2528,6 +2605,7 @@ fn placeholder(kind: BlockKind, has_caret: bool) -> &'static str {
         BlockKind::Toggle { .. } => "Toggle",
         BlockKind::Quote => "Quote",
         BlockKind::Callout => "Type something…",
+        BlockKind::Code => "Code",
         BlockKind::Divider | BlockKind::Page { .. } => "",
     }
 }
@@ -2872,6 +2950,7 @@ impl Render for Editor {
                     ),
             )
             .children(self.render_marquee())
+            .children(self.render_block_menu(cx))
             .children(self.render_confirmation(window_corners, cx));
         window_frame::frame(content, window)
     }
@@ -2880,9 +2959,9 @@ impl Render for Editor {
 #[cfg(test)]
 mod tests {
     use atelier_core::{BlockKind, Caret};
-    use gpui::TestAppContext;
+    use gpui::{ClipboardItem, TestAppContext};
 
-    use crate::editor::test_support::open_editor;
+    use crate::editor::test_support::{open_editor, outline};
 
     const PAGE: &[(BlockKind, &str, usize)] = &[
         (BlockKind::Title, "T", 0),
@@ -2921,5 +3000,106 @@ mod tests {
             assert_eq!(editor.caret, Caret::new(1, 0));
             assert_eq!(editor.selected_range(), 0..13);
         });
+    }
+
+    // --- Code blocks ------------------------------------------------------------
+
+    const EMPTY: &[(BlockKind, &str, usize)] =
+        &[(BlockKind::Title, "T", 0), (BlockKind::Paragraph, "", 0)];
+
+    fn block_kinds(
+        editor: &gpui::Entity<super::Editor>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> Vec<BlockKind> {
+        editor.read_with(cx, |editor, _| {
+            editor
+                .page()
+                .blocks
+                .iter()
+                .map(|block| block.kind)
+                .collect()
+        })
+    }
+
+    #[gpui::test]
+    fn backticks_start_code_where_enter_adds_lines_until_an_empty_one(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, EMPTY, Caret::new(1, 0));
+        cx.simulate_input("```");
+        assert_eq!(
+            block_kinds(&editor, cx),
+            [BlockKind::Title, BlockKind::Code]
+        );
+        cx.simulate_input("let a = 1;");
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("run(a);");
+        cx.simulate_keystrokes("enter enter");
+        assert_eq!(
+            outline(&editor, cx),
+            [
+                ("T".to_string(), 0),
+                ("let a = 1;\nrun(a);".to_string(), 0),
+                (String::new(), 0)
+            ]
+        );
+        assert_eq!(
+            block_kinds(&editor, cx),
+            [BlockKind::Title, BlockKind::Code, BlockKind::Paragraph],
+            "the second Enter left the code block"
+        );
+    }
+
+    #[gpui::test]
+    fn tab_in_code_types_four_spaces(cx: &mut TestAppContext) {
+        let code = &[(BlockKind::Title, "T", 0), (BlockKind::Code, "if a {}", 0)];
+        let (editor, cx) = open_editor(cx, code, Caret::new(1, 0));
+        cx.simulate_keystrokes("tab");
+        assert_eq!(outline(&editor, cx)[1], ("    if a {}".to_string(), 0));
+        editor.read_with(cx, |editor, _| assert_eq!(editor.caret, Caret::new(1, 4)));
+    }
+
+    #[gpui::test]
+    fn a_slash_in_code_opens_no_menu(cx: &mut TestAppContext) {
+        let code = &[(BlockKind::Title, "T", 0), (BlockKind::Code, "", 0)];
+        let (editor, cx) = open_editor(cx, code, Caret::new(1, 0));
+        cx.simulate_input("/");
+        editor.read_with(cx, |editor, _| {
+            assert!(editor.slash_menu.is_none());
+            assert_eq!(editor.page().blocks[1].text, "/");
+        });
+    }
+
+    #[gpui::test]
+    fn lines_pasted_in_code_stay_lines_of_code(cx: &mut TestAppContext) {
+        let code = &[(BlockKind::Title, "T", 0), (BlockKind::Code, "", 0)];
+        let (editor, cx) = open_editor(cx, code, Caret::new(1, 0));
+        cx.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string("- a\n- b".into())));
+        cx.simulate_keystrokes("secondary-v");
+        assert_eq!(
+            outline(&editor, cx),
+            [("T".to_string(), 0), ("- a\n- b".to_string(), 0)]
+        );
+    }
+
+    #[gpui::test]
+    fn down_goes_through_the_lines_of_code_before_the_next_block(cx: &mut TestAppContext) {
+        let code = &[
+            (BlockKind::Title, "T", 0),
+            (BlockKind::Code, "ab\ncd", 0),
+            (BlockKind::Paragraph, "after", 0),
+        ];
+        let (editor, cx) = open_editor(cx, code, Caret::new(1, 1));
+        // Draw once, so the code block has its layout.
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down");
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.caret.block, 1, "still in the code block");
+            assert!(
+                editor.caret.offset >= 3,
+                "on its second line: {:?}",
+                editor.caret
+            );
+        });
+        cx.simulate_keystrokes("down");
+        editor.read_with(cx, |editor, _| assert_eq!(editor.caret.block, 2));
     }
 }
