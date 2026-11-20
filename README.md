@@ -1,6 +1,6 @@
 # atelier-desktop
 
-The desktop app of [Atelier](../docs/README.md), a free, native, local-first
+The desktop app of [Atelier](../atelier-docs/README.md), a free, native, local-first
 alternative to Notion. macOS first, then Linux (Wayland and X11) and Windows.
 
 Built with [GPUI](https://gpui.rs), the UI framework of the Zed editor, taken
@@ -12,15 +12,15 @@ handles input and drawing.
 ## Getting the code
 
 The three repositories are cloned side by side: the app builds the core from
-`../core`.
+`../atelier-core`.
 
 ```bash
 mkdir Atelier && cd Atelier
-git clone git@github.com:Atelier-BrainHelper/atelier-core.git core
-git clone git@github.com:Atelier-BrainHelper/atelier-desktop.git desktop
-git clone git@github.com:Atelier-BrainHelper/atelier-docs.git docs
-cd desktop
-git -C ../core switch proto && git -C ../docs switch proto && git switch proto
+git clone git@github.com:Atelier-BrainHelper/atelier-core.git
+git clone git@github.com:Atelier-BrainHelper/atelier-desktop.git
+git clone git@github.com:Atelier-BrainHelper/atelier-docs.git
+cd atelier-desktop
+git -C ../atelier-core switch proto && git -C ../atelier-docs switch proto && git switch proto
 ```
 
 Work happens on `proto`; `main` only holds releases.

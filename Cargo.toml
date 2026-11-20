@@ -11,9 +11,9 @@ name = "atelier"
 path = "src/main.rs"
 
 [dependencies]
-# The core, cloned next to this repository (see ADR 0002 in the docs
+# The core, cloned next to this repository as `atelier-core` (see ADR 0002 in the docs
 # repository). It will point to a tagged git version once we release.
-atelier-core = { path = "../core" }
+atelier-core = { path = "../atelier-core" }
 # GPUI from Zed's repository, pinned to one commit: the last release on
 # crates.io (0.2.2, October 2025) draws the macOS system font with clipped
 # glyphs, fixed in Zed since. `gpui_platform` provides the window system of
