@@ -21,6 +21,7 @@
 //!   converts between the two.
 //! - `block_selection`: selecting whole blocks, and what keys do to them;
 //! - `block_drag`: dragging blocks by their ⋮⋮ handle;
+//! - `notice`: the bar that shows errors (a page that can't be opened…);
 //! - `sidebar`: the sidebar and the top bar;
 //! - `table`: the table of a database page, and the properties of its rows;
 //! - `cell_editing`: editing a database cell in place, and the keyboard
@@ -31,11 +32,12 @@
 mod block_drag;
 mod block_selection;
 mod cell_editing;
+mod notice;
 mod property_menu;
 mod sidebar;
 mod table;
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;
 mod text_field;
 
 use std::{
@@ -358,6 +360,8 @@ pub struct Editor {
     block_drag: Option<BlockDrag>,
     /// The selection rectangle being drawn from the page margin, if any.
     marquee: Option<Marquee>,
+    /// The message of the notice bar (an error), if any.
+    notice: Option<SharedString>,
     /// The selected blocks with their children, computed once per frame and
     /// read while drawing the list (empty when no block is selected).
     selected_blocks: Range<usize>,
@@ -493,6 +497,7 @@ impl Editor {
             block_selection: None,
             block_drag: None,
             marquee: None,
+            notice: None,
             selected_blocks: 0..0,
             slash_menu: None,
             cell_editor: None,
@@ -595,7 +600,13 @@ impl Editor {
         };
         self.save_task = Some(cx.spawn(async move |editor, cx| {
             cx.background_executor().timer(delay).await;
-            editor.update(cx, |editor, _| editor.save_now()).ok();
+            editor
+                .update(cx, |editor, cx| {
+                    editor.save_now();
+                    // A failed save shows a notice.
+                    cx.notify();
+                })
+                .ok();
         }));
     }
 
@@ -611,12 +622,12 @@ impl Editor {
         }
         match result {
             Ok(()) => self.unsaved_since = None,
-            // Shown in the terminal for now; a message in the window will
-            // come with the app's notifications.
-            Err(error) => eprintln!("[saving] {error}"),
+            Err(error) => self.show_notice(format!(
+                "your changes couldn't be saved ({error}): Atelier tries again at the next change"
+            )),
         }
         for error in self.workspace.take_load_errors() {
-            eprintln!("[loading] {error}");
+            self.show_notice(error.to_string());
         }
     }
 
@@ -1301,7 +1312,7 @@ impl Editor {
     /// it to the history. Does nothing for an unknown page.
     fn open_page(&mut self, page_id: DocumentId, cx: &mut Context<Self>) {
         if self.workspace.open_page(page_id).is_none() {
-            return;
+            return self.report_unreadable_page(page_id, cx);
         }
         self.history.visit(page_id);
         self.show_current_page(cx);
@@ -1398,6 +1409,8 @@ impl Editor {
     /// the cursor at the end of the title.
     fn show_current_page(&mut self, cx: &mut Context<Self>) {
         self.pending_timing = Some(("page opened", Instant::now()));
+        // A new page leaves the message about the previous one.
+        self.notice = None;
         // Leaving a page saves it at once, rather than 1 second later.
         self.save_now();
         let page_id = self.history.current_page();
@@ -1456,7 +1469,7 @@ impl Editor {
                 options: Vec::new(),
             },
         ) {
-            eprintln!("[database] {error}");
+            self.show_notice(error.to_string());
         }
         self.open_page(database_id, cx);
     }
@@ -2797,6 +2810,7 @@ impl Render for Editor {
                     .flex()
                     .flex_col()
                     .child(self.render_top_bar(cx))
+                    .children(self.render_notice(cx))
                     .child(
                         div()
                             .flex_1()

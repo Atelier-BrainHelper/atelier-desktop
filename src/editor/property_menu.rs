@@ -18,7 +18,7 @@ use atelier_core::{
     Currency, DocumentId, EditKind, NumberFormat, NumberStyle, PropertyId, PropertyType,
     SelectOption, StatusGroup, StatusOption,
 };
-use gpui::{AnyElement, Context, div, prelude::*, px};
+use gpui::{AnyElement, Context, SharedString, div, prelude::*, px};
 
 use super::Editor;
 use super::cell_editing::{OPTION_COLORS, has_options, menu_line, menu_panel, options_of};
@@ -199,6 +199,7 @@ impl Editor {
         }
         self.start_undo_step(EditKind::Other);
         report(
+            &mut self.notice,
             self.workspace
                 .edit_database(menu.database, |database, rows| {
                     database.rename_property(property, new_name, rows.iter_mut())
@@ -230,8 +231,10 @@ impl Editor {
         };
         self.start_undo_step(EditKind::Other);
         let name = kind.label().to_string();
-        let Some(property) = report(self.workspace.add_property(database, name.clone(), kind))
-        else {
+        let Some(property) = report(
+            &mut self.notice,
+            self.workspace.add_property(database, name.clone(), kind),
+        ) else {
             return;
         };
         self.property_menu = Some(PropertyMenu {
@@ -259,9 +262,12 @@ impl Editor {
         let new_kind = changed_kind(&old_kind, &chosen);
         if new_kind != old_kind {
             self.start_undo_step(EditKind::Other);
-            report(self.workspace.edit_database(database, |database, rows| {
-                database.change_property_type(property, new_kind, rows.iter_mut())
-            }));
+            report(
+                &mut self.notice,
+                self.workspace.edit_database(database, |database, rows| {
+                    database.change_property_type(property, new_kind, rows.iter_mut())
+                }),
+            );
         }
         self.show_menu_page(MenuPage::Main, cx);
     }
@@ -278,9 +284,12 @@ impl Editor {
             },
         };
         self.start_undo_step(EditKind::Other);
-        report(self.workspace.edit_database(database, |database, rows| {
-            database.change_property_type(property, new_kind, rows.iter_mut())
-        }));
+        report(
+            &mut self.notice,
+            self.workspace.edit_database(database, |database, rows| {
+                database.change_property_type(property, new_kind, rows.iter_mut())
+            }),
+        );
         cx.notify();
     }
 
@@ -306,9 +315,12 @@ impl Editor {
                 OPTION_COLORS[(index + 1) % OPTION_COLORS.len()]
             });
         self.start_undo_step(EditKind::Other);
-        report(self.workspace.edit_database(database, |database, rows| {
-            database.recolor_option(property, option, next_color, rows.iter_mut())
-        }));
+        report(
+            &mut self.notice,
+            self.workspace.edit_database(database, |database, rows| {
+                database.recolor_option(property, option, next_color, rows.iter_mut())
+            }),
+        );
         cx.notify();
     }
 
@@ -318,9 +330,12 @@ impl Editor {
             return;
         };
         self.start_undo_step(EditKind::Other);
-        report(self.workspace.edit_database(database, |database, rows| {
-            database.remove_option(property, option, rows.iter_mut())
-        }));
+        report(
+            &mut self.notice,
+            self.workspace.edit_database(database, |database, rows| {
+                database.remove_option(property, option, rows.iter_mut())
+            }),
+        );
         cx.notify();
     }
 
@@ -331,9 +346,12 @@ impl Editor {
         };
         self.close_property_menu(cx);
         self.start_undo_step(EditKind::Other);
-        report(self.workspace.edit_database(database, |database, rows| {
-            database.duplicate_property(property, rows.iter_mut())
-        }));
+        report(
+            &mut self.notice,
+            self.workspace.edit_database(database, |database, rows| {
+                database.duplicate_property(property, rows.iter_mut())
+            }),
+        );
     }
 
     /// "Delete property", with its values (Cmd+Z brings them back).
@@ -343,9 +361,12 @@ impl Editor {
         };
         self.property_menu = None;
         self.start_undo_step(EditKind::Other);
-        report(self.workspace.edit_database(database, |database, rows| {
-            database.remove_property(property, rows.iter_mut())
-        }));
+        report(
+            &mut self.notice,
+            self.workspace.edit_database(database, |database, rows| {
+                database.remove_property(property, rows.iter_mut())
+            }),
+        );
         cx.notify();
     }
 
@@ -535,11 +556,20 @@ impl Editor {
     }
 }
 
-/// Prints a refused change (the menu then stays as it was), and gives back
-/// the result of an accepted one. A free function rather than a method: it
-/// is called with `self.workspace` borrowed for the change itself.
-fn report<T>(result: Result<T, atelier_core::DatabaseError>) -> Option<T> {
-    result.map_err(|error| eprintln!("[database] {error}")).ok()
+/// Shows a refused change in the notice bar (the menu then stays as it
+/// was), and gives back the result of an accepted one. A free function
+/// rather than a method: it is called with `self.workspace` borrowed for the
+/// change itself, so it only borrows the `notice` field.
+fn report<T>(
+    notice: &mut Option<SharedString>,
+    result: Result<T, atelier_core::DatabaseError>,
+) -> Option<T> {
+    result
+        .map_err(|error| {
+            eprintln!("[database] {error}");
+            *notice = Some(super::notice::as_sentence(&error.to_string()).into());
+        })
+        .ok()
 }
 
 /// A small grey title inside a menu.

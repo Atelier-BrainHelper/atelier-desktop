@@ -1,0 +1,182 @@
+//! The notice bar: a message at the top of the page area when something
+//! went wrong, such as a page that can't be opened (saved by an older
+//! prototype of Atelier, ADR 0009), a save that failed, or a database
+//! change that was refused. Until now these only went to the terminal.
+//!
+//! One message is shown at a time (a new one replaces it); it stays until
+//! its ✕ is clicked or another page opens. Every message also goes to the
+//! terminal, for the logs.
+
+use atelier_core::{DocumentId, PageFormatError, StoreError};
+use gpui::{AnyElement, Context, MouseButton, div, prelude::*, px};
+
+use super::Editor;
+use crate::theme;
+
+impl Editor {
+    /// Shows `message` in the notice bar, replacing the one shown, and
+    /// writes it to the terminal. The caller redraws (`cx.notify()`), as
+    /// after any change.
+    pub(super) fn show_notice(&mut self, message: impl AsRef<str>) {
+        let message = as_sentence(message.as_ref());
+        eprintln!("[notice] {message}");
+        self.notice = Some(message.into());
+    }
+
+    /// The ✕ of the notice bar.
+    pub(super) fn dismiss_notice(&mut self, cx: &mut Context<Self>) {
+        if self.notice.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// A page couldn't be opened: says which one and why. The page shown
+    /// stays the same.
+    pub(super) fn report_unreadable_page(&mut self, page_id: DocumentId, cx: &mut Context<Self>) {
+        let title = self
+            .workspace
+            .info(page_id)
+            .map(|info| info.title.clone())
+            .unwrap_or_default();
+        let errors = self.workspace.take_load_errors();
+        self.show_notice(unreadable_page_message(&title, errors.first()));
+        for other_error in errors.iter().skip(1) {
+            eprintln!("[loading] {other_error}");
+        }
+        cx.notify();
+    }
+
+    /// The notice bar, when there is a message.
+    pub(super) fn render_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let message = self.notice.clone()?;
+        Some(
+            div()
+                .flex()
+                .items_start()
+                .gap(px(12.))
+                .px(px(16.))
+                .py(px(10.))
+                .bg(theme::notice_background())
+                .text_color(theme::notice_text())
+                .text_size(px(14.))
+                .child(div().flex_1().child(message))
+                .child(
+                    div()
+                        .id("close-notice")
+                        .debug_selector(|| "close-notice".to_string())
+                        .px(px(6.))
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .hover(|button| button.bg(theme::hover()))
+                        .child("✕")
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|editor, _, _, cx| {
+                                cx.stop_propagation();
+                                editor.dismiss_notice(cx);
+                            }),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+/// Why a page can't be opened, for the notice bar: a page from an older
+/// prototype gets an explanation and what to do; other errors are quoted.
+pub(super) fn unreadable_page_message(title: &str, error: Option<&StoreError>) -> String {
+    let title = if title.is_empty() { "Untitled" } else { title };
+    match error {
+        Some(StoreError::DamagedPage(_, PageFormatError::OlderPrototype(_))) => format!(
+            "“{title}” can't be opened: it was saved by an older prototype of Atelier, \
+             and prototypes don't convert their old pages. Create a new workspace to keep \
+             going."
+        ),
+        Some(error) => format!("“{title}” can't be opened: {error}"),
+        None => format!("“{title}” can't be opened"),
+    }
+}
+
+/// Errors from the core are written as lowercase clauses ("the page is
+/// damaged"): the notice bar shows sentences.
+pub(super) fn as_sentence(text: &str) -> String {
+    let mut characters = text.trim().chars();
+    let Some(first) = characters.next() else {
+        return String::new();
+    };
+    let mut sentence: String = first.to_uppercase().chain(characters).collect();
+    if !sentence.ends_with(['.', '!', '?']) {
+        sentence.push('.');
+    }
+    sentence
+}
+
+#[cfg(test)]
+mod tests {
+    use atelier_core::Caret;
+    use gpui::{Modifiers, TestAppContext};
+
+    use super::*;
+    use crate::editor::test_support::{open_editor_on, workspace_with_old_pages};
+
+    #[test]
+    fn a_page_from_an_older_prototype_says_what_to_do() {
+        let error = StoreError::DamagedPage(DocumentId::new(), PageFormatError::OlderPrototype(2));
+        let message = unreadable_page_message("Trip", Some(&error));
+        assert!(message.starts_with("“Trip” can't be opened: it was saved by an older prototype"));
+        assert!(message.contains("Create a new workspace"));
+        assert_eq!(
+            unreadable_page_message("", None),
+            "“Untitled” can't be opened"
+        );
+    }
+
+    #[test]
+    fn messages_become_sentences() {
+        assert_eq!(as_sentence("the page is damaged"), "The page is damaged.");
+        assert_eq!(as_sentence("Done."), "Done.");
+        assert_eq!(as_sentence("  "), "");
+    }
+
+    #[gpui::test]
+    fn opening_a_page_from_an_older_prototype_shows_why_and_stays_put(cx: &mut TestAppContext) {
+        let (workspace, pages) = workspace_with_old_pages(&["Today", "Old notes"], &[1]);
+        let (editor, cx) = open_editor_on(cx, workspace, pages[0], Caret::new(0, 0));
+        editor.update(cx, |editor, cx| editor.open_page(pages[1], cx));
+        editor.read_with(cx, |editor, _| {
+            let notice = editor.notice.clone().expect("a notice is shown");
+            assert!(
+                notice.starts_with("“Old notes” can't be opened"),
+                "{notice}"
+            );
+            assert_eq!(editor.history.current_page(), pages[0], "still on “Today”");
+        });
+    }
+
+    #[gpui::test]
+    fn the_notice_closes_with_its_button(cx: &mut TestAppContext) {
+        let (workspace, pages) = workspace_with_old_pages(&["Today", "Old notes"], &[1]);
+        let (editor, cx) = open_editor_on(cx, workspace, pages[0], Caret::new(0, 0));
+        editor.update(cx, |editor, cx| editor.open_page(pages[1], cx));
+        cx.run_until_parked();
+        let close_button = cx
+            .debug_bounds("close-notice")
+            .expect("the notice bar is drawn");
+        cx.simulate_click(close_button.center(), Modifiers::none());
+        editor.read_with(cx, |editor, _| assert_eq!(editor.notice, None));
+    }
+
+    #[gpui::test]
+    fn opening_a_readable_page_clears_the_notice(cx: &mut TestAppContext) {
+        let (workspace, pages) = workspace_with_old_pages(&["Today", "Old notes", "Ideas"], &[1]);
+        let (editor, cx) = open_editor_on(cx, workspace, pages[0], Caret::new(0, 0));
+        editor.update(cx, |editor, cx| {
+            editor.open_page(pages[1], cx);
+            editor.open_page(pages[2], cx);
+        });
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.notice, None);
+            assert_eq!(editor.history.current_page(), pages[2]);
+        });
+    }
+}

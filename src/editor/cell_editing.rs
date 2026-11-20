@@ -373,7 +373,7 @@ impl Editor {
         }
         let new_value = match definition.value_from_text(cell_editor.field.text()) {
             Ok(new_value) => new_value,
-            Err(error) => return eprintln!("[database] {error}"),
+            Err(error) => return self.show_notice(error.to_string()),
         };
         if new_value == self.shown_value(cell_editor.row, cell_editor.property) {
             return;
@@ -389,7 +389,7 @@ impl Editor {
                 .clear_property_value(cell_editor.row, cell_editor.property),
         };
         if let Err(error) = result {
-            eprintln!("[database] {error}");
+            self.show_notice(error.to_string());
         }
     }
 
@@ -454,7 +454,7 @@ impl Editor {
                     .add_option(database_id, property, name, color)
                 {
                     Ok(new_option) => new_option,
-                    Err(error) => return eprintln!("[database] {error}"),
+                    Err(error) => return self.show_notice(error.to_string()),
                 }
             }
         };
@@ -517,7 +517,7 @@ impl Editor {
             None => self.workspace.clear_property_value(row, property),
         };
         if let Err(error) = result {
-            eprintln!("[database] {error}");
+            self.show_notice(error.to_string());
         }
         if !matches!(definition.kind, PropertyType::MultiSelect { .. }) {
             self.cell_editor = None;

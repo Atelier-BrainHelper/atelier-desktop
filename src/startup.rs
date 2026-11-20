@@ -119,9 +119,29 @@ pub fn ready_to_show(mut workspace: Workspace) -> Result<(Workspace, DocumentId)
             .save_changes()
             .map_err(|error| error.to_string())?;
     }
-    match workspace.root_documents().first().copied() {
+    // The first top-level page that can be read: pages saved by an older
+    // prototype can't (ADR 0009), and the editor needs a page to show.
+    let top_level_pages = workspace.root_documents().to_vec();
+    if top_level_pages.is_empty() {
+        return Err("the workspace has no top-level page".to_string());
+    }
+    let start_page = top_level_pages
+        .into_iter()
+        .find(|&page_id| workspace.open_page(page_id).is_some());
+    match start_page {
         Some(start_page) => Ok((workspace, start_page)),
-        None => Err("the workspace has no top-level page".to_string()),
+        None => {
+            let reason = workspace
+                .take_load_errors()
+                .first()
+                .map(|error| format!(": {error}"))
+                .unwrap_or_default();
+            Err(format!(
+                "none of the top-level pages of this workspace can be opened{reason}. \
+                 Pages saved by an older prototype of Atelier can't be read: create a new \
+                 workspace"
+            ))
+        }
     }
 }
 
@@ -165,6 +185,24 @@ mod tests {
 
     /// Keys kept in plain files of the test folder, so they survive between
     /// two openings like the keychain would.
+    #[test]
+    fn the_app_starts_on_the_first_page_that_can_be_read() {
+        let (workspace, pages) =
+            crate::editor::test_support::workspace_with_old_pages(&["Old", "Today"], &[0]);
+        let (_, start_page) = ready_to_show(workspace).expect("one page can be read");
+        assert_eq!(start_page, pages[1]);
+    }
+
+    #[test]
+    fn a_workspace_whose_pages_all_come_from_an_older_prototype_says_so() {
+        let (workspace, _) =
+            crate::editor::test_support::workspace_with_old_pages(&["Old", "Older"], &[0, 1]);
+        let Err(message) = ready_to_show(workspace) else {
+            panic!("no page can be read, so the workspace can't be shown");
+        };
+        assert!(message.contains("older prototype"), "{message}");
+    }
+
     fn test_vault(root: &Path) -> Box<dyn KeyVault> {
         Box::new(InsecureFileKeyVault::new(root.join("keys")))
     }

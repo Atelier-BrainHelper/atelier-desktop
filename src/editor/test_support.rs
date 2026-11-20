@@ -6,10 +6,17 @@
 //! or mouse events, then checks the page and the editor's state. The
 //! shortcuts are those of the app ([`super::bind_keys`]).
 
-use atelier_core::{Block, BlockKind, Caret, Workspace};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use atelier_core::{
+    Block, BlockKind, Caret, DocumentId, MemoryPageStore, PageFormatError, PagePropertiesValues,
+    PageStore, StoreChanges, StoreError, StoredDocument, Workspace,
+};
 use gpui::{Entity, Pixels, Point, TestAppContext, VisualTestContext, point, px};
 
 use super::Editor;
+use crate::theme;
 
 /// Opens an editor on a page made of `(type, text, depth)` blocks (the first
 /// one is the title), focused, with the app's shortcuts and the cursor at
@@ -19,7 +26,6 @@ pub(super) fn open_editor<'test>(
     blocks: &[(BlockKind, &str, usize)],
     caret: Caret,
 ) -> (Entity<Editor>, &'test mut VisualTestContext) {
-    cx.update(super::bind_keys);
     let mut workspace = Workspace::new();
     let page_id = workspace.create_page(blocks[0].1);
     workspace.edit_page(page_id, |page| {
@@ -28,6 +34,18 @@ pub(super) fn open_editor<'test>(
             .map(|&(kind, text, depth)| Block::new(kind, text).at_depth(depth))
             .collect();
     });
+    open_editor_on(cx, workspace, page_id, caret)
+}
+
+/// Opens an editor on `page_id` of `workspace`, focused, with the app's
+/// shortcuts and the cursor at `caret`.
+pub(super) fn open_editor_on(
+    cx: &mut TestAppContext,
+    workspace: Workspace,
+    page_id: DocumentId,
+    caret: Caret,
+) -> (Entity<Editor>, &mut VisualTestContext) {
+    cx.update(super::bind_keys);
     let (editor, cx) = cx.add_window_view(|_, cx| Editor::new(workspace, page_id, cx));
     cx.update(|window, cx| {
         let focus_handle = editor.read(cx).focus_handle.clone();
@@ -72,18 +90,30 @@ pub(super) fn point_in_block(
     })
 }
 
-/// The middle of a block's ⋮⋮ drag handle, in the margin left of its text
-/// (for blocks without a marker: paragraphs, headings).
+/// The middle of a block's ⋮⋮ drag handle, in the margin left of the block
+/// (worked out from the page layout, so it fits every block type).
 pub(super) fn handle_of_block(
     editor: &Entity<Editor>,
     block_index: usize,
     cx: &mut VisualTestContext,
 ) -> Point<Pixels> {
-    let text_start = point_in_block(editor, block_index, 0., cx);
-    point(
-        text_start.x - px(crate::theme::DRAG_HANDLE_WIDTH / 2. + 4.),
-        text_start.y,
-    )
+    cx.run_until_parked();
+    editor.read_with(cx, |editor, _| {
+        let row = editor
+            .block_list
+            .bounds_for_item(block_index)
+            .expect("the row is drawn in the test window");
+        let block = &editor.page().blocks[block_index];
+        let column_width = px(theme::PAGE_WIDTH).min(row.size.width);
+        let column_left = row.left() + (row.size.width - column_width) / 2.;
+        let block_left =
+            column_left + px(theme::PAGE_SIDE_PADDING + theme::INDENT_WIDTH * block.depth as f32);
+        let metrics = theme::metrics(block.kind);
+        point(
+            block_left - px(theme::DRAG_HANDLE_WIDTH / 2. + 4.),
+            row.top() + metrics.space_above + metrics.line_height / 2.,
+        )
+    })
 }
 
 /// A point at `height` (0 is the top, 1 the bottom) of a block's row in the
@@ -123,4 +153,66 @@ pub(super) fn margin_point(
             .expect("the row is drawn in the test window");
         point(row.left() + px(20.), row.top() + row.size.height * height)
     })
+}
+
+/// A store whose pages in `old_pages` can't be read, as if an older
+/// prototype of Atelier had saved them (ADR 0009); the others are kept in a
+/// [`MemoryPageStore`] shared with the store that wrote them.
+struct StoreWithOldPages {
+    pages: Rc<RefCell<MemoryPageStore>>,
+    old_pages: Vec<DocumentId>,
+}
+
+impl PageStore for StoreWithOldPages {
+    fn load_index(&self) -> Result<Vec<StoredDocument>, StoreError> {
+        self.pages.borrow().load_index()
+    }
+
+    fn load_page(&self, page_id: DocumentId) -> Result<Option<atelier_core::Page>, StoreError> {
+        if self.old_pages.contains(&page_id) {
+            return Err(StoreError::DamagedPage(
+                page_id,
+                PageFormatError::OlderPrototype(2),
+            ));
+        }
+        self.pages.borrow().load_page(page_id)
+    }
+
+    fn load_property_values(
+        &self,
+        page_ids: &[DocumentId],
+    ) -> Result<Vec<(DocumentId, PagePropertiesValues)>, StoreError> {
+        self.pages.borrow().load_property_values(page_ids)
+    }
+
+    fn save_changes(&mut self, changes: &StoreChanges<'_>) -> Result<(), StoreError> {
+        self.pages.borrow_mut().save_changes(changes)
+    }
+}
+
+/// A saved workspace with one top-level page per title, reopened so that
+/// the pages at the `old` positions can't be read (saved by an older
+/// prototype). Returns the workspace and the pages' ids, in `titles` order.
+pub(crate) fn workspace_with_old_pages(
+    titles: &[&str],
+    old: &[usize],
+) -> (Workspace, Vec<DocumentId>) {
+    let pages = Rc::new(RefCell::new(MemoryPageStore::default()));
+    let mut writer = Workspace::open(StoreWithOldPages {
+        pages: pages.clone(),
+        old_pages: Vec::new(),
+    })
+    .expect("an empty store opens");
+    let page_ids: Vec<DocumentId> = titles
+        .iter()
+        .map(|title| writer.create_page(*title))
+        .collect();
+    writer.save_changes().expect("a memory store saves");
+    drop(writer);
+    let workspace = Workspace::open(StoreWithOldPages {
+        pages,
+        old_pages: old.iter().map(|&position| page_ids[position]).collect(),
+    })
+    .expect("the index is readable");
+    (workspace, page_ids)
 }

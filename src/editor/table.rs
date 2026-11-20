@@ -151,7 +151,7 @@ impl Editor {
             property.id,
             PropertyValue::Checkbox(!is_checked),
         ) {
-            eprintln!("[database] {error}");
+            self.show_notice(error.to_string());
         }
         cx.notify();
     }

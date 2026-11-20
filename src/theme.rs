@@ -48,6 +48,16 @@ pub fn block_selection() -> Hsla {
     rgba(0x2383e224).into()
 }
 
+/// Background of the notice bar, which shows errors (a light red).
+pub fn notice_background() -> Hsla {
+    rgb(0xfdebec).into()
+}
+
+/// Text of the notice bar (a dark red, readable on its background).
+pub fn notice_text() -> Hsla {
+    rgb(0x9f2f2d).into()
+}
+
 /// Text cursor color.
 pub fn caret() -> Hsla {
     rgb(0x37352f).into()

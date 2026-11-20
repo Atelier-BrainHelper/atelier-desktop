@@ -10,9 +10,10 @@
 //!   it in its lower half (below a closed toggle means after its hidden
 //!   children).
 //! - **How deep**: moving the mouse right or left by one indentation step
-//!   nests the blocks one level deeper or shallower, within what the tree
-//!   allows there (`Page::depths_for_move`, in the core): the line shows the
-//!   depth the blocks will really get.
+//!   nests the blocks one level deeper or shallower, within what the core
+//!   allows there (`Page::depths_for_drag`: like Tab, only list items and
+//!   toggles become the child of the block above): the line shows the depth
+//!   the blocks will really get.
 //! - Near the top or bottom edge of the page, the page scrolls.
 //!
 //! The drag uses plain mouse events (like the text selection), not GPUI's
@@ -162,7 +163,7 @@ impl Editor {
 
         let steps = ((position.x - drag.start_x) / px(theme::INDENT_WIDTH)).round() as isize;
         let wished_depth = (drag.group_depth as isize + steps).max(0) as usize;
-        let allowed = page.depths_for_move(&drag.group, before)?;
+        let allowed = page.depths_for_drag(&drag.group, before)?;
         let depth = wished_depth.clamp(*allowed.start(), *allowed.end());
 
         let stays_in_place = before == drag.group.start || before == drag.group.end;
@@ -326,7 +327,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_drop_never_goes_deeper_than_the_tree_allows(cx: &mut TestAppContext) {
+    fn a_dragged_paragraph_never_becomes_the_child_of_the_block_above(cx: &mut TestAppContext) {
         let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
         let handle = handle_of_block(&editor, 4, cx);
         press(handle, cx);
@@ -335,9 +336,27 @@ mod tests {
         release(far_right, cx);
         assert_eq!(
             outline(&editor, cx)[3],
-            line("c", 2),
-            "at most a child of \"a1\""
+            line("c", 1),
+            "beside \"a1\", not inside it (like Tab)"
         );
+    }
+
+    #[gpui::test]
+    fn a_dragged_bullet_goes_at_most_one_level_under_the_block_above(cx: &mut TestAppContext) {
+        let bullets = &[
+            (TITLE, "T", 0),
+            (TEXT, "a", 0),
+            (TEXT, "a1", 1),
+            (TEXT, "b", 0),
+            (BlockKind::Bulleted, "c", 0),
+        ];
+        let (editor, cx) = open_editor(cx, bullets, Caret::new(1, 0));
+        let handle = handle_of_block(&editor, 4, cx);
+        press(handle, cx);
+        let far_right = point_in_row(&editor, 3, UPPER_HALF, handle, INDENT_WIDTH * 6., cx);
+        move_to(far_right, cx);
+        release(far_right, cx);
+        assert_eq!(outline(&editor, cx)[3], line("c", 2), "a child of \"a1\"");
     }
 
     #[gpui::test]
