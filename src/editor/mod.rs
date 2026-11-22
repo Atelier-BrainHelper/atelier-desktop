@@ -30,6 +30,7 @@
 //! - `mentions`: the `@` menu and the backlinks;
 //! - `equation_editor`: inline equations (Cmd+Shift+E, the source field);
 //! - `date_editor`: the panel a click on a date opens;
+//! - `settings`: the Settings panel (Cmd+,), the workspace's settings;
 //! - `trash`: the trash panel, the bar of a trashed page, and the
 //!   confirmation before deleting for good;
 //! - `sidebar`: the sidebar and the top bar;
@@ -50,6 +51,7 @@ mod link_editor;
 mod mentions;
 mod notice;
 mod property_menu;
+mod settings;
 mod sidebar;
 mod table;
 #[cfg(test)]
@@ -92,6 +94,7 @@ use equation_editor::EquationEditor;
 use inline_objects::InlineObject;
 use link_editor::LinkEditor;
 use mentions::MentionMenu;
+use settings::SettingsPanel;
 use text_field::FieldKey;
 use trash::Confirmation;
 
@@ -151,6 +154,7 @@ actions!(
         ToggleInlineCode,
         EditLink,
         ToggleEquation,
+        ToggleSettings,
     ]
 );
 
@@ -238,6 +242,7 @@ pub fn bind_keys(cx: &mut App) {
         shortcut(&format!("{command_key}-e"), Box::new(ToggleInlineCode)),
         shortcut(&format!("{command_key}-k"), Box::new(EditLink)),
         shortcut(&format!("{command_key}-shift-e"), Box::new(ToggleEquation)),
+        shortcut(&format!("{command_key}-,"), Box::new(ToggleSettings)),
         // Moving blocks up and down, with their children, as in Notion.
         shortcut(&format!("{command_key}-shift-up"), Box::new(MoveBlocksUp)),
         shortcut(
@@ -431,6 +436,9 @@ pub struct Editor {
     /// The date panel (a click on a date), when open: it then receives
     /// the keyboard.
     date_editor: Option<DateEditor>,
+    /// The Settings panel (Cmd+,), when open: its field then receives the
+    /// keyboard.
+    settings_panel: Option<SettingsPanel>,
     /// Today, for the labels of dates (`@Tomorrow`) and what the `@` menu
     /// reads: taken again at each frame, so labels follow the days.
     today: CalendarDate,
@@ -582,6 +590,7 @@ impl Editor {
             link_editor: None,
             equation_editor: None,
             date_editor: None,
+            settings_panel: None,
             today: CalendarDate::today(),
             notice: None,
             trash_panel_open: false,
@@ -3107,6 +3116,9 @@ impl Render for Editor {
             }))
             .on_action(cx.listener(|editor, _: &ToggleInlineCode, _, cx| {
                 editor.toggle_text_style(TextStyle::Code, cx);
+            }))
+            .on_action(cx.listener(|editor, _: &ToggleSettings, _, cx| {
+                editor.toggle_settings(cx);
             }))
             .on_action(cx.listener(|editor, _: &ToggleEquation, _, cx| {
                 editor.toggle_equation(cx);

@@ -11,7 +11,7 @@ use std::rc::Rc;
 
 use atelier_core::{
     Block, BlockKind, Caret, DocumentId, MemoryPageStore, PageFormatError, PagePropertiesValues,
-    PageStore, StoreChanges, StoreError, StoredDocument, Workspace,
+    PageStore, StoreChanges, StoreError, StoredDocument, Workspace, WorkspaceSettings,
 };
 use gpui::{Entity, Pixels, Point, TestAppContext, VisualTestContext, point, px};
 
@@ -183,6 +183,10 @@ impl PageStore for StoreWithOldPages {
         page_ids: &[DocumentId],
     ) -> Result<Vec<(DocumentId, PagePropertiesValues)>, StoreError> {
         self.pages.borrow().load_property_values(page_ids)
+    }
+
+    fn load_settings(&self) -> Result<Option<WorkspaceSettings>, StoreError> {
+        self.pages.borrow().load_settings()
     }
 
     fn save_changes(&mut self, changes: &StoreChanges<'_>) -> Result<(), StoreError> {

@@ -119,6 +119,7 @@ impl Editor {
             || self.link_editor.is_some()
             || self.equation_editor.is_some()
             || self.date_editor.is_some()
+            || self.settings_panel.is_some()
     }
 
     /// The text field that receives typing, if any. The property menu's name
@@ -132,6 +133,9 @@ impl Editor {
         }
         if let Some(date_editor) = &self.date_editor {
             return Some(&date_editor.field);
+        }
+        if let Some(settings_panel) = &self.settings_panel {
+            return Some(&settings_panel.reminder_time_field);
         }
         match &self.property_menu {
             Some(menu) => menu.name_field(),
@@ -151,6 +155,9 @@ impl Editor {
         }
         if let Some(date_editor) = &mut self.date_editor {
             return Some(&mut date_editor.field);
+        }
+        if let Some(settings_panel) = &mut self.settings_panel {
+            return Some(&mut settings_panel.reminder_time_field);
         }
         match &mut self.property_menu {
             Some(menu) => menu.name_field_mut(),
@@ -193,6 +200,9 @@ impl Editor {
         }
         if self.date_editor.is_some() {
             return self.apply_date(cx);
+        }
+        if self.settings_panel.is_some() {
+            return self.apply_settings(cx);
         }
         if self.property_menu.is_some() {
             return self.close_property_menu(cx);
@@ -279,6 +289,7 @@ impl Editor {
         self.close_link_editor(cx);
         self.close_equation_editor(cx);
         self.close_date_editor(cx);
+        self.close_settings(cx);
         self.close_property_menu(cx);
         self.finish_cell_edit(cx);
     }

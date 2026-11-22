@@ -152,6 +152,7 @@ impl Editor {
                         editor.create_top_level_database(cx);
                     })),
             )
+            .child(self.render_settings_entry(cx))
             .child(self.render_trash_entry(cx))
     }
 

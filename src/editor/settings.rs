@@ -1,0 +1,235 @@
+//! The Settings panel (ADR 0014): the workspace's settings, opened by the
+//! "Settings" entry of the sidebar or Cmd+, (Ctrl+, outside macOS).
+//!
+//! The settings belong to the workspace (the core's `WorkspaceSettings`),
+//! saved with its pages. For now there is one: the default reminder time,
+//! when a reminder on a date without a time rings. Its field takes the
+//! keyboard like the other fields: anything that reads as a time (`8am`,
+//! `7:30 pm`, `17:45`), Enter to apply, Escape to close without changing
+//! it.
+
+use atelier_core::{TimeOfDay, WorkspaceSettings};
+use gpui::{
+    Context, CursorStyle, FontWeight, IntoElement, MouseButton, anchored, deferred, div,
+    prelude::*, px,
+};
+
+use super::Editor;
+use super::text_field::TextField;
+use crate::theme;
+
+/// The Settings panel, while open.
+pub(super) struct SettingsPanel {
+    /// The default reminder time, as typed.
+    pub(super) reminder_time_field: TextField,
+}
+
+impl Editor {
+    /// The "Settings" entry or Cmd+,: opens the panel, or closes it.
+    pub(super) fn toggle_settings(&mut self, cx: &mut Context<Self>) {
+        if self.close_settings(cx) {
+            return;
+        }
+        // Leaves any other field first.
+        self.close_fields(cx);
+        let reminder_time = self.workspace.settings().default_reminder_time;
+        self.settings_panel = Some(SettingsPanel {
+            reminder_time_field: TextField::all_selected(reminder_time.label()),
+        });
+        cx.notify();
+    }
+
+    /// The time typed in the default reminder time field, `None` when it
+    /// isn't one.
+    fn typed_reminder_time(&self) -> Option<TimeOfDay> {
+        let panel = self.settings_panel.as_ref()?;
+        TimeOfDay::parse(panel.reminder_time_field.text())
+    }
+
+    /// Enter in the settings: applies the typed time and closes the panel.
+    /// Text that isn't a time keeps the panel open.
+    pub(super) fn apply_settings(&mut self, cx: &mut Context<Self>) {
+        let Some(default_reminder_time) = self.typed_reminder_time() else {
+            return;
+        };
+        self.workspace.set_settings(WorkspaceSettings {
+            default_reminder_time,
+        });
+        self.close_settings(cx);
+    }
+
+    /// Escape, a click outside, or the entry again: the panel closes,
+    /// keeping what was applied. Returns `false` when it wasn't open.
+    pub(super) fn close_settings(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.settings_panel.take().is_none() {
+            return false;
+        }
+        cx.notify();
+        true
+    }
+
+    // --- Drawing ------------------------------------------------------------
+
+    /// The "Settings" entry at the bottom of the sidebar, with the panel
+    /// next to it when open.
+    pub(super) fn render_settings_entry(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let is_open = self.settings_panel.is_some();
+        div()
+            .id("settings-entry")
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .mx(px(6.))
+            .px(px(8.))
+            .h(px(28.))
+            .rounded(px(6.))
+            .text_color(theme::text_muted())
+            .cursor(CursorStyle::PointingHand)
+            .hover(|style| style.bg(theme::hover()))
+            .when(is_open, |entry| entry.bg(theme::sidebar_selected()))
+            .child("⚙️")
+            .child("Settings")
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|editor, _, window, cx| {
+                window.focus(&editor.focus_handle, cx);
+                editor.toggle_settings(cx);
+            }))
+            .when_some(self.render_settings_panel(cx), |entry, panel| {
+                entry.child(
+                    deferred(anchored().snap_to_window_with_margin(px(8.)).child(panel))
+                        .with_priority(1),
+                )
+            })
+    }
+
+    /// The panel: one row per setting.
+    fn render_settings_panel(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let panel = self.settings_panel.as_ref()?;
+        let field = panel.reminder_time_field.render(
+            div()
+                .flex()
+                .items_center()
+                .w(px(120.))
+                .h(px(30.))
+                .px(px(8.))
+                .rounded(px(4.))
+                .bg(theme::hover())
+                .overflow_hidden(),
+            "8:00 AM",
+        );
+        let hint = match self.typed_reminder_time() {
+            Some(_) => "Enter to apply · Esc to close",
+            None => "Not a time: try 8am or 7:30 pm",
+        };
+        Some(
+            div()
+                .id("settings-panel")
+                .occlude()
+                .ml(px(theme::SIDEBAR_WIDTH - 12.))
+                .mt(px(-160.))
+                .w(px(360.))
+                .p(px(12.))
+                .bg(theme::surface())
+                .rounded(px(8.))
+                .border_1()
+                .border_color(theme::border())
+                .shadow_lg()
+                .text_size(px(14.))
+                .text_color(theme::text())
+                .font_weight(FontWeight::NORMAL)
+                .on_mouse_down_out(cx.listener(|editor, _, _, cx| {
+                    editor.close_settings(cx);
+                }))
+                .child(
+                    div()
+                        .pb(px(8.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Settings"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.))
+                        .child(
+                            div().child("Default reminder time").child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(theme::text_muted())
+                                    .child("For reminders on a date without a time"),
+                            ),
+                        )
+                        .child(field),
+                )
+                .child(
+                    div()
+                        .pt(px(8.))
+                        .text_size(px(12.))
+                        .text_color(theme::text_muted())
+                        .child(hint),
+                ),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use atelier_core::{BlockKind, Caret};
+    use gpui::{Entity, TestAppContext, VisualTestContext};
+
+    use crate::editor::test_support::open_editor;
+
+    const PAGE: &[(BlockKind, &str, usize)] = &[
+        (BlockKind::Title, "T", 0),
+        (BlockKind::Paragraph, "text", 0),
+    ];
+
+    fn reminder_time(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> TimeOfDay {
+        editor.read_with(cx, |editor, _| {
+            editor.workspace.settings().default_reminder_time
+        })
+    }
+
+    #[gpui::test]
+    fn the_settings_open_on_the_current_reminder_time(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
+        cx.simulate_keystrokes("secondary-,");
+        editor.read_with(cx, |editor, _| {
+            let panel = editor.settings_panel.as_ref().unwrap();
+            assert_eq!(panel.reminder_time_field.text(), "8:00 AM");
+        });
+        cx.simulate_keystrokes("secondary-,");
+        editor.read_with(cx, |editor, _| assert!(editor.settings_panel.is_none()));
+    }
+
+    #[gpui::test]
+    fn typing_a_time_then_enter_changes_the_default_reminder_time(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
+        cx.simulate_keystrokes("secondary-,");
+        cx.simulate_input("7:30 pm");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(reminder_time(&editor, cx), TimeOfDay::new(19, 30).unwrap());
+        editor.read_with(cx, |editor, _| {
+            assert!(editor.settings_panel.is_none());
+            assert_eq!(
+                editor.page().blocks[1].text,
+                "text",
+                "the page is untouched"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn text_that_is_not_a_time_changes_nothing(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
+        cx.simulate_keystrokes("secondary-,");
+        cx.simulate_input("early");
+        cx.simulate_keystrokes("enter");
+        editor.read_with(cx, |editor, _| assert!(editor.settings_panel.is_some()));
+        cx.simulate_keystrokes("escape");
+        editor.read_with(cx, |editor, _| assert!(editor.settings_panel.is_none()));
+        assert_eq!(reminder_time(&editor, cx), TimeOfDay::new(8, 0).unwrap());
+    }
+}
