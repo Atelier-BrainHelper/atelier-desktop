@@ -29,6 +29,7 @@
 //!   and clicks on them;
 //! - `mentions`: the `@` menu and the backlinks;
 //! - `equation_editor`: inline equations (Cmd+Shift+E, the source field);
+//! - `date_editor`: the panel a click on a date opens;
 //! - `trash`: the trash panel, the bar of a trashed page, and the
 //!   confirmation before deleting for good;
 //! - `sidebar`: the sidebar and the top bar;
@@ -42,6 +43,7 @@ mod block_drag;
 mod block_menu;
 mod block_selection;
 mod cell_editing;
+mod date_editor;
 mod equation_editor;
 mod inline_objects;
 mod link_editor;
@@ -65,9 +67,9 @@ use std::{
 };
 
 use atelier_core::{
-    Block, BlockId, BlockKind, Caret, DocumentId, DocumentInfo, DocumentKind, EditKind, Page,
-    PageCaret, PageDeletion, TextMark, TextStyle, Workspace, blocks_from_markdown, decode_blocks,
-    next_boundary, next_word_end, previous_boundary, previous_word_start,
+    Block, BlockId, BlockKind, CalendarDate, Caret, DocumentId, DocumentInfo, DocumentKind,
+    EditKind, Page, PageCaret, PageDeletion, TextMark, TextStyle, Workspace, blocks_from_markdown,
+    decode_blocks, next_boundary, next_word_end, previous_boundary, previous_word_start,
 };
 use gpui::{
     Action, AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler,
@@ -85,6 +87,7 @@ use crate::window_frame;
 use block_drag::BlockDrag;
 use block_menu::BlockMenu;
 use block_selection::{BlockSelection, Marquee};
+use date_editor::DateEditor;
 use equation_editor::EquationEditor;
 use inline_objects::InlineObject;
 use link_editor::LinkEditor;
@@ -425,6 +428,12 @@ pub struct Editor {
     /// The equation field (Cmd+Shift+E, or a click on an equation), when
     /// open: it then receives the keyboard.
     equation_editor: Option<EquationEditor>,
+    /// The date panel (a click on a date), when open: it then receives
+    /// the keyboard.
+    date_editor: Option<DateEditor>,
+    /// Today, for the labels of dates (`@Tomorrow`) and what the `@` menu
+    /// reads: taken again at each frame, so labels follow the days.
+    today: CalendarDate,
     /// The message of the notice bar (an error), if any.
     notice: Option<SharedString>,
     /// Whether the trash panel (from the bottom of the sidebar) is open.
@@ -572,6 +581,8 @@ impl Editor {
             pending_styles: Vec::new(),
             link_editor: None,
             equation_editor: None,
+            date_editor: None,
+            today: CalendarDate::today(),
             notice: None,
             trash_panel_open: false,
             confirmation: None,
@@ -1783,6 +1794,7 @@ impl Editor {
                 InlineObject::Equation => {
                     self.open_equation_editor_on(block_index, object_start, cx)
                 }
+                InlineObject::Date => self.open_date_editor_on(block_index, object_start, cx),
             };
         }
         let clicked_offset = self.offset_at_position(block_index, event.position);
@@ -2704,12 +2716,15 @@ fn text_runs(
             let is_equation = marks.iter().any(|mark| {
                 mark.style.equation_source().is_some() && mark.range.contains(&run_start)
             });
+            let is_date = marks
+                .iter()
+                .any(|mark| mark.style.date().is_some() && mark.range.contains(&run_start));
             let mut run_font = font.clone();
             if has_style(TextStyle::Bold) {
                 // Bold, or heavier if the block already is (a heading).
                 run_font.weight = FontWeight(run_font.weight.0.max(FontWeight::BOLD.0));
             }
-            if is_mention {
+            if is_mention || is_date {
                 run_font.weight = FontWeight(run_font.weight.0.max(FontWeight::MEDIUM.0));
             }
             if has_style(TextStyle::Italic) {
@@ -2726,6 +2741,8 @@ fn text_runs(
                 theme::link()
             } else if is_mention {
                 theme::mention()
+            } else if is_date {
+                theme::date_text()
             } else {
                 color
             };
@@ -3002,6 +3019,7 @@ impl Render for Editor {
         if let Some((measured, started)) = self.pending_timing.take() {
             window.on_next_frame(move |_, _| perf::report(measured, started.elapsed()));
         }
+        self.today = CalendarDate::today();
         self.sync_block_list();
         self.schedule_save(cx);
         self.prepare_caret_reveal();
@@ -3163,6 +3181,7 @@ impl Render for Editor {
             .children(self.render_block_menu(cx))
             .children(self.render_link_editor(cx))
             .children(self.render_equation_editor(cx))
+            .children(self.render_date_editor(cx))
             .children(self.render_confirmation(window_corners, cx));
         window_frame::frame(content, window)
     }

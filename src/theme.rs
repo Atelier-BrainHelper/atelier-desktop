@@ -162,6 +162,12 @@ pub fn equation_background() -> Hsla {
     inline_code_background()
 }
 
+/// Text of dates in the text (`@Tomorrow`): muted, so a date reads as a
+/// note beside the words, as in Notion.
+pub fn date_text() -> Hsla {
+    text_muted()
+}
+
 /// Background of inline code (Cmd+E), as in Notion: a faint grey.
 pub fn inline_code_background() -> Hsla {
     rgba(0x8783781f).into()

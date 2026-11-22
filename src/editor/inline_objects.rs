@@ -1,17 +1,18 @@
-//! Inline objects in the text (ADR 0013): page mentions (`@Page`) and
-//! equations, each stored by the core as one `INLINE_OBJECT_CHARACTER` with
-//! a mark saying what it is.
+//! Inline objects in the text (ADR 0013, ADR 0014): page mentions
+//! (`@Page`), equations and dates, each stored by the core as one
+//! `INLINE_OBJECT_CHARACTER` with a mark saying what it is.
 //!
-//! The editor draws a mention as `@` and the page's current title, and an
-//! equation as its LaTeX source (until equations are rendered). The drawn
-//! text is then longer than the stored one: [`DisplayedText`] converts
-//! offsets between the two, for the cursor, clicks, the selection and the
-//! IME. A click on an object opens it: the page of a mention, the source
-//! field of an equation (`equation_editor`).
+//! The editor draws a mention as `@` and the page's current title, an
+//! equation as its LaTeX source (until equations are rendered), and a date
+//! as `@` and its label seen from today (`@Tomorrow`). The drawn text is
+//! then longer than the stored one: [`DisplayedText`] converts offsets
+//! between the two, for the cursor, clicks, the selection and the IME. A
+//! click on an object opens it: the page of a mention, the source field of
+//! an equation (`equation_editor`), the date panel (`date_editor`).
 
 use std::ops::Range;
 
-use atelier_core::{Block, DocumentId, TextMark, TextStyle};
+use atelier_core::{Block, CalendarDate, DocumentId, TextMark, TextStyle};
 use gpui::{Pixels, Point};
 
 use super::Editor;
@@ -23,6 +24,8 @@ pub(super) enum InlineObject {
     Mention(DocumentId),
     /// An equation: a click opens its source.
     Equation,
+    /// A date: a click opens the date panel.
+    Date,
 }
 
 /// The text of a block as drawn: every object replaced by its label.
@@ -42,8 +45,13 @@ struct DisplayedObject {
 
 impl DisplayedText {
     /// The drawn text of `block`: each mention replaced by
-    /// `mention_label` of its page, each equation by its source.
-    pub(super) fn new(block: &Block, mention_label: impl Fn(DocumentId) -> String) -> Self {
+    /// `mention_label` of its page, each equation by its source, each date
+    /// by `@` and its label seen from `today`.
+    pub(super) fn new(
+        block: &Block,
+        mention_label: impl Fn(DocumentId) -> String,
+        today: CalendarDate,
+    ) -> Self {
         let mut text = String::with_capacity(block.text.len());
         let mut objects = Vec::new();
         let mut copied_up_to = 0;
@@ -52,6 +60,7 @@ impl DisplayedText {
             let (label, object) = match &mark.style {
                 TextStyle::Mention { page } => (mention_label(*page), InlineObject::Mention(*page)),
                 TextStyle::Equation { latex } => (latex.clone(), InlineObject::Equation),
+                TextStyle::Date { date } => (format!("@{}", date.label(today)), InlineObject::Date),
                 _ => continue,
             };
             text.push_str(&block.text[copied_up_to..mark.range.start]);
@@ -130,9 +139,11 @@ impl DisplayedText {
 impl Editor {
     /// The drawn text of a block of the open page.
     pub(super) fn displayed_text(&self, block_index: usize) -> DisplayedText {
-        DisplayedText::new(&self.page().blocks[block_index], |page| {
-            self.mention_label(page)
-        })
+        DisplayedText::new(
+            &self.page().blocks[block_index],
+            |page| self.mention_label(page),
+            self.today,
+        )
     }
 
     /// Where a stored offset of a block is on screen, from the last frame's
@@ -210,10 +221,17 @@ mod tests {
         (block, kyoto, osaka)
     }
 
+    /// A Wednesday.
+    fn today() -> CalendarDate {
+        CalendarDate::new(2026, 11, 18).unwrap()
+    }
+
     fn displayed(block: &Block, kyoto: DocumentId) -> DisplayedText {
-        DisplayedText::new(block, |page| {
-            if page == kyoto { "@Kyoto" } else { "@Osaka" }.to_string()
-        })
+        DisplayedText::new(
+            block,
+            |page| if page == kyoto { "@Kyoto" } else { "@Osaka" }.to_string(),
+            today(),
+        )
     }
 
     #[test]
@@ -272,7 +290,7 @@ mod tests {
         };
         let block = Block::new(BlockKind::Paragraph, format!("a{INLINE_OBJECT_CHARACTER}b"))
             .with_marks(vec![TextMark::new(1..4, latex)]);
-        let displayed_text = DisplayedText::new(&block, |_| unreachable!());
+        let displayed_text = DisplayedText::new(&block, |_| unreachable!(), today());
         assert_eq!(displayed_text.text, "ax^2b");
         assert_eq!(displayed_text.displayed_offset(4), 4);
         assert_eq!(
@@ -282,9 +300,30 @@ mod tests {
     }
 
     #[test]
+    fn a_date_is_drawn_as_its_label_seen_from_today() {
+        let tomorrow = CalendarDate::new(2026, 11, 19).unwrap();
+        let block = Block::new(
+            BlockKind::Paragraph,
+            format!("on {INLINE_OBJECT_CHARACTER}"),
+        )
+        .with_marks(vec![TextMark::new(
+            3..6,
+            TextStyle::Date { date: tomorrow },
+        )]);
+        let displayed_text = DisplayedText::new(&block, |_| unreachable!(), today());
+        assert_eq!(displayed_text.text, "on @Tomorrow");
+        assert_eq!(
+            displayed_text.objects().collect::<Vec<_>>(),
+            [(3..12, 3, InlineObject::Date)]
+        );
+        let a_day_later = DisplayedText::new(&block, |_| unreachable!(), tomorrow);
+        assert_eq!(a_day_later.text, "on @Today", "the label follows the days");
+    }
+
+    #[test]
     fn a_text_without_objects_is_drawn_as_it_is() {
         let block = Block::new(BlockKind::Paragraph, "plain");
-        let displayed_text = DisplayedText::new(&block, |_| unreachable!());
+        let displayed_text = DisplayedText::new(&block, |_| unreachable!(), today());
         assert_eq!(displayed_text.text, "plain");
         assert_eq!(displayed_text.stored_offset(3), 3);
     }

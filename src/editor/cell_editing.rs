@@ -118,6 +118,7 @@ impl Editor {
             || self.property_menu.is_some()
             || self.link_editor.is_some()
             || self.equation_editor.is_some()
+            || self.date_editor.is_some()
     }
 
     /// The text field that receives typing, if any. The property menu's name
@@ -128,6 +129,9 @@ impl Editor {
         }
         if let Some(equation_editor) = &self.equation_editor {
             return Some(&equation_editor.field);
+        }
+        if let Some(date_editor) = &self.date_editor {
+            return Some(&date_editor.field);
         }
         match &self.property_menu {
             Some(menu) => menu.name_field(),
@@ -144,6 +148,9 @@ impl Editor {
         }
         if let Some(equation_editor) = &mut self.equation_editor {
             return Some(&mut equation_editor.field);
+        }
+        if let Some(date_editor) = &mut self.date_editor {
+            return Some(&mut date_editor.field);
         }
         match &mut self.property_menu {
             Some(menu) => menu.name_field_mut(),
@@ -183,6 +190,9 @@ impl Editor {
         }
         if self.equation_editor.is_some() {
             return self.apply_equation(cx);
+        }
+        if self.date_editor.is_some() {
+            return self.apply_date(cx);
         }
         if self.property_menu.is_some() {
             return self.close_property_menu(cx);
@@ -268,6 +278,7 @@ impl Editor {
     pub(super) fn close_fields(&mut self, cx: &mut Context<Self>) {
         self.close_link_editor(cx);
         self.close_equation_editor(cx);
+        self.close_date_editor(cx);
         self.close_property_menu(cx);
         self.finish_cell_edit(cx);
     }

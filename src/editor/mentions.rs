@@ -1,19 +1,23 @@
-//! Mentions of pages in the text (`@Page`, ADR 0013 step 3).
+//! Mentions of pages in the text (`@Page`, ADR 0013 step 3), and the `@`
+//! menu that also puts dates (`@tomorrow`, ADR 0014).
 //!
 //! A mention is an inline object (see `inline_objects`): drawn as `@` and
 //! the page's current title, so a renamed page shows its new name
 //! everywhere.
 //!
 //! - Typing `@` (at the start of the text or after a space) opens a menu of
-//!   pages, filtered by what is typed after it; Enter or a click puts the
-//!   mention in place of `@query`.
+//!   pages and dates, filtered by what is typed after it; Enter or a click
+//!   puts the mention or the date in place of `@query`. The dates are
+//!   Today, Tomorrow and Yesterday, and whatever date the query reads as
+//!   (`@dec 25 at 5pm`); a query that reads as a date lists the dates
+//!   first.
 //! - A click on a mention opens its page. A page in the trash is drawn
 //!   "@Deleted page"; one deleted for good has no mentions left (the core
 //!   removes them).
 //! - Under the last block, "Backlinks" lists the pages that mention the
 //!   open page.
 
-use atelier_core::{Caret, DocumentId, EditKind};
+use atelier_core::{CalendarDate, Caret, DocumentId, EditKind};
 use gpui::{AnyElement, Context, CursorStyle, FontWeight, div, prelude::*, px};
 
 use super::{Editor, displayed_icon, displayed_title};
@@ -22,6 +26,22 @@ use crate::theme;
 /// Most pages listed in the `@` menu: enough to choose from, short enough
 /// to read at a glance. Typing more narrows the list.
 const MENTION_MENU_LENGTH: usize = 8;
+
+/// The icon of the dates in the `@` menu.
+const DATE_ICON: &str = "📅";
+
+/// One choice of the `@` menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MentionMenuItem {
+    /// A mention of this page.
+    Page(DocumentId),
+    /// This date.
+    Date(CalendarDate),
+}
+
+/// The days the `@` menu always offers, by name: typing the start of a
+/// name (`@tom`) keeps it in the list.
+const NAMED_DAYS: [&str; 3] = ["today", "tomorrow", "yesterday"];
 
 /// State of the `@` menu while it is open.
 pub(super) struct MentionMenu {
@@ -79,17 +99,38 @@ impl Editor {
             .get(mention_menu.at_offset + 1..self.caret.offset)
     }
 
-    /// The pages matching the query, best first.
-    pub(super) fn mention_menu_items(&self) -> Vec<DocumentId> {
+    /// The pages and dates matching the query, best first: the pages,
+    /// then the dates, or the other way round when the query reads as a
+    /// date.
+    pub(super) fn mention_menu_items(&self) -> Vec<MentionMenuItem> {
         let query = self.mention_menu_query().unwrap_or("");
         let mut pages = self.workspace.documents_matching(query);
         pages.truncate(MENTION_MENU_LENGTH);
-        pages
+        let pages = pages.into_iter().map(MentionMenuItem::Page);
+        let typed_date = CalendarDate::parse(query, self.today);
+        let lowercase_query = query.trim().to_lowercase();
+        let named_days = NAMED_DAYS
+            .iter()
+            .filter(|name| name.starts_with(&lowercase_query))
+            .filter_map(|name| CalendarDate::parse(name, self.today));
+        let mut dates: Vec<CalendarDate> = typed_date.into_iter().collect();
+        for named_day in named_days {
+            if !dates.contains(&named_day) {
+                dates.push(named_day);
+            }
+        }
+        let dates = dates.into_iter().map(MentionMenuItem::Date);
+        if typed_date.is_some() {
+            dates.chain(pages).collect()
+        } else {
+            pages.chain(dates).collect()
+        }
     }
 
     /// Closes the `@` menu when it no longer makes sense: the cursor left
     /// it, the `@` was deleted, the query starts with a space (an `@` on its
-    /// own), or no page matches.
+    /// own), or nothing matches and the query can't become a date either
+    /// (`@dec 2` is on its way to `@dec 25`).
     pub(super) fn refresh_mention_menu(&mut self) {
         let Some(mention_menu) = &self.mention_menu else {
             return;
@@ -101,14 +142,15 @@ impl Editor {
             && !self
                 .mention_menu_query()
                 .is_some_and(|query| query.starts_with(char::is_whitespace));
-        let item_count = if still_valid {
-            self.mention_menu_items().len()
-        } else {
-            0
-        };
+        let item_count = self.mention_menu_items().len();
+        let may_become_a_date = self
+            .mention_menu_query()
+            .is_some_and(CalendarDate::may_become_a_date);
         match &mut self.mention_menu {
-            Some(mention_menu) if item_count > 0 => {
-                mention_menu.highlighted_item = mention_menu.highlighted_item.min(item_count - 1);
+            Some(mention_menu) if still_valid && (item_count > 0 || may_become_a_date) => {
+                mention_menu.highlighted_item = mention_menu
+                    .highlighted_item
+                    .min(item_count.saturating_sub(1));
             }
             _ => self.mention_menu = None,
         }
@@ -136,9 +178,10 @@ impl Editor {
         true
     }
 
-    /// Puts a mention of the chosen page (`clicked_item`, or the highlighted
-    /// one) in place of the `@query` text. Returns whether the menu was
-    /// open.
+    /// Puts the chosen page mention or date (`clicked_item`, or the
+    /// highlighted one) in place of the `@query` text. Returns whether it
+    /// did: with nothing to choose (a date half typed), Enter does what it
+    /// does in the text.
     pub(super) fn confirm_mention_menu(
         &mut self,
         clicked_item: Option<usize>,
@@ -148,9 +191,9 @@ impl Editor {
         let Some(mention_menu) = self.mention_menu.take() else {
             return false;
         };
-        let Some(&chosen_page) = items.get(clicked_item.unwrap_or(mention_menu.highlighted_item))
+        let Some(&chosen_item) = items.get(clicked_item.unwrap_or(mention_menu.highlighted_item))
         else {
-            return true;
+            return false;
         };
         // One step for the whole choice: undo brings back the `@query` text.
         self.start_undo_step(EditKind::Other);
@@ -159,7 +202,10 @@ impl Editor {
         let at_caret = Caret::new(block_index, mention_menu.at_offset);
         let caret_after_mention = self.edit_page(|page| {
             page.replace_text(block_index, query_range, "");
-            page.insert_mention(at_caret, chosen_page)
+            match chosen_item {
+                MentionMenuItem::Page(chosen_page) => page.insert_mention(at_caret, chosen_page),
+                MentionMenuItem::Date(chosen_date) => page.insert_date(at_caret, chosen_date),
+            }
         });
         self.set_caret(caret_after_mention.unwrap_or(at_caret), cx);
         true
@@ -168,6 +214,7 @@ impl Editor {
     /// The floating `@` menu, under the block. The caller wraps it in
     /// `deferred(anchored(…))` so it is painted above the following blocks.
     pub(super) fn render_mention_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let items = self.mention_menu_items();
         let highlighted_item = self
             .mention_menu
             .as_ref()
@@ -186,43 +233,72 @@ impl Editor {
             .text_size(px(14.))
             .line_height(px(20.))
             .text_color(theme::text())
-            .child(
-                div()
-                    .px(px(14.))
-                    .pb(px(4.))
-                    .text_size(px(12.))
-                    .text_color(theme::text_muted())
-                    .child("Mention a page"),
-            )
-            .children(self.mention_menu_items().into_iter().enumerate().map(
-                |(item_index, page)| {
-                    let info = self.workspace.info(page);
-                    let title =
-                        displayed_title(info.map_or("", |info| info.title.as_str())).to_string();
+            .when(items.is_empty(), |menu| {
+                menu.child(
                     div()
-                        .id(("mention-item", item_index))
-                        .mx(px(4.))
-                        .px(px(10.))
-                        .py(px(4.))
-                        .rounded(px(4.))
-                        .flex()
-                        .gap(px(8.))
-                        .cursor(CursorStyle::PointingHand)
-                        .when(item_index == highlighted_item, |item| {
-                            item.bg(theme::hover())
-                        })
-                        .hover(|style| style.bg(theme::hover()))
-                        .child(displayed_icon(info))
-                        .child(div().truncate().child(title))
-                        .on_mouse_down(
-                            gpui::MouseButton::Left,
-                            cx.listener(move |editor, _, _, cx| {
-                                cx.stop_propagation();
-                                editor.confirm_mention_menu(Some(item_index), cx);
-                            }),
+                        .px(px(14.))
+                        .text_color(theme::text_muted())
+                        .child("Keep typing a date, like dec 25 or friday at 9am"),
+                )
+            })
+            .children(items.iter().enumerate().map(|(item_index, &item)| {
+                let starts_a_section = item_index == 0
+                    || matches!(
+                        (items[item_index - 1], item),
+                        (MentionMenuItem::Page(_), MentionMenuItem::Date(_))
+                            | (MentionMenuItem::Date(_), MentionMenuItem::Page(_))
+                    );
+                let (icon, label) = match item {
+                    MentionMenuItem::Page(page) => {
+                        let info = self.workspace.info(page);
+                        let title = displayed_title(info.map_or("", |info| info.title.as_str()));
+                        (displayed_icon(info), title.to_string())
+                    }
+                    MentionMenuItem::Date(date) => {
+                        (gpui::SharedString::from(DATE_ICON), date.label(self.today))
+                    }
+                };
+                let section_heading = match item {
+                    MentionMenuItem::Page(_) => "Mention a page",
+                    MentionMenuItem::Date(_) => "Date",
+                };
+                div()
+                    .when(starts_a_section, |item_element| {
+                        item_element.child(
+                            div()
+                                .px(px(14.))
+                                .pt(px(if item_index == 0 { 0. } else { 6. }))
+                                .pb(px(4.))
+                                .text_size(px(12.))
+                                .text_color(theme::text_muted())
+                                .child(section_heading),
                         )
-                },
-            ))
+                    })
+                    .child(
+                        div()
+                            .id(("mention-item", item_index))
+                            .mx(px(4.))
+                            .px(px(10.))
+                            .py(px(4.))
+                            .rounded(px(4.))
+                            .flex()
+                            .gap(px(8.))
+                            .cursor(CursorStyle::PointingHand)
+                            .when(item_index == highlighted_item, |item| {
+                                item.bg(theme::hover())
+                            })
+                            .hover(|style| style.bg(theme::hover()))
+                            .child(icon)
+                            .child(div().truncate().child(label))
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                cx.listener(move |editor, _, _, cx| {
+                                    cx.stop_propagation();
+                                    editor.confirm_mention_menu(Some(item_index), cx);
+                                }),
+                            ),
+                    )
+            }))
     }
 
     // --- Backlinks --------------------------------------------------------------
@@ -320,7 +396,7 @@ mod ui_tests {
         let (editor, cx, kyoto) = journal(cx);
         type_mention_query("kyo", cx);
         editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.mention_menu_items(), [kyoto]);
+            assert_eq!(editor.mention_menu_items(), [MentionMenuItem::Page(kyoto)]);
         });
         cx.simulate_keystrokes("enter");
         editor.read_with(cx, |editor, _| {
@@ -356,10 +432,22 @@ mod ui_tests {
     }
 
     #[gpui::test]
-    fn the_menu_closes_when_no_page_matches(cx: &mut TestAppContext) {
+    fn the_menu_closes_when_nothing_matches(cx: &mut TestAppContext) {
         let (editor, cx, _) = journal(cx);
         type_mention_query("zzz", cx);
         editor.read_with(cx, |editor, _| assert!(editor.mention_menu.is_none()));
+    }
+
+    #[gpui::test]
+    fn the_menu_stays_open_while_a_date_is_typed(cx: &mut TestAppContext) {
+        let (editor, cx, _) = journal(cx);
+        cx.simulate_input("@");
+        for character in "dec 25".chars() {
+            cx.simulate_input(&character.to_string());
+            editor.read_with(cx, |editor, _| {
+                assert!(editor.mention_menu.is_some(), "after {character:?}")
+            });
+        }
     }
 
     #[gpui::test]
@@ -448,5 +536,71 @@ mod ui_tests {
         cx.simulate_keystrokes("shift-left shift-left secondary-c");
         let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
         assert_eq!(copied.as_deref(), Some(" @Kyoto"));
+    }
+
+    /// The date the paragraph of "Journal" holds, if any.
+    fn journal_date(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> Option<CalendarDate> {
+        editor.read_with(cx, |editor, _| {
+            let block = &editor.page().blocks[1];
+            block.marks.iter().find_map(|mark| mark.style.date())
+        })
+    }
+
+    #[gpui::test]
+    fn the_menu_lists_the_pages_then_the_named_days(cx: &mut TestAppContext) {
+        let (editor, cx, _) = journal(cx);
+        type_mention_query("", cx);
+        editor.read_with(cx, |editor, _| {
+            let today = editor.today;
+            let items = editor.mention_menu_items();
+            let dates: Vec<MentionMenuItem> = ["today", "tomorrow", "yesterday"]
+                .iter()
+                .map(|name| MentionMenuItem::Date(CalendarDate::parse(name, today).unwrap()))
+                .collect();
+            assert!(matches!(items[0], MentionMenuItem::Page(_)));
+            assert_eq!(items[items.len() - 3..], dates);
+        });
+    }
+
+    #[gpui::test]
+    fn typing_the_start_of_a_day_name_then_enter_puts_that_date(cx: &mut TestAppContext) {
+        let (editor, cx, _) = journal(cx);
+        type_mention_query("tom", cx);
+        cx.simulate_keystrokes("enter");
+        let tomorrow = editor.read_with(cx, |editor, _| {
+            CalendarDate::parse("tomorrow", editor.today).unwrap()
+        });
+        assert_eq!(journal_date(&editor, cx), Some(tomorrow));
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.displayed_text(1).text, "@Tomorrow");
+            assert_eq!(
+                editor.caret,
+                Caret::new(1, INLINE_OBJECT_CHARACTER.len_utf8())
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn a_query_that_reads_as_a_date_lists_it_first(cx: &mut TestAppContext) {
+        let (editor, cx, _) = journal(cx);
+        cx.simulate_input("@");
+        for character in "dec 25 at 5pm".chars() {
+            cx.simulate_input(&character.to_string());
+        }
+        let expected = editor.read_with(cx, |editor, _| {
+            CalendarDate::parse("dec 25 at 5pm", editor.today).unwrap()
+        });
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(
+                editor.mention_menu_items()[0],
+                MentionMenuItem::Date(expected)
+            );
+        });
+        cx.simulate_keystrokes("enter");
+        assert_eq!(journal_date(&editor, cx), Some(expected));
+        cx.simulate_keystrokes("secondary-z");
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.page().blocks[1].text, "@dec 25 at 5pm", "undo");
+        });
     }
 }
