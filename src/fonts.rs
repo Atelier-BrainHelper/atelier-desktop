@@ -2,7 +2,8 @@
 //! Windows and Linux, whatever fonts the computer has.
 //!
 //! - **Inter** (the interface and the text of pages): designed for screens,
-//!   close to Apple's San Francisco.
+//!   close to Apple's San Francisco. Each weight comes with its italic:
+//!   GPUI draws italic text upright when the font has no italic file.
 //! - **IBM Plex Sans**: kept to compare with Inter (it is Zed's interface
 //!   font).
 //! - **Source Serif 4** (Adobe): the serif font a block can be drawn in
@@ -15,13 +16,17 @@ use std::borrow::Cow;
 
 use gpui::App;
 
-/// The font files, read into the program when it is compiled (about 2 MB),
+/// The font files, read into the program when it is compiled (about 4 MB),
 /// so the app never depends on files next to it.
-const BUNDLED_FONTS: [&[u8]; 10] = [
+const BUNDLED_FONTS: [&[u8]; 14] = [
     include_bytes!("../assets/fonts/inter/Inter-Regular.ttf"),
     include_bytes!("../assets/fonts/inter/Inter-Medium.ttf"),
     include_bytes!("../assets/fonts/inter/Inter-SemiBold.ttf"),
     include_bytes!("../assets/fonts/inter/Inter-Bold.ttf"),
+    include_bytes!("../assets/fonts/inter/Inter-Italic.ttf"),
+    include_bytes!("../assets/fonts/inter/Inter-MediumItalic.ttf"),
+    include_bytes!("../assets/fonts/inter/Inter-SemiBoldItalic.ttf"),
+    include_bytes!("../assets/fonts/inter/Inter-BoldItalic.ttf"),
     include_bytes!("../assets/fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf"),
     include_bytes!("../assets/fonts/ibm-plex-sans/IBMPlexSans-SemiBold.ttf"),
     include_bytes!("../assets/fonts/source-serif-4/SourceSerif4-Regular.ttf"),
@@ -45,4 +50,92 @@ pub fn load_bundled_fonts(cx: &App) {
     cx.text_system()
         .add_fonts(fonts)
         .expect("the bundled fonts are valid font files");
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use super::BUNDLED_FONTS;
+    use crate::theme;
+
+    /// What a font file says of itself: its family, weight (400 regular,
+    /// 700 bold…) and whether it is italic.
+    #[derive(Debug)]
+    struct FaceInfo {
+        family: String,
+        weight: u16,
+        italic: bool,
+    }
+
+    /// Reads a table's bytes from a TrueType file by its tag (`b"OS/2"`).
+    fn table<'font>(font: &'font [u8], tag: &[u8; 4]) -> &'font [u8] {
+        let read_u16 = |at: usize| u16::from_be_bytes([font[at], font[at + 1]]);
+        let read_u32 = |at: usize| u32::from_be_bytes(font[at..at + 4].try_into().unwrap());
+        let table_count = read_u16(4) as usize;
+        (0..table_count)
+            .map(|table_index| 12 + 16 * table_index)
+            .find(|&record| &font[record..record + 4] == tag)
+            .map(|record| {
+                let offset = read_u32(record + 8) as usize;
+                let length = read_u32(record + 12) as usize;
+                &font[offset..offset + length]
+            })
+            .expect("every bundled font has this table")
+    }
+
+    /// The family (typographic family when there is one, as Inter Medium
+    /// says "Inter"), weight and italic flag of a font file.
+    fn face_info(font: &[u8]) -> FaceInfo {
+        let os2 = table(font, b"OS/2");
+        let weight = u16::from_be_bytes([os2[4], os2[5]]);
+        // fsSelection, bit 0: italic.
+        let italic = u16::from_be_bytes([os2[62], os2[63]]) & 1 == 1;
+        let names = table(font, b"name");
+        let read_u16 = |at: usize| u16::from_be_bytes([names[at], names[at + 1]]) as usize;
+        let strings_start = read_u16(4);
+        let windows_name = |wanted_id: usize| {
+            (0..read_u16(2)).find_map(|record_index| {
+                let record = 6 + 12 * record_index;
+                let (platform, name_id) = (read_u16(record), read_u16(record + 6));
+                (platform == 3 && name_id == wanted_id).then(|| {
+                    let (length, offset) = (read_u16(record + 8), read_u16(record + 10));
+                    let bytes = &names[strings_start + offset..strings_start + offset + length];
+                    let units: Vec<u16> = bytes
+                        .chunks(2)
+                        .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+                        .collect();
+                    String::from_utf16(&units).unwrap()
+                })
+            })
+        };
+        let family = windows_name(16)
+            .or_else(|| windows_name(1))
+            .expect("every bundled font has a family name");
+        FaceInfo {
+            family,
+            weight,
+            italic,
+        }
+    }
+
+    #[test]
+    fn every_weight_of_a_page_font_has_its_italic() {
+        // Upright and italic weights of each family.
+        let mut weights: BTreeMap<String, (BTreeSet<u16>, BTreeSet<u16>)> = BTreeMap::new();
+        for font in BUNDLED_FONTS {
+            let face = face_info(font);
+            let (upright, italic) = weights.entry(face.family).or_default();
+            if face.italic {
+                italic.insert(face.weight);
+            } else {
+                upright.insert(face.weight);
+            }
+        }
+        // Without its italic file, GPUI draws italic text upright.
+        for family in [theme::UI_FONT_FAMILY, theme::SERIF_FONT_FAMILY] {
+            let (upright, italic) = &weights[family];
+            assert_eq!(upright, italic, "{family}: upright and italic weights");
+        }
+    }
 }
