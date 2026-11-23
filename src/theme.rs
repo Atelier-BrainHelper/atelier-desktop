@@ -153,17 +153,17 @@ pub fn background_dot() -> Hsla {
     rgba(0x8c99a157).into()
 }
 
-/// The tint of the floating sidebar, over the softened page: the "Paper
-/// Mac" color (`#f1f4f5`) at 82 %.
+/// The tint of the floating sidebar, over the softened page: the paper
+/// tinted with Ice (`#dfe8ec`), at 70 %.
 pub fn floating_sidebar_tint() -> Hsla {
-    rgba(0xf1f4f5d1).into()
+    rgba(0xdfe8ecb3).into()
 }
 
 /// The color the sidebar's list fades into at its scrolling edges: the app's
 /// background when pinned, the frosted panel when floating.
 pub fn sidebar_scroll_fade(floating_amount: f32) -> Hsla {
     const PINNED: [f32; 3] = [251., 251., 250.];
-    const FLOATING: [f32; 3] = [244., 246., 247.];
+    const FLOATING: [f32; 3] = [233., 239., 242.];
     let channel = |index: usize| {
         (PINNED[index] + (FLOATING[index] - PINNED[index]) * floating_amount).round() as u32
     };
@@ -367,17 +367,17 @@ pub const WINDOW_BUTTONS_FLOATING: (f32, f32) = (28., 35.);
 /// The macOS window buttons of the small windows (unlocking a workspace…).
 pub const WINDOW_BUTTONS_SMALL_WINDOW: (f32, f32) = (14., 13.);
 /// Distance between the dots of the app's background.
-pub const DOT_PITCH: f32 = 22.;
+pub const DOT_PITCH: f32 = 18.;
 /// Where the first dot of the background sits, from the window's corner.
 pub const DOT_ORIGIN: f32 = 18.;
 /// No dot closer than this to the window's edges.
 pub const DOT_EDGE_MARGIN: f32 = 14.;
 /// Strength of the paper grain on the app's background.
-pub const BACKGROUND_GRAIN: f32 = 0.02;
+pub const BACKGROUND_GRAIN: f32 = 0.06;
 /// Strength of the paper grain on the floating sidebar.
-pub const FLOATING_SIDEBAR_GRAIN: f32 = 0.018;
+pub const FLOATING_SIDEBAR_GRAIN: f32 = 0.05;
 /// How soft the page's text looks through the floating sidebar.
-pub const FLOATING_SIDEBAR_BLUR: f32 = 10.;
+pub const FLOATING_SIDEBAR_BLUR: f32 = 20.;
 /// How dark the page's text looks through the floating sidebar, before the
 /// tint covers it.
 pub const FLOATING_SIDEBAR_TEXT_GHOST: f32 = 0.62;
