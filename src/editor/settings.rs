@@ -17,7 +17,7 @@ use gpui::{
 use super::Editor;
 use super::sidebar::sidebar_icon;
 use super::text_field::TextField;
-use crate::theme;
+use crate::theme::{self, PaperColor};
 
 /// The Settings panel, while open.
 pub(super) struct SettingsPanel {
@@ -45,6 +45,13 @@ impl Editor {
     fn typed_reminder_time(&self) -> Option<TimeOfDay> {
         let panel = self.settings_panel.as_ref()?;
         TimeOfDay::parse(panel.reminder_time_field.text())
+    }
+
+    /// A paper color swatch: tints the app at once, panel still open, so
+    /// that colors can be compared.
+    pub(super) fn select_paper_color(&mut self, paper_color: PaperColor, cx: &mut Context<Self>) {
+        self.paper_color = paper_color;
+        cx.notify();
     }
 
     /// Enter in the settings: applies the typed time and closes the panel.
@@ -127,7 +134,7 @@ impl Editor {
                 .id("settings-panel")
                 .occlude()
                 .ml(px(theme::SIDEBAR_WIDTH - 72.))
-                .mt(px(-160.))
+                .mt(px(-224.))
                 .w(px(360.))
                 .p(px(12.))
                 .bg(theme::surface())
@@ -147,6 +154,7 @@ impl Editor {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("Settings"),
                 )
+                .child(self.render_paper_color_row(cx))
                 .child(
                     div()
                         .flex()
@@ -171,6 +179,49 @@ impl Editor {
                         .child(hint),
                 ),
         )
+    }
+
+    /// The "Paper color" setting: its current name and one swatch per color.
+    fn render_paper_color_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let swatches = PaperColor::ALL.iter().enumerate().map(|(index, &color)| {
+            let is_selected = color == self.paper_color;
+            div()
+                .id(("paper-color", index))
+                .size(px(theme::PAPER_SWATCH_SIZE))
+                .rounded_full()
+                .bg(color.swatch())
+                .border_2()
+                .border_color(if is_selected {
+                    theme::text()
+                } else {
+                    theme::border()
+                })
+                .cursor(CursorStyle::PointingHand)
+                .on_click(cx.listener(move |editor, _, _, cx| {
+                    editor.select_paper_color(color, cx);
+                }))
+        });
+        div()
+            .pb(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .pb(px(6.))
+                    .child("Paper color")
+                    .child(
+                        div()
+                            .text_color(theme::text_muted())
+                            .child(self.paper_color.name()),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(theme::PAPER_SWATCH_GAP))
+                    .children(swatches),
+            )
     }
 }
 
@@ -203,6 +254,20 @@ mod tests {
         });
         cx.simulate_keystrokes("secondary-,");
         editor.read_with(cx, |editor, _| assert!(editor.settings_panel.is_none()));
+    }
+
+    #[gpui::test]
+    fn choosing_a_paper_color_keeps_the_settings_open(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
+        cx.simulate_keystrokes("secondary-,");
+        editor.update(cx, |editor, cx| {
+            assert_eq!(editor.paper_color, PaperColor::Ice);
+            editor.select_paper_color(PaperColor::Sage, cx);
+        });
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.paper_color, PaperColor::Sage);
+            assert!(editor.settings_panel.is_some());
+        });
     }
 
     #[gpui::test]

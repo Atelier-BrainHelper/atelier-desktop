@@ -458,6 +458,8 @@ pub struct Editor {
     /// The Settings panel (Cmd+,), when open: its field then receives the
     /// keyboard.
     settings_panel: Option<SettingsPanel>,
+    /// The color tinting the app's paper, chosen in the Settings panel.
+    paper_color: theme::PaperColor,
     /// Today, for the labels of dates (`@Tomorrow`) and what the `@` menu
     /// reads: taken again at each frame, so labels follow the days.
     today: CalendarDate,
@@ -625,6 +627,7 @@ impl Editor {
             equation_editor: None,
             date_editor: None,
             settings_panel: None,
+            paper_color: theme::PaperColor::default(),
             today: CalendarDate::today(),
             notice: None,
             trash_panel_open: false,

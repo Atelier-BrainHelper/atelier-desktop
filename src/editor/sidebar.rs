@@ -170,7 +170,7 @@ impl Editor {
                     .absolute()
                     .size_full()
                     .rounded(px(theme::FLOATING_SIDEBAR_RADIUS))
-                    .bg(theme::floating_sidebar_tint()),
+                    .bg(theme::floating_sidebar_tint(self.paper_color)),
             )
             .when(is_floating, |frost| {
                 frost.child(material::emoji_glow(
@@ -288,7 +288,10 @@ impl Editor {
                     )
                     .child(material::scroll_fades(
                         ScrollFade {
-                            color: theme::sidebar_scroll_fade(layout.floating_amount),
+                            color: theme::sidebar_scroll_fade(
+                                layout.floating_amount,
+                                self.paper_color,
+                            ),
                             side_reach: theme::SIDEBAR_PADDING - 1.,
                             outer_reach: SIDEBAR_FADE_OUTER_REACH,
                         },

@@ -153,21 +153,105 @@ pub fn background_dot() -> Hsla {
     rgba(0x8c99a157).into()
 }
 
-/// The tint of the floating sidebar, over the softened page: the paper
-/// tinted with Ice (`#dfe8ec`), at 70 %.
-pub fn floating_sidebar_tint() -> Hsla {
-    rgba(0xdfe8ecb3).into()
+/// The paper's own color, before any tint.
+const NATURAL_PAPER: [u8; 3] = [241, 244, 245];
+/// How much of the chosen color goes into the paper.
+const PAPER_COLOR_STRENGTH: f32 = 0.16;
+/// How much the floating sidebar's paper covers the page under it.
+const FLOATING_SIDEBAR_OPACITY: f32 = 0.7;
+
+/// The color the user tints the app's paper with, in the Settings panel.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PaperColor {
+    /// The paper without any tint.
+    Natural,
+    #[default]
+    Ice,
+    Mist,
+    Sage,
+    Lilac,
+    Blush,
+    Sand,
+    Slate,
+}
+
+impl PaperColor {
+    /// Every choice, in the order the Settings panel shows them.
+    pub const ALL: [Self; 8] = [
+        Self::Natural,
+        Self::Ice,
+        Self::Mist,
+        Self::Sage,
+        Self::Lilac,
+        Self::Blush,
+        Self::Sand,
+        Self::Slate,
+    ];
+
+    /// The name shown to the user.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Natural => "Natural",
+            Self::Ice => "Ice",
+            Self::Mist => "Mist",
+            Self::Sage => "Sage",
+            Self::Lilac => "Lilac",
+            Self::Blush => "Blush",
+            Self::Sand => "Sand",
+            Self::Slate => "Slate",
+        }
+    }
+
+    /// The pure color, as its swatch shows it.
+    fn swatch_channels(self) -> [u8; 3] {
+        match self {
+            Self::Natural => NATURAL_PAPER,
+            Self::Ice => [0x7f, 0xa6, 0xbd],
+            Self::Mist => [0x8a, 0x9a, 0xa6],
+            Self::Sage => [0x84, 0xa0, 0x8e],
+            Self::Lilac => [0x9c, 0x94, 0xbd],
+            Self::Blush => [0xc4, 0x9a, 0x9f],
+            Self::Sand => [0xb9, 0xa7, 0x88],
+            Self::Slate => [0x56, 0x62, 0x6b],
+        }
+    }
+
+    /// The swatch's color in the Settings panel.
+    pub fn swatch(self) -> Hsla {
+        color_of_channels(self.swatch_channels())
+    }
+
+    /// The paper once tinted: a small share of the color in the natural
+    /// paper, so that every choice stays subtle.
+    fn paper_channels(self) -> [u8; 3] {
+        let swatch = self.swatch_channels();
+        std::array::from_fn(|index| {
+            let natural = f32::from(NATURAL_PAPER[index]);
+            (natural + (f32::from(swatch[index]) - natural) * PAPER_COLOR_STRENGTH).round() as u8
+        })
+    }
+}
+
+fn color_of_channels([red, green, blue]: [u8; 3]) -> Hsla {
+    rgb(u32::from(red) << 16 | u32::from(green) << 8 | u32::from(blue)).into()
+}
+
+/// The tint of the floating sidebar, over the softened page.
+pub fn floating_sidebar_tint(paper_color: PaperColor) -> Hsla {
+    color_of_channels(paper_color.paper_channels()).opacity(FLOATING_SIDEBAR_OPACITY)
 }
 
 /// The color the sidebar's list fades into at its scrolling edges: the app's
-/// background when pinned, the frosted panel when floating.
-pub fn sidebar_scroll_fade(floating_amount: f32) -> Hsla {
+/// background when pinned, the frosted panel (its tint over white) when
+/// floating.
+pub fn sidebar_scroll_fade(floating_amount: f32, paper_color: PaperColor) -> Hsla {
     const PINNED: [f32; 3] = [251., 251., 250.];
-    const FLOATING: [f32; 3] = [233., 239., 242.];
-    let channel = |index: usize| {
-        (PINNED[index] + (FLOATING[index] - PINNED[index]) * floating_amount).round() as u32
-    };
-    rgb(channel(0) << 16 | channel(1) << 8 | channel(2)).into()
+    let paper = paper_color.paper_channels();
+    let channels = std::array::from_fn(|index| {
+        let floating = 255. + (f32::from(paper[index]) - 255.) * FLOATING_SIDEBAR_OPACITY;
+        (PINNED[index] + (floating - PINNED[index]) * floating_amount).round() as u8
+    });
+    color_of_channels(channels)
 }
 
 /// The light falling on the top left of the floating sidebar.
@@ -378,6 +462,10 @@ pub const BACKGROUND_GRAIN: f32 = 0.06;
 pub const FLOATING_SIDEBAR_GRAIN: f32 = 0.05;
 /// How soft the page's text looks through the floating sidebar.
 pub const FLOATING_SIDEBAR_BLUR: f32 = 20.;
+/// Diameter of a paper color's swatch in the Settings panel.
+pub const PAPER_SWATCH_SIZE: f32 = 20.;
+/// Space between two paper color swatches.
+pub const PAPER_SWATCH_GAP: f32 = 6.;
 /// How dark the page's text looks through the floating sidebar, before the
 /// tint covers it.
 pub const FLOATING_SIDEBAR_TEXT_GHOST: f32 = 0.62;
@@ -454,6 +542,26 @@ pub fn metrics(kind: BlockKind) -> BlockMetrics {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_default_paper_is_the_ice_tint_tuned_in_the_prototype() {
+        assert_eq!(PaperColor::default(), PaperColor::Ice);
+        assert_eq!(PaperColor::Ice.paper_channels(), [0xdf, 0xe8, 0xec]);
+    }
+
+    #[test]
+    fn the_natural_paper_has_no_tint() {
+        assert_eq!(PaperColor::Natural.paper_channels(), NATURAL_PAPER);
+    }
+
+    #[test]
+    fn every_paper_color_has_its_own_paper() {
+        for (index, color) in PaperColor::ALL.iter().enumerate() {
+            for other_color in &PaperColor::ALL[index + 1..] {
+                assert_ne!(color.paper_channels(), other_color.paper_channels());
+            }
+        }
+    }
 
     #[test]
     fn the_medium_weight_follows_the_font_family() {
