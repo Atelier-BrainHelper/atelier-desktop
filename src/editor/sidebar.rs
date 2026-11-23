@@ -7,11 +7,15 @@
 
 use atelier_core::{DocumentId, DocumentKind};
 use gpui::{
-    AnyElement, Context, Corners, CursorStyle, FontWeight, IntoElement, MouseButton, Pixels,
-    SharedString, Window, anchored, deferred, div, prelude::*, px,
+    AnyElement, BoxShadow, Context, CursorStyle, Div, FontWeight, Hsla, IntoElement, MouseButton,
+    SharedString, Stateful, Svg, Window, anchored, deferred, div, linear_color_stop,
+    linear_gradient, point, prelude::*, px, svg,
 };
 
-use super::{Editor, GoBack, GoForward, displayed_icon, displayed_title};
+use super::material::ScrollFade;
+use super::sidebar_folds::FoldAmount;
+use super::sidebar_motion::SidebarMode;
+use super::{Editor, GoBack, GoForward, displayed_icon, displayed_title, material};
 use crate::{theme, window_frame};
 
 /// One visible row of the sidebar's tree.
@@ -19,6 +23,55 @@ struct SidebarRow {
     page_id: DocumentId,
     /// 0 for a top-level page, 1 for its sub-pages, and so on.
     depth: usize,
+    /// How far this row is shown, while a page above it unfolds or folds.
+    fold: FoldAmount,
+}
+
+/// How far the list's fades die out into the gaps above and below it.
+const SIDEBAR_FADE_OUTER_REACH: f32 = 10.;
+
+/// How many shortcuts the row of favorites holds.
+const FAVORITE_COUNT: usize = 3;
+
+/// An icon of `assets/icons/`, tinted with `color`.
+pub(super) fn sidebar_icon(icon_path: &'static str, icon_size: f32, color: Hsla) -> Svg {
+    svg()
+        .path(icon_path)
+        .size(px(icon_size))
+        .flex_none()
+        .text_color(color)
+}
+
+/// A clickable icon of the sidebar, ready for its `on_click`.
+fn sidebar_icon_button(
+    element_id: &'static str,
+    icon_path: &'static str,
+    icon_size: f32,
+) -> Stateful<Div> {
+    div()
+        .id(element_id)
+        .size(px(icon_size))
+        .rounded(px(4.))
+        .cursor(CursorStyle::PointingHand)
+        .hover(|style| style.bg(theme::hover()))
+        .child(sidebar_icon(icon_path, icon_size, theme::sidebar_icon()))
+}
+
+/// The search field. Search isn't built yet, and Cmd+K still edits links:
+/// this is its place in the design.
+fn render_search_field() -> impl IntoElement {
+    div()
+        .h(px(theme::SIDEBAR_SEARCH_HEIGHT))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_between()
+        .px(px(8.))
+        .rounded(px(8.))
+        .bg(theme::sidebar_control())
+        .text_color(theme::sidebar_search_text())
+        .child("Search")
+        .child(div().text_size(px(12.)).line_height(px(14.)).child("⌘ K"))
 }
 
 impl Editor {
@@ -35,16 +88,28 @@ impl Editor {
             .root_documents()
             .iter()
             .rev()
-            .map(|&page_id| SidebarRow { page_id, depth: 0 })
+            .map(|&page_id| SidebarRow {
+                page_id,
+                depth: 0,
+                fold: FoldAmount::OPEN,
+            })
             .collect();
         while let Some(row) = pending_rows.pop() {
-            if self.expanded_in_sidebar.contains(&row.page_id)
+            let shows_children = self.expanded_in_sidebar.contains(&row.page_id)
+                || self.sidebar_folds.is_moving(row.page_id);
+            if shows_children
                 && let Some(info) = self.workspace.info(row.page_id)
                 && info.kind != DocumentKind::Database
             {
+                let own_fold = self.sidebar_folds.amount(row.page_id);
+                let child_fold = FoldAmount {
+                    push: row.fold.push * own_fold.push,
+                    reveal: row.fold.reveal * own_fold.reveal,
+                };
                 pending_rows.extend(info.children.iter().rev().map(|&child_id| SidebarRow {
                     page_id: child_id,
                     depth: row.depth + 1,
+                    fold: child_fold,
                 }));
             }
             rows.push(row);
@@ -54,106 +119,386 @@ impl Editor {
 
     /// Folds or unfolds the sub-pages of a page in the sidebar.
     fn toggle_in_sidebar(&mut self, page_id: DocumentId, cx: &mut Context<Self>) {
-        if !self.expanded_in_sidebar.remove(&page_id) {
+        let is_opening = !self.expanded_in_sidebar.remove(&page_id);
+        if is_opening {
             self.expanded_in_sidebar.insert(page_id);
         }
+        self.sidebar_folds.start(page_id, is_opening);
         cx.notify();
     }
 
-    /// The sidebar: a "Pages" section with a "+" button and the tree of
-    /// pages.
-    ///
-    /// `window_corners`: the rounding of the window's corners (see
-    /// `window_frame`), since the sidebar's background fills the left ones.
+    /// The sidebar, as designed in Figma ("Paper Mac"): the window controls,
+    /// search, favorites, the "Private" pages, and the workspace footer.
+    /// Pinned, it sits on the app's background; floating, it is a frosted
+    /// panel over the page (see `sidebar_motion`).
     pub(super) fn render_sidebar(
         &self,
-        window_corners: Corners<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let rows: Vec<AnyElement> = self
-            .sidebar_rows()
-            .into_iter()
-            .enumerate()
-            .map(|(row_index, row)| self.render_sidebar_row(row_index, row, cx))
-            .collect();
+        let rows: Vec<AnyElement> = if self.private_section_open {
+            self.sidebar_rows()
+                .into_iter()
+                .enumerate()
+                .map(|(row_index, row)| self.render_sidebar_row(row_index, row, cx))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let layout = self.sidebar_motion.layout();
+        let is_floating = layout.floating_amount > 0.01;
+        let sidebar_scroll = self.sidebar_scroll.clone();
+        // From the back: the page's softened text, the tint, the light, the
+        // grain, then a thin bright edge.
+        let frost = div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .overflow_hidden()
+            .rounded(px(theme::FLOATING_SIDEBAR_RADIUS))
+            .opacity(layout.floating_amount)
+            .bg(theme::background())
+            .when(is_floating, |frost| {
+                frost.child(material::blurred_page_content(
+                    self.block_layouts.clone(),
+                    self.page_link_smudges.clone(),
+                ))
+            })
+            .child(
+                div()
+                    .absolute()
+                    .size_full()
+                    .rounded(px(theme::FLOATING_SIDEBAR_RADIUS))
+                    .bg(theme::floating_sidebar_tint()),
+            )
+            .when(is_floating, |frost| {
+                frost.child(material::emoji_glow(
+                    self.block_layouts.clone(),
+                    self.page_link_smudges.clone(),
+                ))
+            })
+            .child(
+                div()
+                    .absolute()
+                    .size_full()
+                    .rounded(px(theme::FLOATING_SIDEBAR_RADIUS))
+                    .bg(linear_gradient(
+                        160.,
+                        linear_color_stop(theme::floating_sidebar_sheen(), 0.),
+                        linear_color_stop(theme::floating_sidebar_sheen().opacity(0.), 0.42),
+                    )),
+            )
+            .child(material::paper_grain(
+                theme::FLOATING_SIDEBAR_RADIUS,
+                theme::FLOATING_SIDEBAR_GRAIN,
+            ))
+            .child(
+                div()
+                    .absolute()
+                    .size_full()
+                    .rounded(px(theme::FLOATING_SIDEBAR_RADIUS))
+                    .border_1()
+                    .border_color(theme::floating_sidebar_edge())
+                    .shadow(vec![BoxShadow {
+                        color: theme::floating_sidebar_highlight(),
+                        offset: point(px(0.), px(1.)),
+                        blur_radius: px(0.),
+                        spread_radius: px(0.),
+                        inset: true,
+                    }]),
+            );
 
         div()
-            .w(px(theme::SIDEBAR_WIDTH))
-            .h_full()
+            .absolute()
+            .left(px(layout.panel_left))
+            .top(px(layout.panel_inset))
+            .bottom(px(layout.panel_inset))
+            .w(px(layout.panel_width))
+            .p(px(theme::SIDEBAR_PADDING))
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .rounded(px(theme::FLOATING_SIDEBAR_RADIUS))
+            .when(is_floating, |sidebar| {
+                let strength = layout.floating_amount;
+                let faded = |color: gpui::Hsla| gpui::Hsla {
+                    a: color.a * strength,
+                    ..color
+                };
+                sidebar.occlude().shadow(vec![
+                    BoxShadow {
+                        color: faded(theme::floating_sidebar_shadow()),
+                        offset: point(px(0.), px(10.)),
+                        blur_radius: px(28.),
+                        spread_radius: px(0.),
+                        inset: false,
+                    },
+                    BoxShadow {
+                        color: faded(theme::floating_sidebar_contact_shadow()),
+                        offset: point(px(0.), px(2.)),
+                        blur_radius: px(5.),
+                        spread_radius: px(0.),
+                        inset: false,
+                    },
+                    BoxShadow {
+                        color: faded(theme::floating_sidebar_outline()),
+                        offset: point(px(0.), px(0.)),
+                        blur_radius: px(0.5),
+                        spread_radius: px(0.5),
+                        inset: false,
+                    },
+                ])
+            })
+            .text_size(px(16.))
+            .line_height(px(18.))
+            .text_color(theme::text())
+            .child(frost)
+            .child(self.render_sidebar_controls(window, cx))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .id("sidebar-tree")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.sidebar_scroll)
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(12.))
+                                    .child(render_search_field())
+                                    .child(self.render_favorites(cx)),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(12.))
+                                    .child(self.render_private_heading(cx))
+                                    .child(div().flex().flex_col().children(rows)),
+                            ),
+                    )
+                    .child(material::scroll_fades(
+                        ScrollFade {
+                            color: theme::sidebar_scroll_fade(layout.floating_amount),
+                            side_reach: theme::SIDEBAR_PADDING - 1.,
+                            outer_reach: SIDEBAR_FADE_OUTER_REACH,
+                        },
+                        move || {
+                            let offset = sidebar_scroll.offset().y;
+                            let max_offset = sidebar_scroll.max_offset().y;
+                            ((-offset).max(px(0.)), (max_offset + offset).max(px(0.)))
+                        },
+                    )),
+            )
+            .child(self.render_sidebar_footer(cx))
+    }
+
+    /// The top row: room for the macOS window buttons (it moves the window),
+    /// then hide/pin, back and forward.
+    fn render_sidebar_controls(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .relative()
+            .h(px(theme::SIDEBAR_CONTROLS_HEIGHT))
+            .flex_none()
+            .flex()
+            .items_center()
+            .child(
+                window_frame::drag_area("sidebar-drag-area", window, cx)
+                    .flex_1()
+                    .h_full(),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(16.))
+                    .px(px(16.))
+                    .child(
+                        sidebar_icon_button("sidebar-toggle", "icons/panel-left-close.svg", 17.)
+                            .on_click(cx.listener(|editor, _, window, cx| {
+                                window.focus(&editor.focus_handle, cx);
+                                editor.sidebar_motion.toggle_pinned();
+                                cx.notify();
+                            })),
+                    )
+                    .child(self.render_sidebar_history_button(
+                        "sidebar-back",
+                        "icons/chevron-left.svg",
+                        self.history.can_go_back(),
+                        |editor, window, cx| editor.go_back(&GoBack, window, cx),
+                        cx,
+                    ))
+                    .child(self.render_sidebar_history_button(
+                        "sidebar-forward",
+                        "icons/chevron-right.svg",
+                        self.history.can_go_forward(),
+                        |editor, window, cx| editor.go_forward(&GoForward, window, cx),
+                        cx,
+                    )),
+            )
+    }
+
+    /// A back or forward icon, greyed out when there is nowhere to go.
+    fn render_sidebar_history_button(
+        &self,
+        element_id: &'static str,
+        icon_path: &'static str,
+        enabled: bool,
+        on_press: impl Fn(&mut Editor, &mut Window, &mut Context<Editor>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let icon_color = if enabled {
+            theme::sidebar_icon()
+        } else {
+            theme::sidebar_icon_disabled()
+        };
+        div()
+            .id(SharedString::from(element_id))
+            .size(px(17.))
+            .rounded(px(4.))
+            .when(enabled, |button| {
+                button
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(|style| style.bg(theme::hover()))
+                    .on_click(
+                        cx.listener(move |editor, _, window, cx| on_press(editor, window, cx)),
+                    )
+            })
+            .child(sidebar_icon(icon_path, 17., icon_color))
+    }
+
+    /// Three shortcuts. Favorites don't exist in the core yet: until they
+    /// do, these are the first three top-level pages.
+    fn render_favorites(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let favorite_pages: Vec<DocumentId> = self
+            .workspace
+            .root_documents()
+            .iter()
+            .take(FAVORITE_COUNT)
+            .copied()
+            .collect();
+        div()
+            .flex()
+            .gap(px(8.))
+            .children((0..FAVORITE_COUNT).map(|favorite_index| {
+                let card = div()
+                    .id(("sidebar-favorite", favorite_index))
+                    .flex_1()
+                    .h(px(theme::SIDEBAR_FAVORITE_HEIGHT))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(6.))
+                    .bg(theme::sidebar_control());
+                match favorite_pages.get(favorite_index).copied() {
+                    Some(page_id) => card
+                        .cursor(CursorStyle::PointingHand)
+                        .hover(|style| style.bg(theme::sidebar_selected()))
+                        .child(displayed_icon(self.workspace.info(page_id)))
+                        .on_click(cx.listener(move |editor, _, window, cx| {
+                            window.focus(&editor.focus_handle, cx);
+                            editor.open_page(page_id, cx);
+                        })),
+                    None => card,
+                }
+            }))
+    }
+
+    /// The "Private" heading: a click folds or unfolds its pages.
+    fn render_private_heading(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let chevron = if self.private_section_open {
+            "icons/chevron-down.svg"
+        } else {
+            "icons/chevron-right.svg"
+        };
+        div()
+            .id("private-section")
+            .h(px(theme::SIDEBAR_ROW_HEIGHT))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(4.))
+            .rounded(px(4.))
+            .cursor(CursorStyle::PointingHand)
+            .hover(|style| style.bg(theme::hover()))
+            .text_size(px(13.))
+            .line_height(px(15.))
+            .text_color(theme::sidebar_heading())
+            .child("Private")
+            .child(sidebar_icon(chevron, 17., theme::sidebar_heading()))
+            .on_click(cx.listener(|editor, _, _, cx| {
+                editor.private_section_open = !editor.private_section_open;
+                cx.notify();
+            }))
+    }
+
+    /// The footer: notifications (not built yet), a new page, the settings,
+    /// a new database and the trash, then the workspace.
+    fn render_sidebar_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
             .flex_none()
             .flex()
             .flex_col()
-            .bg(theme::sidebar_background())
-            .rounded_tl(window_corners.top_left)
-            .rounded_bl(window_corners.bottom_left)
-            .border_r_1()
-            .border_color(theme::border())
-            .text_size(px(14.))
-            .line_height(px(20.))
-            // Room for the macOS window buttons (red, yellow, green). On
-            // Linux, it moves the window, like the rest of the top bar.
-            .child(
-                window_frame::drag_area("sidebar-drag-area", window, cx)
-                    .h(px(theme::TOP_BAR_HEIGHT))
-                    .flex_none(),
-            )
+            .gap(px(6.))
             .child(
                 div()
+                    .h(px(18.))
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .px(px(12.))
-                    .pt(px(8.))
-                    .pb(px(4.))
-                    .text_size(px(12.))
-                    .text_color(theme::text_muted())
-                    .child("Pages")
+                    .gap(px(12.))
+                    .child(sidebar_icon("icons/bell.svg", 18., theme::sidebar_icon()))
                     .child(
-                        div()
-                            .id("new-page")
-                            .px(px(6.))
-                            .rounded(px(4.))
-                            .text_size(px(16.))
-                            .cursor(CursorStyle::PointingHand)
-                            .hover(|style| style.bg(theme::hover()))
-                            .child("+")
-                            .on_click(cx.listener(|editor, _, window, cx| {
+                        sidebar_icon_button("new-page", "icons/square-pen.svg", 18.).on_click(
+                            cx.listener(|editor, _, window, cx| {
                                 window.focus(&editor.focus_handle, cx);
                                 editor.create_top_level_page(cx);
-                            })),
-                    ),
+                            }),
+                        ),
+                    )
+                    .child(self.render_settings_entry(cx))
+                    .child(div().flex_1())
+                    .child(
+                        sidebar_icon_button("new-database", "icons/database.svg", 18.).on_click(
+                            cx.listener(|editor, _, window, cx| {
+                                window.focus(&editor.focus_handle, cx);
+                                editor.create_top_level_database(cx);
+                            }),
+                        ),
+                    )
+                    .child(self.render_trash_entry(cx)),
             )
             .child(
                 div()
-                    .id("sidebar-tree")
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .px(px(6.))
-                    .children(rows),
-            )
-            .child(
-                div()
-                    .id("new-database")
+                    .h(px(theme::SIDEBAR_SWITCHER_HEIGHT))
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .mx(px(6.))
-                    .px(px(8.))
-                    .h(px(28.))
-                    .rounded(px(6.))
-                    .text_color(theme::text_muted())
-                    .cursor(CursorStyle::PointingHand)
-                    .hover(|style| style.bg(theme::hover()))
-                    .child("🗃️")
-                    .child("New database")
-                    .on_click(cx.listener(|editor, _, window, cx| {
-                        window.focus(&editor.focus_handle, cx);
-                        editor.create_top_level_database(cx);
-                    })),
+                    .border_t_1()
+                    .border_color(theme::sidebar_control())
+                    .text_size(px(15.))
+                    .line_height(px(17.))
+                    .child(
+                        div()
+                            .size(px(16.))
+                            .rounded_full()
+                            .bg(theme::workspace_avatar()),
+                    )
+                    .child("Workspace 1"),
             )
-            .child(self.render_settings_entry(cx))
-            .child(self.render_trash_entry(cx))
     }
 
     /// One page in the sidebar: a fold arrow (if it has sub-pages), its icon
@@ -172,26 +517,35 @@ impl Editor {
         let is_open_page = page_id == self.history.current_page();
         let title = displayed_title(info.map_or("", |info| info.title.as_str())).to_string();
 
+        // On a page with sub-pages, the arrow takes the icon's place while
+        // the mouse is over the row.
         let fold_arrow = div()
             .id(("sidebar-fold", row_index))
-            .size(px(18.))
-            .flex_none()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
             .flex()
             .items_center()
             .justify_center()
             .rounded(px(4.))
-            .text_size(px(10.))
-            .text_color(theme::text_muted())
-            .when(has_sub_pages, |fold_arrow| {
-                fold_arrow
-                    .child(if is_expanded { "▾" } else { "▸" })
-                    .hover(|style| style.bg(theme::hover()))
-                    .on_click(cx.listener(move |editor, _, _, cx| {
-                        // Folding must not also open the page.
-                        cx.stop_propagation();
-                        editor.toggle_in_sidebar(page_id, cx);
-                    }))
-            });
+            .opacity(0.)
+            .group_hover("sidebar-row", |style| style.opacity(1.))
+            .hover(|style| style.bg(theme::border()))
+            .child(sidebar_icon(
+                if is_expanded {
+                    "icons/chevron-down.svg"
+                } else {
+                    "icons/chevron-right.svg"
+                },
+                14.,
+                theme::sidebar_icon(),
+            ))
+            .on_click(cx.listener(move |editor, _, _, cx| {
+                // Folding must not also open the page.
+                cx.stop_propagation();
+                editor.toggle_in_sidebar(page_id, cx);
+            }));
 
         let has_open_menu = self.sidebar_menu == Some(page_id);
         // "…" shows when the mouse is over the row, and stays while its menu
@@ -234,25 +588,40 @@ impl Editor {
                 )
             });
 
-        div()
+        let fold = row.fold;
+        let row_element = div()
             .id(("sidebar-row", row_index))
             .group("sidebar-row")
-            .h(px(28.))
+            .h(px(theme::SIDEBAR_ROW_HEIGHT))
+            .flex_none()
             .flex()
             .items_center()
-            .gap(px(2.))
-            .pl(px(4. + 16. * row.depth as f32))
-            .pr(px(8.))
+            .gap(px(8.))
+            .pl(px(8. + 16. * row.depth as f32))
+            .pr(px(4.))
             .rounded(px(6.))
             .cursor(CursorStyle::PointingHand)
             .hover(|style| style.bg(theme::hover()))
             .when(is_open_page, |row_element| {
-                row_element
-                    .bg(theme::sidebar_selected())
-                    .font_weight(FontWeight::MEDIUM)
+                row_element.bg(theme::sidebar_selected())
             })
-            .child(fold_arrow)
-            .child(div().w(px(22.)).flex_none().child(displayed_icon(info)))
+            .child(
+                div()
+                    .relative()
+                    .size(px(18.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .when(has_sub_pages, |emoji| {
+                                emoji.group_hover("sidebar-row", |style| style.opacity(0.))
+                            })
+                            .child(displayed_icon(info)),
+                    )
+                    .when(has_sub_pages, |icon_box| icon_box.child(fold_arrow)),
+            )
             .child(
                 div()
                     .flex_1()
@@ -266,7 +635,17 @@ impl Editor {
             .on_click(cx.listener(move |editor, _, window, cx| {
                 window.focus(&editor.focus_handle, cx);
                 editor.open_page(page_id, cx);
-            }))
+            }));
+
+        // The slot opens first, pushing the rows below; the row then fades in.
+        div()
+            .h(px(
+                (theme::SIDEBAR_ROW_HEIGHT + theme::SIDEBAR_ROW_GAP) * fold.push
+            ))
+            .flex_none()
+            .overflow_hidden()
+            .opacity(fold.reveal)
+            .child(row_element)
             .into_any_element()
     }
 
@@ -363,21 +742,27 @@ impl Editor {
             .px(px(10.))
             .text_size(px(14.))
             .line_height(px(20.))
-            .child(self.render_history_button(
-                "go-back",
-                "←",
-                self.history.can_go_back(),
-                |editor, window, cx| editor.go_back(&GoBack, window, cx),
-                cx,
-            ))
-            .child(self.render_history_button(
-                "go-forward",
-                "→",
-                self.history.can_go_forward(),
-                |editor, window, cx| editor.go_forward(&GoForward, window, cx),
-                cx,
-            ))
-            .child(div().w(px(8.)))
+            .when(
+                self.sidebar_motion.mode() != SidebarMode::Pinned,
+                |top_bar| {
+                    top_bar
+                        .child(self.render_history_button(
+                            "go-back",
+                            "←",
+                            self.history.can_go_back(),
+                            |editor, window, cx| editor.go_back(&GoBack, window, cx),
+                            cx,
+                        ))
+                        .child(self.render_history_button(
+                            "go-forward",
+                            "→",
+                            self.history.can_go_forward(),
+                            |editor, window, cx| editor.go_forward(&GoForward, window, cx),
+                            cx,
+                        ))
+                        .child(div().w(px(8.)))
+                },
+            )
             .children(breadcrumb)
             .child(
                 window_frame::drag_area("top-bar-drag-area", window, cx)
@@ -418,5 +803,54 @@ impl Editor {
                 }
             })
             .child(arrow)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use atelier_core::{Block, BlockKind, Caret, Workspace};
+    use gpui::TestAppContext;
+
+    use crate::editor::test_support::open_editor_on;
+
+    #[gpui::test]
+    fn a_folding_page_keeps_its_sub_pages_until_the_end(cx: &mut TestAppContext) {
+        let mut workspace = Workspace::new();
+        let page = workspace.create_page("Parent");
+        workspace.edit_page(page, |edited| {
+            edited.blocks = vec![
+                Block::new(BlockKind::Title, "Parent"),
+                Block::new(BlockKind::Paragraph, ""),
+            ];
+        });
+        workspace.create_sub_page(page, 1, "Child").unwrap();
+        let (editor, cx) = open_editor_on(cx, workspace, page, Caret::new(0, 0));
+        editor.update(cx, |editor, cx| {
+            editor.toggle_in_sidebar(page, cx);
+            assert_eq!(editor.sidebar_rows().len(), 2, "unfolding shows the child");
+            assert_eq!(editor.sidebar_rows()[1].fold.push, 0., "room not open yet");
+
+            let later = Instant::now() + Duration::from_secs(1);
+            editor.sidebar_folds.advance(later);
+            for step in 1..40 {
+                editor
+                    .sidebar_folds
+                    .advance(later + Duration::from_millis(16 * step));
+            }
+            assert_eq!(editor.sidebar_rows()[1].fold.reveal, 1., "fully shown");
+
+            editor.toggle_in_sidebar(page, cx);
+            assert_eq!(editor.sidebar_rows().len(), 2, "still drawn while folding");
+            let end = later + Duration::from_secs(2);
+            editor.sidebar_folds.advance(end);
+            for step in 1..40 {
+                editor
+                    .sidebar_folds
+                    .advance(end + Duration::from_millis(16 * step));
+            }
+            assert_eq!(editor.sidebar_rows().len(), 1, "gone once folded");
+        });
     }
 }

@@ -17,6 +17,7 @@
 //! The editing rules themselves live in `atelier-core` (the core repository,
 //! next to this one).
 
+mod assets;
 mod editor;
 mod fonts;
 mod key_screens;
@@ -49,6 +50,7 @@ fn main() {
     // Closing the last window quits the app (macOS apps usually keep
     // running; we will revisit this once there are several windows).
     gpui_platform::application()
+        .with_assets(assets::Assets)
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx: &mut App| {
             fonts::load_bundled_fonts(cx);
@@ -119,7 +121,10 @@ fn open_editor_window(workspace: Workspace, start_page: DocumentId, cx: &mut App
                 titlebar: Some(TitlebarOptions {
                     title: Some("Atelier".into()),
                     appears_transparent: true,
-                    traffic_light_position: Some(point(px(14.), px(13.))),
+                    traffic_light_position: Some(point(
+                        px(theme::WINDOW_BUTTONS_PINNED.0),
+                        px(theme::WINDOW_BUTTONS_PINNED.1),
+                    )),
                 }),
                 // On Linux, the app draws the window's frame (see
                 // `window_frame`).
@@ -166,7 +171,10 @@ fn open_small_window<V: Render + 'static>(
                 titlebar: Some(TitlebarOptions {
                     title: Some("Atelier".into()),
                     appears_transparent: true,
-                    traffic_light_position: Some(point(px(14.), px(13.))),
+                    traffic_light_position: Some(point(
+                        px(theme::WINDOW_BUTTONS_SMALL_WINDOW.0),
+                        px(theme::WINDOW_BUTTONS_SMALL_WINDOW.1),
+                    )),
                 }),
                 window_decorations: window_frame::requested_decorations(),
                 app_id: Some("atelier".into()),

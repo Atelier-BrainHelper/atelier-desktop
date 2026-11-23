@@ -12,6 +12,7 @@ use gpui::{
     anchored, deferred, div, prelude::*, px,
 };
 
+use super::sidebar::sidebar_icon;
 use super::{Editor, displayed_icon, displayed_title};
 use crate::{theme, window_frame};
 
@@ -150,22 +151,18 @@ impl Editor {
             .debug_selector(|| "trash-entry".to_string())
             .flex()
             .items_center()
-            .gap(px(8.))
-            .mx(px(6.))
-            .mb(px(10.))
-            .px(px(8.))
-            .h(px(28.))
-            .rounded(px(6.))
-            .text_color(theme::text_muted())
+            .gap(px(3.))
+            .h(px(18.))
+            .rounded(px(4.))
+            .text_color(theme::sidebar_icon())
             .cursor(CursorStyle::PointingHand)
             .hover(|style| style.bg(theme::hover()))
             .when(self.trash_panel_open, |entry| {
                 entry.bg(theme::sidebar_selected())
             })
-            .child("🗑️")
-            .child(div().flex_1().child("Trash"))
+            .child(sidebar_icon("icons/trash.svg", 18., theme::sidebar_icon()))
             .when(trashed_count > 0, |entry| {
-                entry.child(div().text_size(px(12.)).child(trashed_count.to_string()))
+                entry.child(div().text_size(px(11.)).child(trashed_count.to_string()))
             })
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|editor, _, window, cx| {
@@ -197,7 +194,7 @@ impl Editor {
         div()
             .id("trash-panel")
             .occlude()
-            .ml(px(theme::SIDEBAR_WIDTH - 12.))
+            .ml(px(36.))
             .mt(px(-240.))
             .w(px(340.))
             .max_h(px(420.))

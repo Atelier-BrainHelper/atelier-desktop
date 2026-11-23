@@ -34,6 +34,10 @@
 //! - `trash`: the trash panel, the bar of a trashed page, and the
 //!   confirmation before deleting for good;
 //! - `sidebar`: the sidebar and the top bar;
+//! - `sidebar_motion`: how the sidebar hides, floats and pins (Cmd+S);
+//! - `sidebar_folds`: the two-beat animation of unfolding a page in the tree;
+//! - `material`: the app's dotted background and the sidebar's frost;
+//! - `emoji_colors`: the main color of an emoji, for that frost;
 //! - `table`: the table of a database page, and the properties of its rows;
 //! - `cell_editing`: editing a database cell in place, and the keyboard
 //!   going to fields outside the page;
@@ -45,14 +49,18 @@ mod block_menu;
 mod block_selection;
 mod cell_editing;
 mod date_editor;
+mod emoji_colors;
 mod equation_editor;
 mod inline_objects;
 mod link_editor;
+mod material;
 mod mentions;
 mod notice;
 mod property_menu;
 mod settings;
 mod sidebar;
+mod sidebar_folds;
+mod sidebar_motion;
 mod table;
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -74,12 +82,13 @@ use atelier_core::{
     decode_blocks, next_boundary, next_word_end, previous_boundary, previous_word_start,
 };
 use gpui::{
-    Action, AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler,
-    EntityInputHandler, FocusHandle, Focusable, Font, FontStyle, FontWeight, Hsla, KeyBinding,
-    KeyBindingContextPredicate, ListAlignment, ListState, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, SharedString, StrikethroughStyle,
-    StyledText, Task, TextLayout, TextRun, UTF16Selection, UnderlineStyle, Window, actions,
-    anchored, canvas, deferred, div, fill, font, list, point, prelude::*, px, size,
+    Action, AnyElement, App, Bounds, BoxShadow, ClipboardItem, Context, CursorStyle,
+    ElementInputHandler, EntityInputHandler, FocusHandle, Focusable, Font, FontStyle, FontWeight,
+    Hsla, KeyBinding, KeyBindingContextPredicate, ListAlignment, ListState, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, ScrollHandle,
+    SharedString, StrikethroughStyle, StyledText, Task, TextLayout, TextRun, UTF16Selection,
+    UnderlineStyle, Window, actions, anchored, canvas, deferred, div, fill, font, list, point,
+    prelude::*, px, size,
 };
 
 use crate::navigation::NavigationHistory;
@@ -95,6 +104,8 @@ use inline_objects::InlineObject;
 use link_editor::LinkEditor;
 use mentions::MentionMenu;
 use settings::SettingsPanel;
+use sidebar_folds::SidebarFolds;
+use sidebar_motion::SidebarMotion;
 use text_field::FieldKey;
 use trash::Confirmation;
 
@@ -155,6 +166,7 @@ actions!(
         EditLink,
         ToggleEquation,
         ToggleSettings,
+        ToggleSidebar,
     ]
 );
 
@@ -243,6 +255,8 @@ pub fn bind_keys(cx: &mut App) {
         shortcut(&format!("{command_key}-k"), Box::new(EditLink)),
         shortcut(&format!("{command_key}-shift-e"), Box::new(ToggleEquation)),
         shortcut(&format!("{command_key}-,"), Box::new(ToggleSettings)),
+        shortcut(&format!("{command_key}-s"), Box::new(ToggleSidebar)),
+        shortcut(&format!("{command_key}-\\"), Box::new(ToggleSidebar)),
         // Moving blocks up and down, with their children, as in Notion.
         shortcut(&format!("{command_key}-shift-up"), Box::new(MoveBlocksUp)),
         shortcut(
@@ -474,12 +488,25 @@ pub struct Editor {
     hidden_blocks: Vec<bool>,
     /// The page whose "…" menu is open in the sidebar, if any.
     sidebar_menu: Option<DocumentId>,
+    /// Whether the "Private" section of the sidebar shows its pages.
+    private_section_open: bool,
+    /// How far the sidebar's list is scrolled.
+    sidebar_scroll: ScrollHandle,
+    /// The pages unfolding or folding in the sidebar's tree.
+    sidebar_folds: SidebarFolds,
+    /// Whether the sidebar is hidden, floating or pinned, and its animation.
+    sidebar_motion: SidebarMotion,
+    /// Where the macOS window buttons were last placed.
+    window_buttons_position: Option<(f32, f32)>,
     /// A measurement waiting for the next frame (see the `perf` module):
     /// what is measured, and when it started.
     pending_timing: Option<(&'static str, Instant)>,
     /// Layout of each block drawn in the last frame (`None` for blocks off
     /// screen, which are not laid out at all).
     block_layouts: BlockLayouts,
+    /// What the floating sidebar shows of the links to sub-pages drawn in
+    /// the last frame.
+    page_link_smudges: material::PageLinkSmudges,
     /// The scrolling list of the open page's blocks: only the visible ones
     /// are built and laid out, so a page of 50,000 blocks costs about the
     /// same as a short one. Its items are the blocks, then the empty area
@@ -610,8 +637,14 @@ impl Editor {
             table_scroll_x: px(0.),
             hidden_blocks: Vec::new(),
             sidebar_menu: None,
+            private_section_open: true,
+            sidebar_scroll: ScrollHandle::new(),
+            sidebar_folds: SidebarFolds::default(),
+            sidebar_motion: SidebarMotion::new(),
+            window_buttons_position: None,
             pending_timing: Some(("first frame since launch", perf::process_start())),
             block_layouts: Rc::default(),
+            page_link_smudges: Rc::default(),
             block_list: ListState::new(0, ListAlignment::Top, px(BLOCK_LIST_OVERDRAW)),
             listed_page: start_page,
             listed_items: Vec::new(),
@@ -1853,6 +1886,13 @@ impl Editor {
     /// extends the selection (text inside the block where the drag started,
     /// whole blocks beyond it).
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.sidebar_motion.pointer_moved(
+            f32::from(event.position.x),
+            event.pressed_button.is_some(),
+            Instant::now(),
+        ) {
+            cx.notify();
+        }
         let button_is_held = event.pressed_button == Some(MouseButton::Left);
         if self.follow_pending_marquee(event.position, button_is_held, cx) {
             return;
@@ -1991,7 +2031,7 @@ impl Editor {
             return;
         }
         let visible_width = window.viewport_size().width
-            - px(theme::SIDEBAR_WIDTH)
+            - px(self.sidebar_motion.layout().page_left + theme::PAGE_INSET)
             - px(2. * theme::DATABASE_SIDE_PADDING);
         let hidden_width = (table::table_width(database.properties()) - visible_width).max(px(0.));
         self.table_scroll_x = (self.table_scroll_x - sideways).clamp(px(0.), hidden_width);
@@ -2499,6 +2539,9 @@ impl Editor {
         let title =
             displayed_title(sub_page_info.map_or("", |info| info.title.as_str())).to_string();
         let metrics = theme::metrics(BlockKind::Page { page: sub_page });
+        let icon = displayed_icon(sub_page_info);
+        let page_link_smudges = self.page_link_smudges.clone();
+        let smudge_icon = icon.clone();
         div()
             .id(("block", block_index))
             .pt(metrics.space_above + px(1.))
@@ -2520,14 +2563,31 @@ impl Editor {
                             .flex_none()
                             .flex()
                             .justify_center()
-                            .child(displayed_icon(sub_page_info)),
+                            .child(icon),
                     )
                     .child(
                         div()
+                            .relative()
+                            .debug_selector(move || format!("page-link-title-{block_index}"))
                             .font_weight(theme::UI_MEDIUM_WEIGHT)
                             .border_b_1()
                             .border_color(theme::border())
-                            .child(title),
+                            .child(title)
+                            .child(
+                                canvas(
+                                    move |title_bounds, _, _| {
+                                        page_link_smudges.borrow_mut().insert(
+                                            block_index,
+                                            material::page_link_smudges(title_bounds, &smudge_icon),
+                                        );
+                                    },
+                                    |_, _, _, _| {},
+                                )
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .size_full(),
+                            ),
                     )
                     .on_click(cx.listener(move |editor, _, window, cx| {
                         // The end of a selection rectangle isn't a click.
@@ -3097,16 +3157,34 @@ impl Render for Editor {
         }
         let block_count = self.page().blocks.len();
         *self.block_layouts.borrow_mut() = vec![None; block_count];
+        self.page_link_smudges.borrow_mut().clear();
         self.hidden_blocks = self.page().hidden_blocks();
         self.selected_blocks = self.selected_group().unwrap_or(0..0);
         let window_corners = window_frame::corner_radii(window);
+        let frame_time = Instant::now();
+        let sidebar_is_in_use =
+            self.settings_panel.is_some() || self.trash_panel_open || self.sidebar_menu.is_some();
+        self.sidebar_motion.hold_open(sidebar_is_in_use, frame_time);
+        self.sidebar_motion.advance(frame_time);
+        self.sidebar_folds.advance(frame_time);
+        let sidebar_layout = self.sidebar_motion.layout();
+        if self.window_buttons_position != Some(sidebar_layout.window_buttons) {
+            let (buttons_x, buttons_y) = sidebar_layout.window_buttons;
+            window.set_traffic_light_position(point(px(buttons_x), px(buttons_y)));
+            self.window_buttons_position = Some(sidebar_layout.window_buttons);
+        }
+        if self.sidebar_motion.is_animating() || self.sidebar_folds.is_animating() {
+            window.request_animation_frame();
+        }
+
+        let page_list = self.block_list.clone();
 
         let content = div()
+            .relative()
             .size_full()
-            .flex()
-            .flex_row()
+            .overflow_hidden()
             .map(|root| window_frame::round_like_window(root, window_corners))
-            .bg(theme::background())
+            .bg(theme::app_background())
             .text_color(theme::text())
             .font_family(theme::UI_FONT_FAMILY)
             .key_context("Editor")
@@ -3172,6 +3250,10 @@ impl Render for Editor {
             .on_action(cx.listener(|editor, _: &ToggleSettings, _, cx| {
                 editor.toggle_settings(cx);
             }))
+            .on_action(cx.listener(|editor, _: &ToggleSidebar, _, cx| {
+                editor.sidebar_motion.toggle_pinned();
+                cx.notify();
+            }))
             .on_action(cx.listener(|editor, _: &ToggleEquation, _, cx| {
                 editor.toggle_equation(cx);
             }))
@@ -3214,11 +3296,24 @@ impl Render for Editor {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .child(self.render_sidebar(window_corners, window, cx))
+            .child(material::app_background(sidebar_layout.page_left))
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
+                    .absolute()
+                    .left(px(sidebar_layout.page_left))
+                    .top(px(theme::PAGE_INSET))
+                    .right(px(theme::PAGE_INSET))
+                    .bottom(px(theme::PAGE_INSET))
+                    .rounded(px(theme::PAGE_CORNER_RADIUS))
+                    .overflow_hidden()
+                    .bg(theme::background())
+                    .shadow(vec![BoxShadow {
+                        color: theme::page_shadow(),
+                        offset: point(px(0.), px(4.)),
+                        blur_radius: px(18.),
+                        spread_radius: px(0.),
+                        inset: false,
+                    }])
                     .flex()
                     .flex_col()
                     .child(self.render_top_bar(window, cx))
@@ -3238,9 +3333,23 @@ impl Render for Editor {
                                 )
                                 .size_full(),
                             )
-                            .child(self.render_input_fallback(cx)),
+                            .child(self.render_input_fallback(cx))
+                            // The page passes under the top bar. Its bottom
+                            // is the window's edge: nothing to pass under.
+                            .child(material::scroll_fades(
+                                material::ScrollFade {
+                                    color: theme::background(),
+                                    side_reach: 0.,
+                                    outer_reach: 0.,
+                                },
+                                move || {
+                                    let scrolled = -page_list.scroll_px_offset_for_scrollbar().y;
+                                    (scrolled.max(px(0.)), px(0.))
+                                },
+                            )),
                     ),
             )
+            .child(self.render_sidebar(window, cx))
             .children(self.render_marquee())
             .children(self.render_block_menu(cx))
             .children(self.render_link_editor(cx))
@@ -3295,6 +3404,20 @@ mod tests {
             assert_eq!(editor.caret, Caret::new(1, 0));
             assert_eq!(editor.selected_range(), 0..13);
         });
+    }
+
+    #[gpui::test]
+    fn the_sidebar_shortcut_hides_and_pins_the_sidebar(cx: &mut TestAppContext) {
+        use super::sidebar_motion::SidebarMode;
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
+        let mode = |editor: &gpui::Entity<super::Editor>, cx: &mut gpui::VisualTestContext| {
+            editor.read_with(cx, |editor, _| editor.sidebar_motion.mode())
+        };
+        assert_eq!(mode(&editor, cx), SidebarMode::Pinned);
+        cx.simulate_keystrokes("secondary-s");
+        assert_eq!(mode(&editor, cx), SidebarMode::Hidden);
+        cx.simulate_keystrokes("secondary-\\");
+        assert_eq!(mode(&editor, cx), SidebarMode::Pinned);
     }
 
     // --- Drawing styles ---------------------------------------------------------

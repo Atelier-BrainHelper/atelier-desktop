@@ -15,6 +15,7 @@ use gpui::{
 };
 
 use super::Editor;
+use super::sidebar::sidebar_icon;
 use super::text_field::TextField;
 use crate::theme;
 
@@ -78,17 +79,17 @@ impl Editor {
             .id("settings-entry")
             .flex()
             .items_center()
-            .gap(px(8.))
-            .mx(px(6.))
-            .px(px(8.))
-            .h(px(28.))
-            .rounded(px(6.))
-            .text_color(theme::text_muted())
+            .justify_center()
+            .size(px(18.))
+            .rounded(px(4.))
             .cursor(CursorStyle::PointingHand)
             .hover(|style| style.bg(theme::hover()))
             .when(is_open, |entry| entry.bg(theme::sidebar_selected()))
-            .child("⚙️")
-            .child("Settings")
+            .child(sidebar_icon(
+                "icons/sliders-horizontal.svg",
+                15.,
+                theme::sidebar_icon(),
+            ))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|editor, _, window, cx| {
                 window.focus(&editor.focus_handle, cx);
@@ -125,7 +126,7 @@ impl Editor {
             div()
                 .id("settings-panel")
                 .occlude()
-                .ml(px(theme::SIDEBAR_WIDTH - 12.))
+                .ml(px(theme::SIDEBAR_WIDTH - 72.))
                 .mt(px(-160.))
                 .w(px(360.))
                 .p(px(12.))

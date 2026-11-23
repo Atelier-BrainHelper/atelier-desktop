@@ -143,10 +143,96 @@ pub fn danger() -> Hsla {
     rgb(0xeb5757).into()
 }
 
-/// Background of the sidebar: a light warm grey that sets it apart from the
-/// page.
-pub fn sidebar_background() -> Hsla {
-    rgb(0xf8f8f7).into()
+/// The sheet behind the page and the pinned sidebar.
+pub fn app_background() -> Hsla {
+    rgb(0xfbfbfa).into()
+}
+
+/// The dots of the app's background.
+pub fn background_dot() -> Hsla {
+    rgba(0x8c99a157).into()
+}
+
+/// The tint of the floating sidebar, over the softened page: the "Paper
+/// Mac" color (`#f1f4f5`) at 82 %.
+pub fn floating_sidebar_tint() -> Hsla {
+    rgba(0xf1f4f5d1).into()
+}
+
+/// The color the sidebar's list fades into at its scrolling edges: the app's
+/// background when pinned, the frosted panel when floating.
+pub fn sidebar_scroll_fade(floating_amount: f32) -> Hsla {
+    const PINNED: [f32; 3] = [251., 251., 250.];
+    const FLOATING: [f32; 3] = [244., 246., 247.];
+    let channel = |index: usize| {
+        (PINNED[index] + (FLOATING[index] - PINNED[index]) * floating_amount).round() as u32
+    };
+    rgb(channel(0) << 16 | channel(1) << 8 | channel(2)).into()
+}
+
+/// The light falling on the top left of the floating sidebar.
+pub fn floating_sidebar_sheen() -> Hsla {
+    rgba(0xffffff4d).into()
+}
+
+/// The thin highlight along the top of the floating sidebar.
+pub fn floating_sidebar_highlight() -> Hsla {
+    rgba(0xffffffb8).into()
+}
+
+/// The small, close shadow under the floating sidebar, at full strength.
+pub fn floating_sidebar_contact_shadow() -> Hsla {
+    rgba(0x19293314).into()
+}
+
+/// The sidebar's icons.
+pub fn sidebar_icon() -> Hsla {
+    rgb(0x787774).into()
+}
+
+/// A sidebar icon that can't be used right now.
+pub fn sidebar_icon_disabled() -> Hsla {
+    rgb(0xdfdfde).into()
+}
+
+/// The sidebar's section headings.
+pub fn sidebar_heading() -> Hsla {
+    rgb(0x9b9a97).into()
+}
+
+/// The text of the search field.
+pub fn sidebar_search_text() -> Hsla {
+    rgb(0x797979).into()
+}
+
+/// The fill of the sidebar's controls, and its dividing line.
+pub fn sidebar_control() -> Hsla {
+    rgba(0x37352f14).into()
+}
+
+/// The workspace's round avatar.
+pub fn workspace_avatar() -> Hsla {
+    rgba(0x8c99a152).into()
+}
+
+/// The light edge of the floating sidebar.
+pub fn floating_sidebar_edge() -> Hsla {
+    rgba(0xffffffb3).into()
+}
+
+/// The shadow of the floating sidebar, at full strength.
+pub fn floating_sidebar_shadow() -> Hsla {
+    rgba(0x19293326).into()
+}
+
+/// The hairline around the floating sidebar, at full strength.
+pub fn floating_sidebar_outline() -> Hsla {
+    rgba(0x0000001a).into()
+}
+
+/// The soft shadow of the page's container.
+pub fn page_shadow() -> Hsla {
+    rgba(0x00000014).into()
 }
 
 /// Background of the open page's row in the sidebar.
@@ -248,8 +334,53 @@ pub const DATABASE_SIDE_PADDING: f32 = 96.;
 
 /// Width of the text column in pixels (Notion's default page width).
 pub const PAGE_WIDTH: f32 = 708.;
-/// Width of the sidebar in pixels.
-pub const SIDEBAR_WIDTH: f32 = 248.;
+/// Width of the pinned sidebar in pixels.
+pub const SIDEBAR_WIDTH: f32 = 264.;
+/// Width of the sidebar floating over the page.
+pub const FLOATING_SIDEBAR_WIDTH: f32 = 264.;
+/// Space between the sidebar's edges and its content.
+pub const SIDEBAR_PADDING: f32 = 12.;
+/// Height of a page row, and of the "Private" heading.
+pub const SIDEBAR_ROW_HEIGHT: f32 = 32.;
+/// Space between two page rows.
+pub const SIDEBAR_ROW_GAP: f32 = 4.;
+/// Height of the search field.
+pub const SIDEBAR_SEARCH_HEIGHT: f32 = 42.;
+/// Height of the row of favorite pages.
+pub const SIDEBAR_FAVORITE_HEIGHT: f32 = 45.;
+/// Height of the row holding the window buttons and the navigation.
+pub const SIDEBAR_CONTROLS_HEIGHT: f32 = 28.;
+/// Height of the workspace switcher.
+pub const SIDEBAR_SWITCHER_HEIGHT: f32 = 42.;
+/// Space between the window's edges and the floating sidebar.
+pub const FLOATING_SIDEBAR_INSET: f32 = 16.;
+/// Rounding of the floating sidebar's corners.
+pub const FLOATING_SIDEBAR_RADIUS: f32 = 8.;
+/// Space between the window's edges and the page's container.
+pub const PAGE_INSET: f32 = 8.;
+/// Rounding of the page container's corners.
+pub const PAGE_CORNER_RADIUS: f32 = 12.;
+/// The macOS window buttons, when the sidebar is pinned.
+pub const WINDOW_BUTTONS_PINNED: (f32, f32) = (12., 19.);
+/// The macOS window buttons, inside the floating sidebar.
+pub const WINDOW_BUTTONS_FLOATING: (f32, f32) = (28., 35.);
+/// The macOS window buttons of the small windows (unlocking a workspace…).
+pub const WINDOW_BUTTONS_SMALL_WINDOW: (f32, f32) = (14., 13.);
+/// Distance between the dots of the app's background.
+pub const DOT_PITCH: f32 = 22.;
+/// Where the first dot of the background sits, from the window's corner.
+pub const DOT_ORIGIN: f32 = 18.;
+/// No dot closer than this to the window's edges.
+pub const DOT_EDGE_MARGIN: f32 = 14.;
+/// Strength of the paper grain on the app's background.
+pub const BACKGROUND_GRAIN: f32 = 0.02;
+/// Strength of the paper grain on the floating sidebar.
+pub const FLOATING_SIDEBAR_GRAIN: f32 = 0.018;
+/// How soft the page's text looks through the floating sidebar.
+pub const FLOATING_SIDEBAR_BLUR: f32 = 10.;
+/// How dark the page's text looks through the floating sidebar, before the
+/// tint covers it.
+pub const FLOATING_SIDEBAR_TEXT_GHOST: f32 = 0.62;
 /// Height of the top bar (back and forward, breadcrumb), and of the empty
 /// band at the top of the sidebar that leaves room for the macOS window
 /// buttons.

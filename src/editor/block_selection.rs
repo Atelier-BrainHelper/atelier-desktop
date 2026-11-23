@@ -402,7 +402,11 @@ impl Editor {
             return false;
         }
         if matches!(block.kind, BlockKind::Page { .. }) {
-            return false;
+            return self
+                .page_link_smudges
+                .borrow()
+                .get(&item_index)
+                .is_some_and(|[_, title]| position.x > title.right());
         }
         self.block_layout(item_index).is_none_or(|layout| {
             !layout.bounds().contains(&position) || layout.index_for_position(position).is_err()
