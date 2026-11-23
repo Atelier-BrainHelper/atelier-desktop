@@ -346,6 +346,16 @@ pub fn sidebar_selected() -> Hsla {
     rgba(0x37352f14).into()
 }
 
+/// A sidebar row a dragged page would go inside.
+pub fn sidebar_drop_target() -> Hsla {
+    accent().opacity(0.18)
+}
+
+/// Thickness of the line showing where a dragged page would land.
+pub const SIDEBAR_DROP_LINE: f32 = 2.;
+/// Widest label following the pointer while dragging a page.
+pub const SIDEBAR_DRAG_LABEL_WIDTH: f32 = 240.;
+
 /// Text of web links (Cmd+K): the accent color, underlined when drawn.
 pub fn link() -> Hsla {
     accent()

@@ -8,11 +8,12 @@
 use atelier_core::{DocumentId, DocumentKind};
 use gpui::{
     AnyElement, BoxShadow, Context, CursorStyle, Div, FontWeight, Hsla, IntoElement, MouseButton,
-    SharedString, Stateful, Svg, Window, anchored, deferred, div, linear_color_stop,
+    SharedString, Stateful, Svg, Window, anchored, canvas, deferred, div, linear_color_stop,
     linear_gradient, point, prelude::*, px, svg,
 };
 
 use super::material::ScrollFade;
+use super::sidebar_drag::{RowDropMark, SidebarRowBounds};
 use super::sidebar_folds::FoldAmount;
 use super::sidebar_motion::SidebarMode;
 use super::{Editor, GoBack, GoForward, displayed_icon, displayed_title, material};
@@ -118,7 +119,7 @@ impl Editor {
     }
 
     /// Folds or unfolds the sub-pages of a page in the sidebar.
-    fn toggle_in_sidebar(&mut self, page_id: DocumentId, cx: &mut Context<Self>) {
+    pub(super) fn toggle_in_sidebar(&mut self, page_id: DocumentId, cx: &mut Context<Self>) {
         let is_opening = !self.expanded_in_sidebar.remove(&page_id);
         if is_opening {
             self.expanded_in_sidebar.insert(page_id);
@@ -547,7 +548,9 @@ impl Editor {
             .on_click(cx.listener(move |editor, _, _, cx| {
                 // Folding must not also open the page.
                 cx.stop_propagation();
-                editor.toggle_in_sidebar(page_id, cx);
+                if !editor.press_became_sidebar_drag() {
+                    editor.toggle_in_sidebar(page_id, cx);
+                }
             }));
 
         let has_open_menu = self.sidebar_menu == Some(page_id);
@@ -576,6 +579,9 @@ impl Editor {
             .on_click(cx.listener(move |editor, _, window, cx| {
                 // Opening the menu must not also open the page.
                 cx.stop_propagation();
+                if editor.press_became_sidebar_drag() {
+                    return;
+                }
                 window.focus(&editor.focus_handle, cx);
                 editor.sidebar_menu = if has_open_menu { None } else { Some(page_id) };
                 cx.notify();
@@ -592,6 +598,7 @@ impl Editor {
             });
 
         let fold = row.fold;
+        let drop_mark = self.sidebar_drop_mark(page_id);
         let row_element = div()
             .id(("sidebar-row", row_index))
             .group("sidebar-row")
@@ -607,6 +614,12 @@ impl Editor {
             .hover(|style| style.bg(theme::hover()))
             .when(is_open_page, |row_element| {
                 row_element.bg(theme::sidebar_selected())
+            })
+            .when(drop_mark == Some(RowDropMark::Inside), |row_element| {
+                row_element.bg(theme::sidebar_drop_target())
+            })
+            .when(self.is_dragged_in_sidebar(page_id), |row_element| {
+                row_element.opacity(0.4)
             })
             .child(
                 div()
@@ -635,11 +648,23 @@ impl Editor {
                     .child(title),
             )
             .child(more_button)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |editor, event, _, cx| {
+                    editor.start_sidebar_drag(page_id, event, cx);
+                }),
+            )
             .on_click(cx.listener(move |editor, _, window, cx| {
+                // The end of a drag isn't a click.
+                if editor.press_became_sidebar_drag() {
+                    return;
+                }
                 window.focus(&editor.focus_handle, cx);
                 editor.open_page(page_id, cx);
             }));
 
+        let row_bounds = self.sidebar_row_bounds.clone();
+        let line_left = 8. + 16. * row.depth as f32;
         // The slot opens first, pushing the rows below; the row then fades in.
         div()
             .h(px(
@@ -648,7 +673,43 @@ impl Editor {
             .flex_none()
             .overflow_hidden()
             .opacity(fold.reveal)
+            .relative()
             .child(row_element)
+            .child(
+                canvas(
+                    move |bounds, _, _| {
+                        // A row still folded has no room to drop on.
+                        if bounds.size.height > px(1.) {
+                            row_bounds.borrow_mut().push(SidebarRowBounds {
+                                page: page_id,
+                                bounds,
+                            });
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
+            .when_some(
+                drop_mark.filter(|mark| *mark != RowDropMark::Inside),
+                |slot, mark| {
+                    let line = div()
+                        .absolute()
+                        .left(px(line_left))
+                        .right_0()
+                        .h(px(theme::SIDEBAR_DROP_LINE))
+                        .rounded(px(1.))
+                        .bg(theme::accent());
+                    slot.child(if mark == RowDropMark::LineAbove {
+                        line.top_0()
+                    } else {
+                        line.bottom_0()
+                    })
+                },
+            )
             .into_any_element()
     }
 

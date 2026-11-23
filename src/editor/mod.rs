@@ -31,6 +31,7 @@
 //! - `equation_editor`: inline equations (Cmd+Shift+E, the source field);
 //! - `date_editor`: the panel a click on a date opens;
 //! - `icon_picker`: a page's icon (emoji or symbol) and its picker;
+//! - `sidebar_drag`: reorganizing the tree of pages by dragging them;
 //! - `settings`: the Settings panel (Cmd+,), the workspace's settings;
 //! - `trash`: the trash panel, the bar of a trashed page, and the
 //!   confirmation before deleting for good;
@@ -61,6 +62,7 @@ mod notice;
 mod property_menu;
 mod settings;
 mod sidebar;
+mod sidebar_drag;
 mod sidebar_folds;
 mod sidebar_motion;
 mod table;
@@ -107,6 +109,7 @@ use inline_objects::InlineObject;
 use link_editor::LinkEditor;
 use mentions::MentionMenu;
 use settings::SettingsPanel;
+use sidebar_drag::{SidebarDrag, SidebarRowsBounds};
 use sidebar_folds::SidebarFolds;
 use sidebar_motion::SidebarMotion;
 use text_field::FieldKey;
@@ -466,6 +469,13 @@ pub struct Editor {
     /// The icon of the open page at the last frame: the title's row changes
     /// height when it appears or goes.
     listed_icon: Option<PageIcon>,
+    /// A page pressed or dragged in the sidebar.
+    sidebar_drag: Option<SidebarDrag>,
+    /// Whether the last press on a sidebar row became a drag: its click
+    /// then does nothing.
+    sidebar_press_dragged: bool,
+    /// Where the sidebar's rows were drawn, for the drop place.
+    sidebar_row_bounds: SidebarRowsBounds,
     /// The color tinting the app's paper, chosen in the Settings panel.
     paper_color: theme::PaperColor,
     /// Where this device's preferences are saved. `None` keeps them for this
@@ -640,6 +650,9 @@ impl Editor {
             settings_panel: None,
             icon_picker: None,
             listed_icon: None,
+            sidebar_drag: None,
+            sidebar_press_dragged: false,
+            sidebar_row_bounds: Rc::default(),
             paper_color: theme::PaperColor::default(),
             preferences_file: None,
             today: CalendarDate::today(),
@@ -1300,7 +1313,8 @@ impl Editor {
         if self.has_focused_field() {
             return self.field_escape(cx);
         }
-        if self.cancel_block_drag(cx)
+        if self.cancel_sidebar_drag(cx)
+            || self.cancel_block_drag(cx)
             || self.close_block_menu(cx)
             || self.finish_marquee(cx)
             || self.cancel_confirmation(cx)
@@ -1914,6 +1928,12 @@ impl Editor {
         if self.follow_pending_marquee(event.position, button_is_held, cx) {
             return;
         }
+        if self.has_sidebar_drag() {
+            if button_is_held {
+                self.update_sidebar_drag(event.position, cx);
+            }
+            return;
+        }
         if self.block_drag.is_some() {
             if event.pressed_button == Some(MouseButton::Left) {
                 self.update_block_drag(event.position, cx);
@@ -1941,6 +1961,7 @@ impl Editor {
     /// blocks.
     fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.is_selecting = false;
+        self.finish_sidebar_drag(cx);
         self.finish_block_drag(cx);
         self.finish_marquee(cx);
         let released_press = self.pending_marquee.take();
@@ -3154,6 +3175,7 @@ impl Render for Editor {
         }
         self.today = CalendarDate::today();
         self.refresh_icon_picker();
+        self.sidebar_row_bounds.borrow_mut().clear();
         self.sync_block_list();
         self.schedule_save(cx);
         self.prepare_caret_reveal();
@@ -3175,8 +3197,10 @@ impl Render for Editor {
         self.selected_blocks = self.selected_group().unwrap_or(0..0);
         let window_corners = window_frame::corner_radii(window);
         let frame_time = Instant::now();
-        let sidebar_is_in_use =
-            self.settings_panel.is_some() || self.trash_panel_open || self.sidebar_menu.is_some();
+        let sidebar_is_in_use = self.settings_panel.is_some()
+            || self.trash_panel_open
+            || self.sidebar_menu.is_some()
+            || self.has_sidebar_drag();
         self.sidebar_motion.hold_open(sidebar_is_in_use, frame_time);
         self.sidebar_motion.advance(frame_time);
         self.sidebar_folds.advance(frame_time);
@@ -3369,6 +3393,7 @@ impl Render for Editor {
             .children(self.render_equation_editor(cx))
             .children(self.render_date_editor(cx))
             .children(self.render_icon_picker(cx))
+            .children(self.render_sidebar_drag_label())
             .children(self.render_confirmation(window_corners, cx));
         window_frame::frame(content, window)
     }
