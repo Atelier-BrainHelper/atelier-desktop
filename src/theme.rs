@@ -369,6 +369,26 @@ pub fn equation_background() -> Hsla {
     inline_code_background()
 }
 
+/// A symbol used as a page's icon (Ionicons), wherever the page is listed.
+pub fn page_symbol() -> Hsla {
+    text_muted()
+}
+
+/// Side of one icon in the icon picker's grid.
+pub const ICON_PICKER_CELL: f32 = 34.;
+/// Size of an emoji or symbol in the icon picker.
+pub const ICON_PICKER_GLYPH: f32 = 20.;
+/// Height of the scrolling grid of the icon picker.
+pub const ICON_PICKER_LIST_HEIGHT: f32 = 272.;
+/// Size of the icon above a page's title.
+pub const PAGE_ICON_SIZE: f32 = 64.;
+/// Height of the line holding the icon above a page's title.
+pub const PAGE_ICON_LINE_HEIGHT: f32 = 80.;
+/// Width of the clickable box around the icon above a page's title.
+pub const PAGE_ICON_BOX: f32 = 84.;
+/// Top of "Add icon", in the space above a title without an icon.
+pub const ADD_ICON_TOP: f32 = 20.;
+
 /// Text of dates in the text (`@Tomorrow`): muted, so a date reads as a
 /// note beside the words, as in Notion.
 pub fn date_text() -> Hsla {

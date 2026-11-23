@@ -673,6 +673,23 @@ impl Editor {
             }))
             .child(
                 div()
+                    .id("change-page-icon")
+                    .debug_selector(|| "change-page-icon".to_string())
+                    .px(px(8.))
+                    .py(px(4.))
+                    .rounded(px(4.))
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(|style| style.bg(theme::hover()))
+                    .child("Change icon")
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |editor, _, window, cx| {
+                        cx.stop_propagation();
+                        editor.sidebar_menu = None;
+                        editor.open_icon_picker(page_id, window.mouse_position(), cx);
+                    })),
+            )
+            .child(
+                div()
                     .id("move-to-trash")
                     .debug_selector(|| "move-to-trash".to_string())
                     .px(px(8.))

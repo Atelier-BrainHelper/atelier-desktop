@@ -20,6 +20,7 @@
 use atelier_core::{CalendarDate, Caret, DocumentId, EditKind};
 use gpui::{AnyElement, Context, CursorStyle, div, prelude::*, px};
 
+use super::icon_picker::DisplayedIcon;
 use super::{Editor, displayed_icon, displayed_title};
 use crate::theme;
 
@@ -254,9 +255,10 @@ impl Editor {
                         let title = displayed_title(info.map_or("", |info| info.title.as_str()));
                         (displayed_icon(info), title.to_string())
                     }
-                    MentionMenuItem::Date(date) => {
-                        (gpui::SharedString::from(DATE_ICON), date.label(self.today))
-                    }
+                    MentionMenuItem::Date(date) => (
+                        DisplayedIcon::Emoji(DATE_ICON.into()),
+                        date.label(self.today),
+                    ),
                 };
                 let section_heading = match item {
                     MentionMenuItem::Page(_) => "Mention a page",

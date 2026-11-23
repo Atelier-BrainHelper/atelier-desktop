@@ -120,6 +120,7 @@ impl Editor {
             || self.equation_editor.is_some()
             || self.date_editor.is_some()
             || self.settings_panel.is_some()
+            || self.icon_picker.is_some()
     }
 
     /// The text field that receives typing, if any. The property menu's name
@@ -136,6 +137,9 @@ impl Editor {
         }
         if let Some(settings_panel) = &self.settings_panel {
             return Some(&settings_panel.reminder_time_field);
+        }
+        if let Some(icon_picker) = &self.icon_picker {
+            return Some(&icon_picker.search_field);
         }
         match &self.property_menu {
             Some(menu) => menu.name_field(),
@@ -158,6 +162,9 @@ impl Editor {
         }
         if let Some(settings_panel) = &mut self.settings_panel {
             return Some(&mut settings_panel.reminder_time_field);
+        }
+        if let Some(icon_picker) = &mut self.icon_picker {
+            return Some(&mut icon_picker.search_field);
         }
         match &mut self.property_menu {
             Some(menu) => menu.name_field_mut(),
@@ -204,6 +211,9 @@ impl Editor {
         if self.settings_panel.is_some() {
             return self.apply_settings(cx);
         }
+        if self.icon_picker.is_some() {
+            return self.pick_highlighted_icon(cx);
+        }
         if self.property_menu.is_some() {
             return self.close_property_menu(cx);
         }
@@ -226,6 +236,9 @@ impl Editor {
     /// Up and Down while a field has the focus: move the highlight of an
     /// options menu.
     pub(super) fn field_move_highlight(&mut self, down: bool, cx: &mut Context<Self>) {
+        if self.move_icon_highlight(down, cx) {
+            return;
+        }
         let choice_count = self.option_choices().len();
         let Some(cell_editor) = &mut self.cell_editor else {
             return;
@@ -290,6 +303,7 @@ impl Editor {
         self.close_equation_editor(cx);
         self.close_date_editor(cx);
         self.close_settings(cx);
+        self.close_icon_picker(cx);
         self.close_property_menu(cx);
         self.finish_cell_edit(cx);
     }

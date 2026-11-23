@@ -2,7 +2,8 @@
 //! right-click on the block, selects it (or keeps the selection it belongs
 //! to) and opens a menu of what can be done to the selected blocks:
 //! "Turn into" (a second page listing the block types), "Font" (a page
-//! listing the fonts), "Duplicate", "Copy" and "Delete".
+//! listing the fonts), "Duplicate", "Copy" and "Delete". On a single
+//! sub-page, "Change icon" comes first and opens the app's icon picker.
 //!
 //! The menu is driven by the mouse or the keyboard: Up and Down move the
 //! highlight, Enter (or Right on "Turn into" and "Font") picks, Left goes
@@ -14,7 +15,7 @@
 //! apart from how it is drawn ([`Editor::render_block_menu`]), so the look
 //! can change without touching the behavior.
 
-use atelier_core::{BlockFont, BlockKind, EditKind};
+use atelier_core::{BlockFont, BlockKind, DocumentId, EditKind};
 use gpui::{
     AnyElement, Context, MouseButton, Pixels, Point, SharedString, Window, anchored, deferred, div,
     prelude::*, px,
@@ -46,20 +47,11 @@ pub(super) enum BlockMenuPage {
     Font,
 }
 
-impl BlockMenuPage {
-    /// How many lines the page has.
-    fn line_count(self) -> usize {
-        match self {
-            BlockMenuPage::Main => BlockMenuAction::ALL.len(),
-            BlockMenuPage::TurnInto => turn_into_kinds().len(),
-            BlockMenuPage::Font => BlockFont::ALL.len(),
-        }
-    }
-}
-
 /// One line of the main page of the block menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum BlockMenuAction {
+    /// Only on a single sub-page: opens the icon picker for it.
+    ChangeIcon,
     TurnInto,
     Font,
     Duplicate,
@@ -68,7 +60,7 @@ pub(super) enum BlockMenuAction {
 }
 
 impl BlockMenuAction {
-    /// The lines of the main page, in order.
+    /// The lines of the main page for every block, in order.
     pub(super) const ALL: [BlockMenuAction; 5] = [
         BlockMenuAction::TurnInto,
         BlockMenuAction::Font,
@@ -79,6 +71,7 @@ impl BlockMenuAction {
 
     fn label(self) -> &'static str {
         match self {
+            BlockMenuAction::ChangeIcon => "Change icon",
             BlockMenuAction::TurnInto => "Turn into",
             BlockMenuAction::Font => "Font",
             BlockMenuAction::Duplicate => "Duplicate",
@@ -91,6 +84,7 @@ impl BlockMenuAction {
     fn shortcut_hint(self) -> &'static str {
         let mac = cfg!(target_os = "macos");
         match self {
+            BlockMenuAction::ChangeIcon => "",
             BlockMenuAction::TurnInto | BlockMenuAction::Font => "›",
             BlockMenuAction::Duplicate if mac => "⌘D",
             BlockMenuAction::Duplicate => "Ctrl+D",
@@ -111,6 +105,7 @@ impl BlockMenuAction {
 
     fn id(self) -> &'static str {
         match self {
+            BlockMenuAction::ChangeIcon => "block-menu-change-icon",
             BlockMenuAction::TurnInto => "block-menu-turn-into",
             BlockMenuAction::Font => "block-menu-font",
             BlockMenuAction::Duplicate => "block-menu-duplicate",
@@ -165,6 +160,33 @@ impl Editor {
         self.open_block_menu(position, cx);
     }
 
+    /// The sub-page the menu acts on, when the selection is exactly one
+    /// page block.
+    fn selected_sub_page(&self) -> Option<DocumentId> {
+        let group = self.selected_group()?;
+        (group.len() == 1)
+            .then(|| self.page().blocks[group.start].kind.linked_page())
+            .flatten()
+    }
+
+    /// The lines of the menu's main page for the selected blocks.
+    fn main_menu_actions(&self) -> Vec<BlockMenuAction> {
+        self.selected_sub_page()
+            .map(|_| BlockMenuAction::ChangeIcon)
+            .into_iter()
+            .chain(BlockMenuAction::ALL)
+            .collect()
+    }
+
+    /// How many lines a page of the menu has.
+    fn block_menu_line_count(&self, menu_page: BlockMenuPage) -> usize {
+        match menu_page {
+            BlockMenuPage::Main => self.main_menu_actions().len(),
+            BlockMenuPage::TurnInto => turn_into_kinds().len(),
+            BlockMenuPage::Font => BlockFont::ALL.len(),
+        }
+    }
+
     /// Closes the block menu (the blocks stay selected). Returns `false` when
     /// it wasn't open.
     pub(super) fn close_block_menu(&mut self, cx: &mut Context<Self>) -> bool {
@@ -184,10 +206,13 @@ impl Editor {
         moving_down: bool,
         cx: &mut Context<Self>,
     ) -> bool {
+        let Some(menu_page) = self.block_menu.map(|menu| menu.page) else {
+            return false;
+        };
+        let line_count = self.block_menu_line_count(menu_page);
         let Some(menu) = &mut self.block_menu else {
             return false;
         };
-        let line_count = menu.page.line_count();
         menu.highlighted = if moving_down {
             (menu.highlighted + 1).min(line_count - 1)
         } else {
@@ -205,7 +230,8 @@ impl Editor {
         };
         match menu.page {
             BlockMenuPage::Main => {
-                self.run_block_menu_action(BlockMenuAction::ALL[menu.highlighted], cx);
+                let action = self.main_menu_actions()[menu.highlighted];
+                self.run_block_menu_action(action, cx);
             }
             BlockMenuPage::TurnInto => {
                 self.turn_selection_into(turn_into_kinds()[menu.highlighted], cx);
@@ -219,10 +245,11 @@ impl Editor {
     /// back. Returns `false` when the menu isn't open (the arrows then move
     /// the cursor as usual).
     pub(super) fn switch_block_menu_page(&mut self, forward: bool, cx: &mut Context<Self>) -> bool {
+        let main_actions = self.main_menu_actions();
         let Some(menu) = &mut self.block_menu else {
             return false;
         };
-        let opened_page = BlockMenuAction::ALL
+        let opened_page = main_actions
             .get(menu.highlighted)
             .and_then(|action| action.opened_page());
         match (menu.page, forward, opened_page) {
@@ -252,6 +279,15 @@ impl Editor {
             return cx.notify();
         }
         match action {
+            BlockMenuAction::ChangeIcon => {
+                let sub_page = self.selected_sub_page();
+                let position = self.block_menu.map(|menu| menu.position);
+                self.close_block_menu(cx);
+                if let (Some(sub_page), Some(position)) = (sub_page, position) {
+                    self.open_icon_picker(sub_page, position, cx);
+                }
+                return;
+            }
             BlockMenuAction::TurnInto | BlockMenuAction::Font => {}
             BlockMenuAction::Duplicate => self.duplicate_blocks(cx),
             BlockMenuAction::Copy => {
@@ -297,7 +333,8 @@ impl Editor {
     pub(super) fn render_block_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.block_menu?;
         let lines: Vec<AnyElement> = match menu.page {
-            BlockMenuPage::Main => BlockMenuAction::ALL
+            BlockMenuPage::Main => self
+                .main_menu_actions()
                 .into_iter()
                 .enumerate()
                 .map(|(line_index, action)| {
@@ -478,6 +515,58 @@ mod tests {
         assert!(kinds.contains(&BlockKind::Bulleted));
         assert!(!kinds.contains(&BlockKind::Divider));
         assert_eq!(kinds[0], BlockKind::Paragraph, "in the `/` menu's order");
+    }
+
+    #[gpui::test]
+    fn the_right_click_menu_of_a_sub_page_changes_its_icon(cx: &mut TestAppContext) {
+        let mut workspace = atelier_core::Workspace::new();
+        let parent = workspace.create_page("Parent");
+        let child = workspace.create_sub_page(parent, 1, "Child").unwrap();
+        let (editor, cx) = crate::editor::test_support::open_editor_on(
+            cx,
+            workspace,
+            parent,
+            atelier_core::Caret::new(1, 0),
+        );
+        let child_block = editor.read_with(cx, |editor, _| {
+            editor
+                .page()
+                .blocks
+                .iter()
+                .position(|block| block.kind.linked_page() == Some(child))
+                .unwrap()
+        });
+        editor.update_in(cx, |editor, window, cx| {
+            editor.open_block_menu_on(child_block, gpui::point(px(40.), px(40.)), window, cx);
+        });
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.main_menu_actions()[0], BlockMenuAction::ChangeIcon);
+        });
+        cx.simulate_keystrokes("enter");
+        editor.read_with(cx, |editor, _| {
+            assert!(editor.block_menu.is_none());
+            assert!(editor.icon_picker.is_some(), "the app's one picker");
+        });
+        cx.simulate_input("rocket");
+        cx.simulate_keystrokes("enter");
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(
+                editor.workspace.info(child).unwrap().icon,
+                Some(atelier_core::PageIcon::emoji("🚀"))
+            );
+            assert_eq!(editor.page().icon, None, "the open page keeps its own");
+        });
+    }
+
+    #[gpui::test]
+    fn change_icon_is_only_offered_on_a_sub_page(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
+        editor.update_in(cx, |editor, window, cx| {
+            editor.open_block_menu_on(1, gpui::point(px(40.), px(40.)), window, cx);
+        });
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.main_menu_actions(), BlockMenuAction::ALL);
+        });
     }
 
     #[gpui::test]

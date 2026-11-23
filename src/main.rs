@@ -20,8 +20,10 @@
 mod assets;
 mod editor;
 mod fonts;
+mod icon_search;
 mod key_screens;
 mod navigation;
+mod page_icons;
 mod perf;
 mod preferences;
 mod sample;

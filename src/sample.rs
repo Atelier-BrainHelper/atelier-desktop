@@ -8,8 +8,8 @@
 use std::time::Instant;
 
 use atelier_core::{
-    Block, BlockKind, Currency, DocumentId, NumberFormat, NumberStyle, OptionColor, PropertyId,
-    PropertyType, PropertyValue, SelectOption, Workspace,
+    Block, BlockKind, Currency, DocumentId, NumberFormat, NumberStyle, OptionColor, PageIcon,
+    PropertyId, PropertyType, PropertyValue, SelectOption, Workspace,
 };
 
 use crate::perf;
@@ -23,7 +23,7 @@ fn fill_page(
     blocks: &[(BlockKind, &str)],
 ) {
     workspace.edit_page(page_id, |page| {
-        page.icon = Some(icon.to_string());
+        page.icon = Some(PageIcon::emoji(icon));
         page.blocks.truncate(1);
         page.blocks
             .extend(blocks.iter().map(|&(kind, text)| Block::new(kind, text)));
@@ -275,7 +275,7 @@ pub fn fill_reading_list(workspace: &mut Workspace) -> DocumentId {
     use PropertyValue::*;
 
     let books = workspace.create_database("Reading list");
-    workspace.edit_page(books, |page| page.icon = Some("📚".to_string()));
+    workspace.edit_page(books, |page| page.icon = Some(PageIcon::emoji("📚")));
     let add = |workspace: &mut Workspace, name: &str, kind: PropertyType| {
         workspace
             .add_property(books, name, kind)
@@ -527,7 +527,7 @@ pub fn stress() -> (Workspace, DocumentId) {
     );
     let huge_page = workspace.create_page("Huge page: 50,000 blocks");
     workspace.edit_page(huge_page, |page| {
-        page.icon = Some("🐘".to_string());
+        page.icon = Some(PageIcon::emoji("🐘"));
         page.blocks.truncate(1);
         page.blocks
             .extend((0..STRESS_HUGE_TOP_LEVEL_BLOCKS).map(|_| random.block()));
@@ -571,14 +571,11 @@ pub fn stress() -> (Workspace, DocumentId) {
         let block_count = huge_block_count.unwrap_or_else(|| 5 + random.below(146));
         total_blocks += block_count;
         workspace.edit_page(page_id, |page| {
-            page.icon = Some(
-                if huge_block_count.is_some() {
-                    "🐘"
-                } else {
-                    "📄"
-                }
-                .to_string(),
-            );
+            page.icon = Some(PageIcon::emoji(if huge_block_count.is_some() {
+                "🐘"
+            } else {
+                "📄"
+            }));
             page.blocks.truncate(1);
             page.blocks.extend((0..block_count).map(|_| random.block()));
         });

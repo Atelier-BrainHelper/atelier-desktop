@@ -30,6 +30,7 @@
 //! - `mentions`: the `@` menu and the backlinks;
 //! - `equation_editor`: inline equations (Cmd+Shift+E, the source field);
 //! - `date_editor`: the panel a click on a date opens;
+//! - `icon_picker`: a page's icon (emoji or symbol) and its picker;
 //! - `settings`: the Settings panel (Cmd+,), the workspace's settings;
 //! - `trash`: the trash panel, the bar of a trashed page, and the
 //!   confirmation before deleting for good;
@@ -51,6 +52,7 @@ mod cell_editing;
 mod date_editor;
 mod emoji_colors;
 mod equation_editor;
+mod icon_picker;
 mod inline_objects;
 mod link_editor;
 mod material;
@@ -77,8 +79,8 @@ use std::{
 };
 
 use atelier_core::{
-    Block, BlockId, BlockKind, CalendarDate, Caret, DocumentId, DocumentInfo, DocumentKind,
-    EditKind, Page, PageCaret, PageDeletion, TextMark, TextStyle, Workspace, blocks_from_markdown,
+    Block, BlockId, BlockKind, CalendarDate, Caret, DocumentId, DocumentKind, EditKind, Page,
+    PageCaret, PageDeletion, PageIcon, TextMark, TextStyle, Workspace, blocks_from_markdown,
     decode_blocks, next_boundary, next_word_end, previous_boundary, previous_word_start,
 };
 use gpui::{
@@ -100,6 +102,7 @@ use block_menu::BlockMenu;
 use block_selection::{BlockSelection, Marquee, PendingMarquee};
 use date_editor::DateEditor;
 use equation_editor::EquationEditor;
+use icon_picker::{IconPicker, PAGE_HEADER_GROUP, displayed_icon};
 use inline_objects::InlineObject;
 use link_editor::LinkEditor;
 use mentions::MentionMenu;
@@ -458,6 +461,11 @@ pub struct Editor {
     /// The Settings panel (Cmd+,), when open: its field then receives the
     /// keyboard.
     settings_panel: Option<SettingsPanel>,
+    /// The icon picker, when open: its search then receives the keyboard.
+    icon_picker: Option<IconPicker>,
+    /// The icon of the open page at the last frame: the title's row changes
+    /// height when it appears or goes.
+    listed_icon: Option<PageIcon>,
     /// The color tinting the app's paper, chosen in the Settings panel.
     paper_color: theme::PaperColor,
     /// Where this device's preferences are saved. `None` keeps them for this
@@ -630,6 +638,8 @@ impl Editor {
             equation_editor: None,
             date_editor: None,
             settings_panel: None,
+            icon_picker: None,
+            listed_icon: None,
             paper_color: theme::PaperColor::default(),
             preferences_file: None,
             today: CalendarDate::today(),
@@ -1990,6 +2000,9 @@ impl Editor {
             self.workspace.open_database(page_id);
         }
         let new_items = self.list_items();
+        let open_icon = self.page().icon.clone();
+        let icon_changed = open_icon != self.listed_icon;
+        self.listed_icon = open_icon;
 
         if self.listed_page != page_id || self.block_list.item_count() == 0 {
             self.listed_page = page_id;
@@ -2005,6 +2018,9 @@ impl Editor {
             .take_while(|(old_item, new_item)| old_item == new_item)
             .count();
         if same_start == old_items.len() && same_start == new_items.len() {
+            if icon_changed {
+                self.block_list.splice(0..1, 1);
+            }
             return;
         }
         let same_end = old_items[same_start..]
@@ -2016,6 +2032,10 @@ impl Editor {
         let changed_old_items = same_start..old_items.len() - same_end;
         let changed_new_count = new_items.len() - same_end - same_start;
         self.block_list.splice(changed_old_items, changed_new_count);
+        // The title's row was left out of that change: measure it again.
+        if icon_changed && same_start > 0 {
+            self.block_list.splice(0..1, 1);
+        }
         self.listed_items = new_items;
     }
 
@@ -2185,15 +2205,9 @@ impl Editor {
             if item_index == 0 {
                 div()
                     .pt(px(PAGE_TOP_PADDING))
-                    .when_some(self.page().icon.clone(), |header, icon| {
-                        header.child(
-                            div()
-                                .text_size(px(64.))
-                                .line_height(px(80.))
-                                .pb(px(8.))
-                                .child(icon),
-                        )
-                    })
+                    .relative()
+                    .group(PAGE_HEADER_GROUP)
+                    .child(self.render_page_header_icon(cx))
                     .child(block_element)
                     .children(self.render_page_properties(cx))
                     .into_any_element()
@@ -2585,7 +2599,10 @@ impl Editor {
                                     move |title_bounds, _, _| {
                                         page_link_smudges.borrow_mut().insert(
                                             block_index,
-                                            material::page_link_smudges(title_bounds, &smudge_icon),
+                                            material::page_link_smudges(
+                                                title_bounds,
+                                                smudge_icon.emoji_text(),
+                                            ),
                                         );
                                     },
                                     |_, _, _, _| {},
@@ -2909,18 +2926,6 @@ fn displayed_title(title: &str) -> &str {
     if title.is_empty() { "Untitled" } else { title }
 }
 
-/// The icon shown for a page: its emoji, or a page (or database) sign when
-/// it has none.
-fn displayed_icon(info: Option<&DocumentInfo>) -> SharedString {
-    let default_icon = match info.map(|info| info.kind) {
-        Some(DocumentKind::Database) => "🗃️",
-        _ => "📄",
-    };
-    info.and_then(|info| info.icon.clone())
-        .unwrap_or_else(|| default_icon.to_string())
-        .into()
-}
-
 /// Grey hint shown in an empty block. Only the title always shows one;
 /// other blocks show it only when they hold the cursor, like Notion.
 fn placeholder(kind: BlockKind, has_caret: bool) -> &'static str {
@@ -3148,6 +3153,7 @@ impl Render for Editor {
             window.on_next_frame(move |_, _| perf::report(measured, started.elapsed()));
         }
         self.today = CalendarDate::today();
+        self.refresh_icon_picker();
         self.sync_block_list();
         self.schedule_save(cx);
         self.prepare_caret_reveal();
@@ -3362,6 +3368,7 @@ impl Render for Editor {
             .children(self.render_link_editor(cx))
             .children(self.render_equation_editor(cx))
             .children(self.render_date_editor(cx))
+            .children(self.render_icon_picker(cx))
             .children(self.render_confirmation(window_corners, cx));
         window_frame::frame(content, window)
     }

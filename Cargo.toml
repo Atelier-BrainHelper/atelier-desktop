@@ -31,6 +31,11 @@ zeroize = "1.9.1"
 # (most recent desktops) and X11 (older ones, and apps under XWayland). The
 # same GPUI as above, with these two options turned on (approved on
 # 2026-11-20).
+
+# The list of emoji, with names and shortcodes, for the icon picker.
+# (MIT OR Apache-2.0) AND Unicode-3.0.
+emojis = "0.9.1"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "ba63a022c9a22ca66d68ef2a8f0bb9b5b0a9984d", features = ["wayland", "x11"] }
 
