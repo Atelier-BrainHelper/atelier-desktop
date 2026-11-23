@@ -18,7 +18,7 @@
 //!   open page.
 
 use atelier_core::{CalendarDate, Caret, DocumentId, EditKind};
-use gpui::{AnyElement, Context, CursorStyle, FontWeight, div, prelude::*, px};
+use gpui::{AnyElement, Context, CursorStyle, div, prelude::*, px};
 
 use super::{Editor, displayed_icon, displayed_title};
 use crate::theme;
@@ -327,7 +327,7 @@ impl Editor {
                     div()
                         .pb(px(4.))
                         .text_color(theme::text_muted())
-                        .font_weight(FontWeight::MEDIUM)
+                        .font_weight(theme::UI_MEDIUM_WEIGHT)
                         .child(heading),
                 )
                 .children(backlinks.into_iter().enumerate().map(|(row_index, page)| {

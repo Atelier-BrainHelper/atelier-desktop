@@ -21,8 +21,7 @@ use atelier_core::{
     SelectOptionId,
 };
 use gpui::{
-    AnyElement, Context, CursorStyle, Div, FontWeight, Pixels, anchored, deferred, div, prelude::*,
-    px,
+    AnyElement, Context, CursorStyle, Div, Pixels, anchored, deferred, div, prelude::*, px,
 };
 
 use super::{Editor, displayed_icon, displayed_title};
@@ -364,7 +363,7 @@ impl Editor {
                     displayed_title(row_info.map_or("", |info| info.title.as_str())).to_string();
                 return cell
                     .gap(px(6.))
-                    .font_weight(FontWeight::MEDIUM)
+                    .font_weight(theme::UI_MEDIUM_WEIGHT)
                     .cursor(CursorStyle::PointingHand)
                     .hover(|style| style.bg(theme::hover()))
                     .child(div().flex_none().child(displayed_icon(row_info)))

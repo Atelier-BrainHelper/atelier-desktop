@@ -8,13 +8,35 @@
 use atelier_core::{BlockFont, BlockKind, OptionColor};
 use gpui::{FontWeight, Hsla, Pixels, px, rgb, rgba};
 
-/// The font of the whole interface and of page text, shipped with the app
+/// The font of the whole interface and of page text: San Francisco on macOS
+/// (the system's font, as in Notion), Inter elsewhere, shipped with the app
 /// (see the `fonts` module).
-pub const UI_FONT_FAMILY: &str = "Inter";
+pub const UI_FONT_FAMILY: &str = if cfg!(target_os = "macos") {
+    ".SystemUIFont"
+} else {
+    "Inter"
+};
+
+/// The medium weight of the interface font. San Francisco's is 530: asking
+/// it for 500 would give its regular weight.
+pub const UI_MEDIUM_WEIGHT: FontWeight = if cfg!(target_os = "macos") {
+    FontWeight(530.)
+} else {
+    FontWeight::MEDIUM
+};
+
+/// The medium weight of a font family.
+pub fn medium_weight(family: &str) -> FontWeight {
+    if family == UI_FONT_FAMILY {
+        UI_MEDIUM_WEIGHT
+    } else {
+        FontWeight::MEDIUM
+    }
+}
 
 /// Serif font a block can be drawn in (the block menu's "Font"), shipped
-/// with the app like Inter (see `fonts`).
-pub const SERIF_FONT_FAMILY: &str = "Source Serif 4";
+/// with the app (see `fonts`).
+pub const SERIF_FONT_FAMILY: &str = "Lora";
 
 /// The font family of a block's text: fixed-width for code, whatever the
 /// block's font, otherwise the block's own.
@@ -26,15 +48,8 @@ pub fn block_font_family(kind: BlockKind, font: BlockFont) -> &'static str {
     }
 }
 
-/// Fixed-width font of code blocks: the system's own until a monospace font
-/// is chosen and shipped with the app, like Inter.
-pub const CODE_FONT_FAMILY: &str = if cfg!(target_os = "macos") {
-    "Menlo"
-} else if cfg!(target_os = "windows") {
-    "Consolas"
-} else {
-    "DejaVu Sans Mono"
-};
+/// Fixed-width font of code, shipped with the app (see the `fonts` module).
+pub const CODE_FONT_FAMILY: &str = "Lilex Nerd Font Mono";
 
 /// Window background.
 pub fn background() -> Hsla {
@@ -299,5 +314,23 @@ pub fn metrics(kind: BlockKind) -> BlockMetrics {
         line_height: px(line_height),
         weight,
         space_above: px(space_above),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_medium_weight_follows_the_font_family() {
+        assert_eq!(medium_weight(UI_FONT_FAMILY), UI_MEDIUM_WEIGHT);
+        assert_eq!(medium_weight(SERIF_FONT_FAMILY), FontWeight::MEDIUM);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn san_franciscos_medium_weight_is_its_own() {
+        assert_eq!(UI_FONT_FAMILY, ".SystemUIFont");
+        assert_eq!(UI_MEDIUM_WEIGHT, FontWeight(530.));
     }
 }

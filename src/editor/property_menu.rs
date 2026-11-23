@@ -614,7 +614,7 @@ fn submenu_line(
 /// The first line of a sub-page: "‹" and its title, back to the first page.
 fn back_line(title: &'static str, cx: &mut Context<Editor>) -> AnyElement {
     menu_line("menu-back")
-        .font_weight(gpui::FontWeight::MEDIUM)
+        .font_weight(theme::UI_MEDIUM_WEIGHT)
         .child(div().text_color(theme::text_muted()).child("‹"))
         .child(title)
         .on_click(cx.listener(|editor, _, _, cx| editor.show_menu_page(MenuPage::Main, cx)))

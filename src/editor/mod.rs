@@ -2481,7 +2481,7 @@ impl Editor {
                     )
                     .child(
                         div()
-                            .font_weight(FontWeight::MEDIUM)
+                            .font_weight(theme::UI_MEDIUM_WEIGHT)
                             .border_b_1()
                             .border_color(theme::border())
                             .child(title),
@@ -2734,7 +2734,12 @@ fn text_runs(
                 run_font.weight = FontWeight(run_font.weight.0.max(FontWeight::BOLD.0));
             }
             if is_mention || is_date {
-                run_font.weight = FontWeight(run_font.weight.0.max(FontWeight::MEDIUM.0));
+                run_font.weight = FontWeight(
+                    run_font
+                        .weight
+                        .0
+                        .max(theme::medium_weight(&run_font.family).0),
+                );
             }
             if has_style(TextStyle::Italic) {
                 run_font.style = FontStyle::Italic;

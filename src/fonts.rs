@@ -1,24 +1,35 @@
 //! The fonts shipped inside the app, so text looks the same on macOS,
 //! Windows and Linux, whatever fonts the computer has.
 //!
-//! - **Inter** (the interface and the text of pages): designed for screens,
-//!   close to Apple's San Francisco. Each weight comes with its italic:
+//! - **Inter** (the interface and the text of pages on Windows and Linux; on
+//!   macOS, the app uses San Francisco, the system's font, which Apple's
+//!   license doesn't let an app ship). Each weight comes with its italic:
 //!   GPUI draws italic text upright when the font has no italic file.
-//! - **IBM Plex Sans**: kept to compare with Inter (it is Zed's interface
-//!   font).
-//! - **Source Serif 4** (Adobe): the serif font a block can be drawn in
-//!   (the block menu's "Font"), until the visual rework chooses for good.
+//! - **Lora**: the serif font a block can be drawn in (the block menu's
+//!   "Font"), being tried the same way.
+//! - **IBM Plex Sans** and **Source Serif 4**: previous candidates, kept
+//!   until the choice is final.
+//! - **Lilex Nerd Font Mono**: code, in the fixed-width version whose icons
+//!   keep the width of one character.
 //!
-//! All three are under the SIL Open Font License 1.1 (see the `OFL.txt` file next
+//! All of them are under the SIL Open Font License 1.1 (see the `OFL.txt` file next
 //! to each font in `assets/fonts/`): free to ship inside the app.
 
 use std::borrow::Cow;
 
 use gpui::App;
 
-/// The font files, read into the program when it is compiled (about 4 MB),
+/// The font files, read into the program when it is compiled (about 16 MB),
 /// so the app never depends on files next to it.
-const BUNDLED_FONTS: [&[u8]; 14] = [
+const BUNDLED_FONTS: [&[u8]; 26] = [
+    include_bytes!("../assets/fonts/lora/Lora-Regular.ttf"),
+    include_bytes!("../assets/fonts/lora/Lora-Medium.ttf"),
+    include_bytes!("../assets/fonts/lora/Lora-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/lora/Lora-Bold.ttf"),
+    include_bytes!("../assets/fonts/lora/Lora-Italic.ttf"),
+    include_bytes!("../assets/fonts/lora/Lora-MediumItalic.ttf"),
+    include_bytes!("../assets/fonts/lora/Lora-SemiBoldItalic.ttf"),
+    include_bytes!("../assets/fonts/lora/Lora-BoldItalic.ttf"),
     include_bytes!("../assets/fonts/inter/Inter-Regular.ttf"),
     include_bytes!("../assets/fonts/inter/Inter-Medium.ttf"),
     include_bytes!("../assets/fonts/inter/Inter-SemiBold.ttf"),
@@ -33,6 +44,10 @@ const BUNDLED_FONTS: [&[u8]; 14] = [
     include_bytes!("../assets/fonts/source-serif-4/SourceSerif4-It.ttf"),
     include_bytes!("../assets/fonts/source-serif-4/SourceSerif4-Bold.ttf"),
     include_bytes!("../assets/fonts/source-serif-4/SourceSerif4-BoldIt.ttf"),
+    include_bytes!("../assets/fonts/lilex-nerd-font/LilexNerdFontMono-Regular.ttf"),
+    include_bytes!("../assets/fonts/lilex-nerd-font/LilexNerdFontMono-Italic.ttf"),
+    include_bytes!("../assets/fonts/lilex-nerd-font/LilexNerdFontMono-Bold.ttf"),
+    include_bytes!("../assets/fonts/lilex-nerd-font/LilexNerdFontMono-BoldItalic.ttf"),
 ];
 
 /// Makes the bundled fonts available to the whole app, by family name
@@ -58,6 +73,19 @@ mod tests {
 
     use super::BUNDLED_FONTS;
     use crate::theme;
+
+    #[test]
+    fn the_code_font_ships_with_the_app() {
+        // Font files store their family name in UTF-16, big-endian.
+        let family_name: Vec<u8> = theme::CODE_FONT_FAMILY
+            .encode_utf16()
+            .flat_map(u16::to_be_bytes)
+            .collect();
+        assert!(BUNDLED_FONTS.iter().any(|font| {
+            font.windows(family_name.len())
+                .any(|window| window == family_name)
+        }));
+    }
 
     /// What a font file says of itself: its family, weight (400 regular,
     /// 700 bold…) and whether it is italic.
@@ -133,7 +161,7 @@ mod tests {
             }
         }
         // Without its italic file, GPUI draws italic text upright.
-        for family in [theme::UI_FONT_FAMILY, theme::SERIF_FONT_FAMILY] {
+        for family in ["Inter", theme::SERIF_FONT_FAMILY] {
             let (upright, italic) = &weights[family];
             assert_eq!(upright, italic, "{family}: upright and italic weights");
         }
