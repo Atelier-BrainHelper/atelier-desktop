@@ -460,6 +460,9 @@ pub struct Editor {
     settings_panel: Option<SettingsPanel>,
     /// The color tinting the app's paper, chosen in the Settings panel.
     paper_color: theme::PaperColor,
+    /// Where this device's preferences are saved. `None` keeps them for this
+    /// run only, as in tests.
+    preferences_file: Option<crate::preferences::PreferencesFile>,
     /// Today, for the labels of dates (`@Tomorrow`) and what the `@` menu
     /// reads: taken again at each frame, so labels follow the days.
     today: CalendarDate,
@@ -628,6 +631,7 @@ impl Editor {
             date_editor: None,
             settings_panel: None,
             paper_color: theme::PaperColor::default(),
+            preferences_file: None,
             today: CalendarDate::today(),
             notice: None,
             trash_panel_open: false,

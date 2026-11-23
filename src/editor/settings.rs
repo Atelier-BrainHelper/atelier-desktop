@@ -17,6 +17,7 @@ use gpui::{
 use super::Editor;
 use super::sidebar::sidebar_icon;
 use super::text_field::TextField;
+use crate::preferences::{DevicePreferences, PreferencesFile};
 use crate::theme::{self, PaperColor};
 
 /// The Settings panel, while open.
@@ -47,10 +48,23 @@ impl Editor {
         TimeOfDay::parse(panel.reminder_time_field.text())
     }
 
+    /// Applies this device's saved preferences, and saves the next changes
+    /// to `preferences_file`.
+    pub fn use_preferences_file(&mut self, preferences_file: PreferencesFile) {
+        self.paper_color = preferences_file.load().paper_color;
+        self.preferences_file = Some(preferences_file);
+    }
+
     /// A paper color swatch: tints the app at once, panel still open, so
-    /// that colors can be compared.
+    /// that colors can be compared, and remembers it on this device.
     pub(super) fn select_paper_color(&mut self, paper_color: PaperColor, cx: &mut Context<Self>) {
         self.paper_color = paper_color;
+        if let Some(preferences_file) = &self.preferences_file {
+            // The color still applies until the app closes.
+            if let Err(error) = preferences_file.save(DevicePreferences { paper_color }) {
+                eprintln!("could not save the device's preferences: {error}");
+            }
+        }
         cx.notify();
     }
 
@@ -267,6 +281,20 @@ mod tests {
         editor.read_with(cx, |editor, _| {
             assert_eq!(editor.paper_color, PaperColor::Sage);
             assert!(editor.settings_panel.is_some());
+        });
+    }
+
+    #[gpui::test]
+    fn a_chosen_paper_color_is_back_at_the_next_launch(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let preferences_path = folder.path().join("preferences.txt");
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
+        editor.update(cx, |editor, cx| {
+            editor.use_preferences_file(PreferencesFile::at(&preferences_path));
+            editor.select_paper_color(PaperColor::Lilac, cx);
+            editor.paper_color = PaperColor::default();
+            editor.use_preferences_file(PreferencesFile::at(&preferences_path));
+            assert_eq!(editor.paper_color, PaperColor::Lilac);
         });
     }
 

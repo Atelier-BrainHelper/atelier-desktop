@@ -165,7 +165,7 @@ fn default_workspace_folder() -> Result<PathBuf, String> {
 }
 
 /// Where each OS expects an app to keep its data.
-fn app_data_folder() -> Result<PathBuf, String> {
+pub(crate) fn app_data_folder() -> Result<PathBuf, String> {
     let environment = |name: &str| std::env::var_os(name).map(PathBuf::from);
     let folder = if cfg!(target_os = "macos") {
         environment("HOME").map(|home| home.join("Library/Application Support/Atelier"))

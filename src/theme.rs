@@ -202,6 +202,28 @@ impl PaperColor {
         }
     }
 
+    /// The color's name in the preferences file. Unlike [`Self::name`], it
+    /// never gets translated or reworded.
+    pub fn storage_key(self) -> &'static str {
+        match self {
+            Self::Natural => "natural",
+            Self::Ice => "ice",
+            Self::Mist => "mist",
+            Self::Sage => "sage",
+            Self::Lilac => "lilac",
+            Self::Blush => "blush",
+            Self::Sand => "sand",
+            Self::Slate => "slate",
+        }
+    }
+
+    /// The color saved under `storage_key`, if there is one.
+    pub fn from_storage_key(storage_key: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|color| color.storage_key() == storage_key)
+    }
+
     /// The pure color, as its swatch shows it.
     fn swatch_channels(self) -> [u8; 3] {
         match self {

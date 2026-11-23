@@ -23,6 +23,7 @@ mod fonts;
 mod key_screens;
 mod navigation;
 mod perf;
+mod preferences;
 mod sample;
 mod startup;
 mod theme;
@@ -138,6 +139,11 @@ fn open_editor_window(workspace: Workspace, start_page: DocumentId, cx: &mut App
             |_, cx| {
                 cx.new(|cx| {
                     let mut editor = Editor::new(workspace, start_page, cx);
+                    // Without a home folder, the app only keeps its default look.
+                    if let Ok(preferences_file) = preferences::PreferencesFile::in_app_data_folder()
+                    {
+                        editor.use_preferences_file(preferences_file);
+                    }
                     if std::env::args().any(|arg| arg == "--typing-test") {
                         editor.start_typing_test(cx);
                     }
