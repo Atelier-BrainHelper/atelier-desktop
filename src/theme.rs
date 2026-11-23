@@ -272,6 +272,9 @@ pub const INDENT_WIDTH: f32 = MARKER_WIDTH;
 /// top-level blocks sit in the left one.
 pub const PAGE_SIDE_PADDING: f32 = 24.;
 
+/// The least space between the highlights of two selected blocks.
+pub const BLOCK_SELECTION_MIN_GAP: f32 = 2.;
+
 /// Size of the ⋮⋮ handle that drags a block, in the margin left of it.
 pub const DRAG_HANDLE_WIDTH: f32 = 18.;
 pub const DRAG_HANDLE_HEIGHT: f32 = 24.;

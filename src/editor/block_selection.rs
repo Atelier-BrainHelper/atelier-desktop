@@ -15,7 +15,8 @@
 //! - Shift+click on another block;
 //! - Cmd+A when the block's text is already all selected selects every
 //!   block;
-//! - pressing the mouse in the page's margin and dragging draws a rectangle:
+//! - pressing the mouse outside any text (the margin, beside a line, between
+//!   blocks, under the page) and dragging draws a rectangle:
 //!   the blocks it crosses are selected (a click there leaves the
 //!   selection).
 //!
@@ -47,8 +48,21 @@ pub(super) struct BlockSelection {
     pub(super) focus: usize,
 }
 
-/// A selection rectangle being drawn with the mouse, from the page margin:
-/// where the button was pressed and where the mouse is now (window
+/// How far the mouse moves, button held, before a press outside the text
+/// becomes a selection rectangle. Below that, it stays a plain click.
+const MARQUEE_DRAG_DISTANCE: f32 = 4.;
+
+/// A press on an empty part of the page: a click if the button is released
+/// there, a selection rectangle if the mouse moves away first.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct PendingMarquee {
+    start: Point<Pixels>,
+    /// Pressed under the last block, where a click adds a paragraph.
+    pub(super) is_page_tail: bool,
+}
+
+/// A selection rectangle being drawn with the mouse, from any empty part of
+/// the page: where the button was pressed and where the mouse is now (window
 /// coordinates).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Marquee {
@@ -320,7 +334,7 @@ impl Editor {
         true
     }
 
-    /// Mouse press in the page's margin (outside the text column): leaves
+    /// Mouse press in the page's margin (beside the text column): leaves
     /// the selection and starts a selection rectangle.
     pub(super) fn start_marquee(
         &mut self,
@@ -335,6 +349,98 @@ impl Editor {
             end: event.position,
         });
         cx.notify();
+    }
+
+    /// A press in the text column, after what's under it has handled it:
+    /// if it landed outside any text or control, it may become a rectangle.
+    pub(super) fn on_column_mouse_down(
+        &mut self,
+        item_index: usize,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.stop_propagation();
+        self.press_became_marquee = false;
+        if self.pending_marquee.is_some() || self.block_drag.is_some() {
+            return;
+        }
+        if event.click_count == 1
+            && !event.modifiers.shift
+            && !event.modifiers.secondary(cx)
+            && self.press_is_outside_content(item_index, event.position)
+        {
+            window.focus(&self.focus_handle, cx);
+            self.pending_marquee = Some(PendingMarquee {
+                start: event.position,
+                is_page_tail: false,
+            });
+        }
+    }
+
+    /// A press under the last block: nothing happens until the button is
+    /// released (a click) or the mouse moves (a rectangle).
+    pub(super) fn press_page_tail(&mut self, position: Point<Pixels>) {
+        self.press_became_marquee = false;
+        self.pending_marquee = Some(PendingMarquee {
+            start: position,
+            is_page_tail: true,
+        });
+    }
+
+    /// Whether a press on this row of the page missed its text. Tables and a
+    /// page's properties have their own controls and never start a rectangle.
+    fn press_is_outside_content(&self, item_index: usize, position: Point<Pixels>) -> bool {
+        let Some(block) = self.page().blocks.get(item_index) else {
+            return false;
+        };
+        if item_index == 0
+            && self
+                .block_layout(0)
+                .is_some_and(|title| position.y > title.bounds().bottom())
+        {
+            return false;
+        }
+        if matches!(block.kind, BlockKind::Page { .. }) {
+            return false;
+        }
+        self.block_layout(item_index).is_none_or(|layout| {
+            !layout.bounds().contains(&position) || layout.index_for_position(position).is_err()
+        })
+    }
+
+    /// The mouse moved after a press on an empty part of the page: far
+    /// enough, the press becomes a rectangle. Returns `true` while it is
+    /// still only a press, so that the move does nothing else.
+    pub(super) fn follow_pending_marquee(
+        &mut self,
+        position: Point<Pixels>,
+        button_is_held: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(pending) = self.pending_marquee else {
+            return false;
+        };
+        if !button_is_held {
+            self.pending_marquee = None;
+            return false;
+        }
+        let moved_x = f32::from(position.x - pending.start.x);
+        let moved_y = f32::from(position.y - pending.start.y);
+        if moved_x.hypot(moved_y) < MARQUEE_DRAG_DISTANCE {
+            return true;
+        }
+        self.pending_marquee = None;
+        self.press_became_marquee = true;
+        self.is_selecting = false;
+        // The press put the cursor in the block: no text gets selected.
+        self.set_caret(self.caret, cx);
+        self.block_selection = None;
+        self.marquee = Some(Marquee {
+            start: pending.start,
+            end: pending.start,
+        });
+        false
     }
 
     /// The mouse moved while drawing the rectangle: selects the visible
@@ -800,6 +906,106 @@ mod tests {
             assert_eq!(editor.caret.block, 1, "it places the cursor, as before");
         });
         cx.simulate_mouse_up(in_a, MouseButton::Left, Modifiers::none());
+    }
+
+    #[gpui::test]
+    fn dragging_from_beside_short_text_selects_blocks(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(4, 0));
+        let beside_a = point_in_block(&editor, 1, 300., cx);
+        let beside_b = point_in_block(&editor, 3, 300., cx);
+        cx.simulate_mouse_down(beside_a, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(beside_b, MouseButton::Left, Modifiers::none());
+        editor.read_with(cx, |editor, _| {
+            assert!(editor.marquee.is_some());
+            assert_eq!(editor.selected_group(), Some(1..4));
+            assert_eq!(editor.selected_range().len(), 0, "no text is selected");
+        });
+        cx.simulate_mouse_up(beside_b, MouseButton::Left, Modifiers::none());
+    }
+
+    #[gpui::test]
+    fn a_click_beside_the_text_still_puts_the_cursor_at_its_end(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(4, 0));
+        let beside_a1 = point_in_block(&editor, 2, 300., cx);
+        cx.simulate_click(beside_a1, Modifiers::none());
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.marquee, None);
+            assert_eq!(editor.block_selection, None);
+            assert_eq!(editor.caret, Caret::new(2, 2));
+        });
+    }
+
+    #[gpui::test]
+    fn a_tiny_move_during_a_click_is_not_a_rectangle(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(4, 0));
+        let beside_a = point_in_block(&editor, 1, 300., cx);
+        let nearby = beside_a + gpui::point(gpui::px(2.), gpui::px(1.));
+        cx.simulate_mouse_down(beside_a, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(nearby, MouseButton::Left, Modifiers::none());
+        editor.read_with(cx, |editor, _| assert_eq!(editor.marquee, None));
+        cx.simulate_mouse_up(nearby, MouseButton::Left, Modifiers::none());
+        editor.read_with(cx, |editor, _| assert_eq!(editor.caret.block, 1));
+    }
+
+    #[gpui::test]
+    fn dragging_from_the_text_still_selects_text(cx: &mut TestAppContext) {
+        const WORDS: &[(BlockKind, &str, usize)] = &[(TITLE, "T", 0), (TEXT, "some words", 0)];
+        let (editor, cx) = open_editor(cx, WORDS, Caret::new(0, 0));
+        let on_text = point_in_block(&editor, 1, 2., cx);
+        let further = point_in_block(&editor, 1, 30., cx);
+        cx.simulate_mouse_down(on_text, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(further, MouseButton::Left, Modifiers::none());
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.marquee, None);
+            assert!(!editor.selected_range().is_empty());
+        });
+        cx.simulate_mouse_up(further, MouseButton::Left, Modifiers::none());
+    }
+
+    #[gpui::test]
+    fn the_area_under_the_page_drags_a_rectangle_and_adds_nothing(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
+        cx.run_until_parked();
+        let under_the_page = editor.read_with(cx, |editor, _| {
+            let tail = editor.block_list.bounds_for_item(PAGE.len()).unwrap();
+            tail.origin + gpui::point(tail.size.width / 2., gpui::px(20.))
+        });
+        let beside_b = point_in_block(&editor, 3, 300., cx);
+        cx.simulate_mouse_down(under_the_page, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(beside_b, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(beside_b, MouseButton::Left, Modifiers::none());
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.selected_group(), Some(3..5));
+            assert_eq!(editor.page().blocks.len(), PAGE.len(), "no block was added");
+        });
+    }
+
+    #[gpui::test]
+    fn a_click_under_the_page_still_adds_a_paragraph(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
+        cx.run_until_parked();
+        let under_the_page = editor.read_with(cx, |editor, _| {
+            let tail = editor.block_list.bounds_for_item(PAGE.len()).unwrap();
+            tail.origin + gpui::point(tail.size.width / 2., gpui::px(20.))
+        });
+        cx.simulate_click(under_the_page, Modifiers::none());
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.page().blocks.len(), PAGE.len() + 1);
+            assert_eq!(editor.caret, Caret::new(PAGE.len(), 0));
+        });
+    }
+
+    #[gpui::test]
+    fn selected_blocks_keep_a_gap_between_their_highlights(cx: &mut TestAppContext) {
+        let (_editor, cx) = open_editor(cx, PAGE, Caret::new(3, 0));
+        cx.simulate_keystrokes("escape shift-down");
+        cx.run_until_parked();
+        let upper = cx.debug_bounds("block-highlight-3").unwrap();
+        let lower = cx.debug_bounds("block-highlight-4").unwrap();
+        assert!(
+            lower.top() - upper.bottom() >= gpui::px(crate::theme::BLOCK_SELECTION_MIN_GAP),
+            "{upper:?} and {lower:?}"
+        );
     }
 
     /// Bullets: a / a1 (in a) / b / c, under the title T.

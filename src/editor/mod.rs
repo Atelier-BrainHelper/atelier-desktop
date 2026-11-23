@@ -88,7 +88,7 @@ use crate::theme;
 use crate::window_frame;
 use block_drag::BlockDrag;
 use block_menu::BlockMenu;
-use block_selection::{BlockSelection, Marquee};
+use block_selection::{BlockSelection, Marquee, PendingMarquee};
 use date_editor::DateEditor;
 use equation_editor::EquationEditor;
 use inline_objects::InlineObject;
@@ -423,6 +423,11 @@ pub struct Editor {
     block_drag: Option<BlockDrag>,
     /// The selection rectangle being drawn from the page margin, if any.
     marquee: Option<Marquee>,
+    /// A press on an empty part of the page, until it is a click or a
+    /// selection rectangle.
+    pending_marquee: Option<PendingMarquee>,
+    /// The last press became a rectangle: its release is not a click.
+    press_became_marquee: bool,
     /// The block menu (⋮⋮ click or right-click), when open.
     block_menu: Option<BlockMenu>,
     /// Styles turned on (`true`) or off for the next typed text, by a style
@@ -585,6 +590,8 @@ impl Editor {
             block_selection: None,
             block_drag: None,
             marquee: None,
+            pending_marquee: None,
+            press_became_marquee: false,
             block_menu: None,
             pending_styles: Vec::new(),
             link_editor: None,
@@ -1846,6 +1853,10 @@ impl Editor {
     /// extends the selection (text inside the block where the drag started,
     /// whole blocks beyond it).
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let button_is_held = event.pressed_button == Some(MouseButton::Left);
+        if self.follow_pending_marquee(event.position, button_is_held, cx) {
+            return;
+        }
         if self.block_drag.is_some() {
             if event.pressed_button == Some(MouseButton::Left) {
                 self.update_block_drag(event.position, cx);
@@ -1875,13 +1886,17 @@ impl Editor {
         self.is_selecting = false;
         self.finish_block_drag(cx);
         self.finish_marquee(cx);
+        let released_press = self.pending_marquee.take();
+        if released_press.is_some_and(|press| press.is_page_tail) {
+            self.put_cursor_at_page_end(cx);
+        }
     }
 
-    /// Click in the empty area below the last block. Like Notion, this puts
-    /// the cursor in an empty paragraph at the end, creating it if needed.
+    /// A press in the empty area below the last block: a click if released
+    /// there, a selection rectangle if dragged.
     fn on_tail_mouse_down(
         &mut self,
-        _: &MouseDownEvent,
+        event: &MouseDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1890,6 +1905,12 @@ impl Editor {
         if self.page().is_database() {
             return self.close_fields(cx);
         }
+        self.press_page_tail(event.position);
+    }
+
+    /// Click under the last block. Like Notion, this puts the cursor in an
+    /// empty paragraph at the end, creating it if needed.
+    fn put_cursor_at_page_end(&mut self, cx: &mut Context<Self>) {
         let last_block = self
             .page()
             .blocks
@@ -2069,13 +2090,30 @@ impl Editor {
             let editor_focused = self.focus_handle.is_focused(window);
             let depth = self.page().blocks[item_index].depth;
             let is_selected = self.selected_blocks.contains(&item_index);
+            // The highlight leaves out the space above the block, so that
+            // selected blocks stay visibly apart.
+            let highlight_top = theme::metrics(self.page().blocks[item_index].kind)
+                .space_above
+                .max(px(theme::BLOCK_SELECTION_MIN_GAP));
             let block_element = div()
                 .pl(px(theme::INDENT_WIDTH * depth as f32))
                 .child(
                     div()
                         .relative()
                         .rounded(px(4.))
-                        .when(is_selected, |block| block.bg(theme::block_selection()))
+                        .when(is_selected, |block| {
+                            block.child(
+                                div()
+                                    .debug_selector(move || format!("block-highlight-{item_index}"))
+                                    .absolute()
+                                    .top(highlight_top)
+                                    .bottom_0()
+                                    .left_0()
+                                    .right_0()
+                                    .rounded(px(4.))
+                                    .bg(theme::block_selection()),
+                            )
+                        })
                         .when(self.is_dragged(item_index), |block| block.opacity(0.4))
                         // A right-click opens the block menu.
                         .when(self.has_drag_handle(item_index), |block| {
@@ -2170,7 +2208,7 @@ impl Editor {
             .flex()
             .justify_center()
             // A press in the margin, beside the text column, starts a
-            // selection rectangle (the column stops presses inside it).
+            // selection rectangle (the column handles presses inside it).
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|editor, event: &MouseDownEvent, window, cx| {
@@ -2180,7 +2218,12 @@ impl Editor {
             .child(
                 div()
                     .relative()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |editor, event: &MouseDownEvent, window, cx| {
+                            editor.on_column_mouse_down(item_index, event, window, cx);
+                        }),
+                    )
                     // Hovering anywhere on the row, margin included, shows
                     // its drag handle.
                     .group(DRAG_HANDLE_GROUP)
@@ -2487,6 +2530,10 @@ impl Editor {
                             .child(title),
                     )
                     .on_click(cx.listener(move |editor, _, window, cx| {
+                        // The end of a selection rectangle isn't a click.
+                        if editor.press_became_marquee {
+                            return;
+                        }
                         window.focus(&editor.focus_handle, cx);
                         editor.open_page(sub_page, cx);
                     })),
