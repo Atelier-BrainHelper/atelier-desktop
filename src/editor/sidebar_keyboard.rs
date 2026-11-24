@@ -6,10 +6,11 @@
 //! - Up and Down move through the visible rows; Right unfolds a page, then
 //!   enters it; Left folds it, then goes to its parent; Enter goes to the
 //!   page's text; Escape leaves the tree;
-//! - Cmd+C copies the page, Cmd+V pastes the copy after the active row, and
-//!   Cmd+D duplicates the active page, each with its sub-pages, as long as
-//!   the mouse is over the sidebar and no block of the page is selected:
-//!   selected blocks always come first.
+//! - Cmd+C copies the page, Cmd+V pastes the copy after the active row,
+//!   Cmd+D duplicates the active page, each with its sub-pages, and Delete
+//!   or Backspace moves it to the trash, as long as the mouse is over the
+//!   sidebar and no block of the page is selected: selected blocks always
+//!   come first.
 //!
 //! A row is never made active by the mouse merely being over it: Cmd+C must
 //! keep copying the page's text when the pointer rests on the sidebar. Any
@@ -17,7 +18,7 @@
 //! keyboard back to the page. Cmd+V also goes to the page when the clipboard
 //! holds something else than a page copied here.
 
-use atelier_core::{DocumentId, DocumentKind, Workspace};
+use atelier_core::{DocumentId, DocumentKind, Workspace, blocks_to_markdown_with_titles};
 use gpui::{ClipboardItem, Context, Pixels, point, px};
 
 use super::sidebar_motion::SidebarMode;
@@ -137,22 +138,48 @@ impl Editor {
         true
     }
 
-    /// Cmd+C on the tree: copies the active page. Other apps get its title.
-    /// Returns `false` when the keyboard isn't there.
+    /// Cmd+C on the tree: copies the active page. Returns `false` when the
+    /// keyboard isn't there.
     pub(super) fn copy_sidebar_page(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(page) = self.sidebar_shortcut_target() else {
             return false;
         };
-        let title = self
+        self.copy_page_to_clipboard(page, cx);
+        true
+    }
+
+    /// Copies a page (Cmd+C on the tree, "Copy" in the page menu): Atelier
+    /// pastes it back as a copy with its sub-pages, other apps get its text
+    /// as Markdown (or its title, if it can't be read).
+    pub(super) fn copy_page_to_clipboard(&mut self, page: DocumentId, cx: &mut Context<Self>) {
+        let blocks = self
             .workspace
-            .info(page)
-            .map_or("", |info| displayed_title(&info.title))
-            .to_string();
+            .open_page(page)
+            .map(|opened_page| opened_page.blocks.clone());
+        let text = match blocks {
+            Some(blocks) => {
+                blocks_to_markdown_with_titles(&blocks, &|mentioned| self.mention_title(mentioned))
+            }
+            None => self
+                .workspace
+                .info(page)
+                .map_or("", |info| displayed_title(&info.title))
+                .to_string(),
+        };
         cx.write_to_clipboard(ClipboardItem::new_string_with_metadata(
-            title,
+            text,
             copied_page_metadata(page),
         ));
         self.copied_sidebar_page = Some(page);
+    }
+
+    /// Delete or Backspace on the tree: the active page goes to the trash.
+    /// Returns `false` when the keyboard isn't there.
+    pub(super) fn trash_sidebar_page(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(page) = self.sidebar_shortcut_target() else {
+            return false;
+        };
+        self.move_page_to_trash(page, cx);
         true
     }
 
@@ -188,7 +215,12 @@ impl Editor {
     }
 
     /// Copies `source` right after `target`, and makes the copy active.
-    fn copy_page_after(&mut self, source: DocumentId, target: DocumentId, cx: &mut Context<Self>) {
+    pub(super) fn copy_page_after(
+        &mut self,
+        source: DocumentId,
+        target: DocumentId,
+        cx: &mut Context<Self>,
+    ) {
         let copy = self.change_page_tree(
             |workspace| workspace.copy_page(source, PagePlace::After(target)),
             cx,
@@ -349,6 +381,15 @@ mod tests {
         editor.read_with(cx, |editor, _| {
             assert_eq!(editor.page().blocks[0].text, "ahello ");
         });
+    }
+
+    #[gpui::test]
+    fn delete_moves_the_active_page_to_the_trash(cx: &mut TestAppContext) {
+        let (editor, cx, [a, b, c, _]) = tree(cx);
+        click_row(&editor, b, cx);
+        cx.simulate_keystrokes("backspace");
+        assert_eq!(roots(&editor, cx), [a, c]);
+        editor.read_with(cx, |editor, _| assert_eq!(editor.workspace.trash(), [b]));
     }
 
     #[gpui::test]

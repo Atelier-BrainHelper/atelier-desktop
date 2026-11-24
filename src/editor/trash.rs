@@ -32,7 +32,7 @@ impl Editor {
     /// the page and its sub-pages leave the tree. The open page stays open
     /// if it was trashed: its bar offers to restore it.
     pub(super) fn move_page_to_trash(&mut self, page_id: DocumentId, cx: &mut Context<Self>) {
-        self.sidebar_menu = None;
+        self.page_menu = None;
         self.start_undo_step(EditKind::Other);
         let Some(trashed) = self.workspace.move_to_trash(page_id) else {
             return cx.notify();

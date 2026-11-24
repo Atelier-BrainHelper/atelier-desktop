@@ -63,8 +63,10 @@ mod inline_objects;
 mod link_editor;
 mod material;
 mod mentions;
+mod menu;
 mod notice;
 mod page_cover;
+mod page_menu;
 mod property_menu;
 mod settings;
 mod sidebar;
@@ -116,6 +118,7 @@ use icon_picker::{IconPicker, PAGE_HEADER_GROUP, displayed_icon};
 use inline_objects::InlineObject;
 use link_editor::LinkEditor;
 use mentions::MentionMenu;
+use page_menu::PageMenu;
 use settings::SettingsPanel;
 use sidebar_drag::{SidebarDrag, SidebarRowsBounds};
 use sidebar_folds::SidebarFolds;
@@ -536,8 +539,9 @@ pub struct Editor {
     /// For each block of the open page, whether it is hidden in a closed
     /// toggle: computed once per frame, read while drawing the list.
     hidden_blocks: Vec<bool>,
-    /// The page whose "…" menu is open in the sidebar, if any.
-    sidebar_menu: Option<DocumentId>,
+    /// The page menu (right-click on a page in the sidebar, or its "…"
+    /// button), when open.
+    page_menu: Option<PageMenu>,
     /// Whether the "Private" section of the sidebar shows its pages.
     private_section_open: bool,
     /// How far the sidebar's list is scrolled.
@@ -702,7 +706,7 @@ impl Editor {
             property_menu: None,
             table_scroll_x: px(0.),
             hidden_blocks: Vec::new(),
-            sidebar_menu: None,
+            page_menu: None,
             private_section_open: true,
             sidebar_scroll: ScrollHandle::new(),
             sidebar_folds: SidebarFolds::default(),
@@ -1212,6 +1216,9 @@ impl Editor {
         if self.field_key(FieldKey::Backspace, cx) {
             return;
         }
+        if self.trash_sidebar_page(cx) {
+            return;
+        }
         if self.delete_selected_blocks(cx) {
             return;
         }
@@ -1250,6 +1257,9 @@ impl Editor {
 
     fn delete(&mut self, _: &Delete, _: &mut Window, cx: &mut Context<Self>) {
         if self.field_key(FieldKey::Delete, cx) {
+            return;
+        }
+        if self.trash_sidebar_page(cx) {
             return;
         }
         if self.delete_selected_blocks(cx) {
@@ -1380,7 +1390,7 @@ impl Editor {
         // Escape undoes one thing at a time: a menu, then the selected
         // blocks or text; with nothing left, it selects the cursor's block,
         // as in Notion.
-        if self.sidebar_menu.take().is_some()
+        if self.page_menu.take().is_some()
             || self.slash_menu.take().is_some()
             || self.mention_menu.take().is_some()
             || self.block_selection.take().is_some()
@@ -1667,7 +1677,7 @@ impl Editor {
     /// page was among them, opens its parent instead, or the first top-level
     /// page; if no page is left at all, a new empty one.
     fn delete_page(&mut self, page_id: DocumentId, cx: &mut Context<Self>) {
-        self.sidebar_menu = None;
+        self.page_menu = None;
         self.start_undo_step(EditKind::Other);
         let Some(deletion) = self.workspace.delete_page(page_id) else {
             return cx.notify();
@@ -3300,7 +3310,7 @@ impl Render for Editor {
         let frame_time = Instant::now();
         let sidebar_is_in_use = self.settings_panel.is_some()
             || self.trash_panel_open
-            || self.sidebar_menu.is_some()
+            || self.page_menu.is_some()
             || self.has_sidebar_drag();
         self.sidebar_motion.hold_open(sidebar_is_in_use, frame_time);
         self.sidebar_motion.advance(frame_time);
@@ -3483,6 +3493,7 @@ impl Render for Editor {
             .child(self.render_sidebar(window, cx))
             .children(self.render_marquee())
             .children(self.render_block_menu(cx))
+            .children(self.render_page_menu(cx))
             .children(self.render_link_editor(cx))
             .children(self.render_equation_editor(cx))
             .children(self.render_date_editor(cx))

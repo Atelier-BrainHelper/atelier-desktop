@@ -10,8 +10,8 @@ use std::time::Instant;
 use atelier_core::{DocumentId, DocumentKind};
 use gpui::{
     AnyElement, BoxShadow, Context, CursorStyle, Div, FontWeight, Hsla, IntoElement, MouseButton,
-    SharedString, Stateful, Svg, Window, anchored, canvas, deferred, div, linear_color_stop,
-    linear_gradient, point, prelude::*, px, svg,
+    SharedString, Stateful, Svg, Window, canvas, div, linear_color_stop, linear_gradient, point,
+    prelude::*, px, svg,
 };
 
 use super::material::{PaperCorners, ScrollFade};
@@ -581,7 +581,7 @@ impl Editor {
                 }
             }));
 
-        let has_open_menu = self.sidebar_menu == Some(page_id);
+        let has_open_menu = self.has_page_menu_open_on(page_id);
         // "…" shows when the mouse is over the row, and stays while its menu
         // is open.
         let more_button = div()
@@ -611,25 +611,19 @@ impl Editor {
                     return;
                 }
                 window.focus(&editor.focus_handle, cx);
-                editor.sidebar_menu = if has_open_menu { None } else { Some(page_id) };
-                cx.notify();
-            }))
-            .when(has_open_menu, |more_button| {
-                more_button.child(
-                    deferred(
-                        anchored()
-                            .snap_to_window_with_margin(px(8.))
-                            .child(self.render_page_menu(page_id, cx)),
-                    )
-                    .with_priority(1),
-                )
-            });
+                if has_open_menu {
+                    editor.close_page_menu(cx);
+                } else {
+                    editor.open_page_menu(page_id, window.mouse_position(), cx);
+                }
+            }));
 
         let fold = row.fold;
         let drop_mark = self.sidebar_drop_mark(page_id);
         let hover_amount = self.sidebar_hover_trail.amount(page_id, Instant::now());
         let row_element = div()
             .id(("sidebar-row", row_index))
+            .debug_selector(move || format!("sidebar-row-{row_index}"))
             .group("sidebar-row")
             .h(px(theme::SIDEBAR_ROW_HEIGHT))
             .flex_none()
@@ -685,6 +679,14 @@ impl Editor {
                     .child(title),
             )
             .child(more_button)
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |editor, event: &gpui::MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    window.focus(&editor.focus_handle, cx);
+                    editor.open_page_menu(page_id, event.position, cx);
+                }),
+            )
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |editor, event, _, cx| {
@@ -763,61 +765,6 @@ impl Editor {
                 },
             )
             .into_any_element()
-    }
-
-    /// The menu of a page in the sidebar, opened by its "…" button. Clicking
-    /// anywhere else closes it.
-    fn render_page_menu(&self, page_id: DocumentId, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .id("page-menu")
-            .occlude()
-            .mt(px(22.))
-            .w(px(180.))
-            .p(px(4.))
-            .bg(theme::surface())
-            .rounded(px(8.))
-            .border_1()
-            .border_color(theme::border())
-            .shadow_lg()
-            .font_weight(FontWeight::NORMAL)
-            .on_mouse_down_out(cx.listener(|editor, _, _, cx| {
-                editor.sidebar_menu = None;
-                cx.notify();
-            }))
-            .child(
-                div()
-                    .id("change-page-icon")
-                    .debug_selector(|| "change-page-icon".to_string())
-                    .px(px(8.))
-                    .py(px(4.))
-                    .rounded(px(4.))
-                    .cursor(CursorStyle::PointingHand)
-                    .hover(|style| style.bg(theme::hover()))
-                    .child("Change icon")
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(move |editor, _, window, cx| {
-                        cx.stop_propagation();
-                        editor.sidebar_menu = None;
-                        editor.open_icon_picker(page_id, window.mouse_position(), cx);
-                    })),
-            )
-            .child(
-                div()
-                    .id("move-to-trash")
-                    .debug_selector(|| "move-to-trash".to_string())
-                    .px(px(8.))
-                    .py(px(4.))
-                    .rounded(px(4.))
-                    .cursor(CursorStyle::PointingHand)
-                    .text_color(theme::danger())
-                    .hover(|style| style.bg(theme::hover()))
-                    .child("Move to trash")
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(move |editor, _, _, cx| {
-                        cx.stop_propagation();
-                        editor.move_page_to_trash(page_id, cx);
-                    })),
-            )
     }
 
     /// The top bar: back and forward buttons, then the breadcrumb of the open

@@ -138,6 +138,29 @@ pub fn surface() -> Hsla {
     rgb(0xffffff).into()
 }
 
+/// Background of the app's menus. The Figma "Material/Light/Popover" is
+/// white at 80 % over a 20 px blur of what is under it; GPUI can't blur
+/// in-app content, so the white is opaque instead, or the page's text
+/// would show through.
+pub fn menu_background() -> Hsla {
+    rgb(0xffffff).into()
+}
+
+/// The shadow under a menu.
+pub fn menu_shadow() -> Hsla {
+    rgba(0x0000001a).into()
+}
+
+/// The lines between groups of a menu.
+pub fn menu_separator() -> Hsla {
+    rgb(0xd9d9d9).into()
+}
+
+/// A menu's title and shortcuts: the text color at 60 %.
+pub fn menu_text_secondary() -> Hsla {
+    rgba(0x37352f99).into()
+}
+
 /// Destructive actions, such as "Delete" in a menu.
 pub fn danger() -> Hsla {
     rgb(0xeb5757).into()
@@ -596,6 +619,46 @@ pub const PAGE_SIDE_PADDING: f32 = 24.;
 
 /// The least space between the highlights of two selected blocks.
 pub const BLOCK_SELECTION_MIN_GAP: f32 = 2.;
+
+/// Width of a menu (Figma "Menu").
+pub const MENU_WIDTH: f32 = 240.;
+/// Space between a menu's edges and its buttons, left and right.
+pub const MENU_PADDING_X: f32 = 6.;
+/// Space between a menu's edges and its buttons, top and bottom.
+pub const MENU_PADDING_Y: f32 = 8.;
+/// Space between a menu's title, groups and separators.
+pub const MENU_SECTION_GAP: f32 = 2.;
+/// Space between two buttons of a group.
+pub const MENU_BUTTON_GAP: f32 = 1.;
+/// Rounding of a menu's corners.
+pub const MENU_RADIUS: f32 = 8.;
+/// How far a menu's shadow falls, and how soft it is.
+pub const MENU_SHADOW_OFFSET: f32 = 6.;
+pub const MENU_SHADOW_BLUR: f32 = 24.;
+/// Height of a menu button.
+pub const MENU_BUTTON_HEIGHT: f32 = 32.;
+/// Space between a button's edges and its content, left and right; also
+/// the margin of the title and of the separators.
+pub const MENU_BUTTON_PADDING_X: f32 = 12.;
+/// Rounding of a button's highlight.
+pub const MENU_BUTTON_RADIUS: f32 = 6.;
+/// Space between a button's label and its shortcut.
+pub const MENU_SHORTCUT_GAP: f32 = 12.;
+/// Size of a button's icon, and the space after it.
+pub const MENU_ICON_SIZE: f32 = 16.;
+pub const MENU_ICON_GAP: f32 = 10.;
+/// Size of the hand drawn in a "Cmd+click" shortcut.
+pub const MENU_SHORTCUT_ICON_SIZE: f32 = 15.;
+/// Space above and below a menu's title.
+pub const MENU_TITLE_PADDING_Y: f32 = 6.;
+/// Text size and line height of everything in a menu.
+pub const MENU_TEXT_SIZE: f32 = 12.;
+pub const MENU_LINE_HEIGHT: f32 = 15.;
+/// Space kept between a menu and the window's edges.
+pub const MENU_WINDOW_MARGIN: f32 = 8.;
+/// How visible a button is when it can't be used yet. Not in the Figma
+/// file: a proposal to validate.
+pub const MENU_DISABLED_OPACITY: f32 = 0.4;
 
 /// Size of the ⋮⋮ handle that drags a block, in the margin left of it.
 pub const DRAG_HANDLE_WIDTH: f32 = 18.;
