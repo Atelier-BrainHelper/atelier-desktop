@@ -7,7 +7,9 @@
 //!   enters it; Left folds it, then goes to its parent; Enter goes to the
 //!   page's text; Escape leaves the tree;
 //! - Cmd+C copies the page, Cmd+V pastes the copy after the active row, and
-//!   Cmd+D duplicates the active page, each with its sub-pages.
+//!   Cmd+D duplicates the active page, each with its sub-pages, as long as
+//!   the mouse is over the sidebar and no block of the page is selected:
+//!   selected blocks always come first.
 //!
 //! A row is never made active by the mouse merely being over it: Cmd+C must
 //! keep copying the page's text when the pointer rests on the sidebar. Any
@@ -36,6 +38,13 @@ impl Editor {
     pub(super) fn activate_sidebar_row(&mut self, page: DocumentId, cx: &mut Context<Self>) {
         self.sidebar_keyboard_page = Some(page);
         cx.notify();
+    }
+
+    /// The active row's page, for Cmd+C, Cmd+V and Cmd+D: only while the
+    /// mouse is over the sidebar and no block of the page is selected.
+    fn sidebar_shortcut_target(&self) -> Option<DocumentId> {
+        let applies = self.block_selection.is_none() && self.sidebar_motion.pointer_is_over();
+        self.sidebar_keyboard_target().filter(|_| applies)
     }
 
     /// The active row's page, if the keyboard is on the tree: the sidebar
@@ -131,7 +140,7 @@ impl Editor {
     /// Cmd+C on the tree: copies the active page. Other apps get its title.
     /// Returns `false` when the keyboard isn't there.
     pub(super) fn copy_sidebar_page(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(page) = self.sidebar_keyboard_target() else {
+        let Some(page) = self.sidebar_shortcut_target() else {
             return false;
         };
         let title = self
@@ -151,7 +160,7 @@ impl Editor {
     /// row, and becomes active. Returns `false` when the keyboard isn't
     /// there, or the clipboard holds something else: the page pastes it.
     pub(super) fn paste_sidebar_page(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(active_page) = self.sidebar_keyboard_target() else {
+        let Some(active_page) = self.sidebar_shortcut_target() else {
             return false;
         };
         let Some(copied_page) = self.copied_sidebar_page else {
@@ -171,7 +180,7 @@ impl Editor {
     /// Cmd+D on the tree: a copy of the active page goes right after it, and
     /// becomes active. Returns `false` when the keyboard isn't there.
     pub(super) fn duplicate_sidebar_page(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(page) = self.sidebar_keyboard_target() else {
+        let Some(page) = self.sidebar_shortcut_target() else {
             return false;
         };
         self.copy_page_after(page, page, cx);
@@ -277,6 +286,7 @@ mod tests {
                 .bounds
                 .center()
         });
+        cx.simulate_mouse_move(center, None, Modifiers::none());
         cx.simulate_click(center, Modifiers::none());
         cx.run_until_parked();
     }
@@ -339,6 +349,31 @@ mod tests {
         editor.read_with(cx, |editor, _| {
             assert_eq!(editor.page().blocks[0].text, "ahello ");
         });
+    }
+
+    #[gpui::test]
+    fn cmd_d_duplicates_selected_blocks_even_with_an_active_row(cx: &mut TestAppContext) {
+        let (editor, cx, [a, ..]) = tree(cx);
+        click_row(&editor, a, cx);
+        editor.update(cx, |editor, cx| editor.select_blocks(1, 1, cx));
+        cx.simulate_keystrokes("secondary-d");
+        assert_eq!(roots(&editor, cx).len(), 3, "no page copied");
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.page().blocks[2].text, "text", "the block is");
+        });
+    }
+
+    #[gpui::test]
+    fn cmd_d_leaves_the_sidebar_alone_when_the_mouse_is_elsewhere(cx: &mut TestAppContext) {
+        let (editor, cx, [a, ..]) = tree(cx);
+        click_row(&editor, a, cx);
+        let in_the_page = editor.read_with(cx, |editor, _| {
+            let layout = editor.block_layout(1).unwrap();
+            layout.position_for_index(0).unwrap()
+        });
+        cx.simulate_mouse_move(in_the_page, None, Modifiers::none());
+        cx.simulate_keystrokes("secondary-d");
+        assert_eq!(roots(&editor, cx).len(), 3);
     }
 
     #[gpui::test]

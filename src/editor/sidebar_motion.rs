@@ -140,6 +140,12 @@ impl SidebarMotion {
         }
     }
 
+    /// Whether the pointer is over the sidebar, as it shows now.
+    pub(super) fn pointer_is_over(&self) -> bool {
+        let layout = self.layout();
+        self.mode != SidebarMode::Hidden && self.pointer_x <= layout.panel_left + layout.panel_width
+    }
+
     /// Where the sidebar is, or is going.
     pub(super) fn mode(&self) -> SidebarMode {
         self.mode

@@ -602,6 +602,75 @@ mod tests {
         });
     }
 
+    /// A page "Parent" holding "text", then a link to its sub-page "Child".
+    fn page_with_a_sub_page(
+        cx: &mut TestAppContext,
+    ) -> (
+        gpui::Entity<Editor>,
+        &mut VisualTestContext,
+        atelier_core::DocumentId,
+    ) {
+        let mut workspace = atelier_core::Workspace::new();
+        let parent = workspace.create_page("Parent");
+        workspace.edit_page(parent, |page| page.replace_text(1, 0..0, "text"));
+        let child = workspace.create_sub_page(parent, 1, "Child").unwrap();
+        let (editor, cx) =
+            crate::editor::test_support::open_editor_on(cx, workspace, parent, Caret::new(1, 0));
+        (editor, cx, child)
+    }
+
+    fn child_is_in_the_trash(
+        editor: &gpui::Entity<Editor>,
+        child: atelier_core::DocumentId,
+        cx: &mut VisualTestContext,
+    ) -> bool {
+        editor.read_with(cx, |editor, _| editor.workspace.is_in_trash(child))
+    }
+
+    #[gpui::test]
+    fn delete_in_the_menu_of_a_sub_page_moves_it_to_the_trash(cx: &mut TestAppContext) {
+        let (editor, cx, child) = page_with_a_sub_page(cx);
+        click_handle(&editor, 2, cx);
+        assert_eq!(menu_page(&editor, cx), Some(BlockMenuPage::Main));
+        click("block-menu-delete", cx);
+        assert!(child_is_in_the_trash(&editor, child, cx));
+        assert_eq!(texts(&editor, cx), ["Parent", "text"]);
+        cx.simulate_keystrokes("secondary-z");
+        assert!(!child_is_in_the_trash(&editor, child, cx), "one undo step");
+        assert_eq!(texts(&editor, cx).len(), 3);
+    }
+
+    #[gpui::test]
+    fn backspace_on_a_selected_sub_page_moves_it_to_the_trash(cx: &mut TestAppContext) {
+        let (editor, cx, child) = page_with_a_sub_page(cx);
+        click_handle(&editor, 2, cx);
+        cx.simulate_keystrokes("escape backspace");
+        assert!(child_is_in_the_trash(&editor, child, cx));
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(
+                editor.caret,
+                Caret::new(1, "text".len()),
+                "at the end of the text above"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn a_right_click_on_a_sub_page_opens_its_menu(cx: &mut TestAppContext) {
+        let (editor, cx, _) = page_with_a_sub_page(cx);
+        cx.run_until_parked();
+        let link = cx
+            .debug_bounds("page-link-title-2")
+            .expect("the link is drawn")
+            .center();
+        cx.simulate_mouse_down(link, MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(link, MouseButton::Right, Modifiers::none());
+        assert_eq!(menu_page(&editor, cx), Some(BlockMenuPage::Main));
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.selected_group(), Some(2..3));
+        });
+    }
+
     #[gpui::test]
     fn a_right_click_inside_the_selection_keeps_all_of_it(cx: &mut TestAppContext) {
         let (editor, cx) = open_editor(cx, PAGE, Caret::new(3, 0));

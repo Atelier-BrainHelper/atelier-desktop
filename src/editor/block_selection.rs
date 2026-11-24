@@ -31,7 +31,10 @@
 
 use std::ops::Range;
 
-use atelier_core::{BlockKind, Caret, EditKind, blocks_to_markdown_with_titles, encode_blocks};
+use atelier_core::{
+    BlockKind, Caret, DocumentId, EditKind, PagePlace, blocks_to_markdown_with_titles,
+    encode_blocks,
+};
 use gpui::{
     AnyElement, ClipboardItem, Context, MouseDownEvent, Pixels, Point, Window, div, prelude::*, px,
 };
@@ -178,20 +181,22 @@ impl Editor {
         true
     }
 
-    /// Backspace or Delete while blocks are selected: deletes them (page
-    /// blocks stay, see the core). Returns `false` when no block is
+    /// Backspace or Delete while blocks are selected (or "Delete" in the
+    /// block menu): deletes them, and sends the sub-pages they link to the
+    /// trash (`Workspace::delete_blocks`). Returns `false` when no block is
     /// selected.
     pub(super) fn delete_selected_blocks(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(group) = self.selected_group() else {
             return false;
         };
         self.start_undo_step(EditKind::Other);
-        let new_caret = self.edit_page(|page| page.delete_blocks(group));
-        // Only page blocks were selected: they stay, and so does the
-        // selection.
-        if let Some(new_caret) = new_caret {
+        // Text blocks go, and linked sub-pages go to the trash (the core's
+        // rule), all in one undo step.
+        let page_id = self.history.current_page();
+        if let Some(new_caret) = self.workspace.delete_blocks(page_id, group) {
             self.set_caret(new_caret, cx);
         }
+        cx.notify();
         true
     }
 
@@ -244,9 +249,42 @@ impl Editor {
                 .group_between(self.caret.block, self.caret.block),
         };
         self.start_undo_step(EditKind::Other);
+        // A link to a sub-page is duplicated by copying the sub-page (with
+        // its own sub-pages): the copy's link lands right after it.
+        let sub_pages: Vec<DocumentId> = self.page().blocks[group.clone()]
+            .iter()
+            .filter_map(|block| block.kind.linked_page())
+            .collect();
+        let page_copies: Vec<DocumentId> = sub_pages
+            .iter()
+            .filter_map(|&sub_page| {
+                self.workspace
+                    .copy_page(sub_page, PagePlace::After(sub_page))
+            })
+            .collect();
+        // The group now holds the copies' links too; its text blocks are
+        // duplicated after it (the core leaves page links out).
+        let group = group.start..group.end + page_copies.len();
         if let Some(copies) = self.edit_page(|page| page.duplicate_blocks(group)) {
-            self.select_blocks(copies.start, copies.end - 1, cx);
+            return self.select_blocks(copies.start, copies.end - 1, cx);
         }
+        let copied_links: Vec<usize> = self
+            .page()
+            .blocks
+            .iter()
+            .enumerate()
+            .filter(|(_, block)| {
+                block
+                    .kind
+                    .linked_page()
+                    .is_some_and(|page| page_copies.contains(&page))
+            })
+            .map(|(block_index, _)| block_index)
+            .collect();
+        if let (Some(&first), Some(&last)) = (copied_links.first(), copied_links.last()) {
+            self.select_blocks(first, last, cx);
+        }
+        cx.notify();
     }
 
     /// Cmd+Shift+Up or Cmd+Shift+Down: moves the selected blocks, or the
@@ -623,6 +661,38 @@ mod tests {
                 "the visible block above"
             );
         });
+    }
+
+    #[gpui::test]
+    fn duplicating_a_link_to_a_sub_page_copies_the_sub_page(cx: &mut TestAppContext) {
+        let mut workspace = atelier_core::Workspace::new();
+        let parent = workspace.create_page("Parent");
+        let child = workspace.create_sub_page(parent, 1, "Child").unwrap();
+        let (editor, cx) =
+            crate::editor::test_support::open_editor_on(cx, workspace, parent, Caret::new(0, 0));
+        editor.update(cx, |editor, cx| editor.select_blocks(1, 1, cx));
+        cx.simulate_keystrokes("secondary-d");
+        let children = editor.read_with(cx, |editor, _| {
+            editor.workspace.info(parent).unwrap().children.clone()
+        });
+        assert_eq!(children.len(), 2);
+        assert_eq!(children[0], child);
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(
+                editor.workspace.info(children[1]).unwrap().title,
+                "Child (copy)"
+            );
+            assert_eq!(
+                editor.selected_group(),
+                Some(2..3),
+                "the copy's link is selected"
+            );
+        });
+        cx.simulate_keystrokes("secondary-z");
+        let children = editor.read_with(cx, |editor, _| {
+            editor.workspace.info(parent).unwrap().children.clone()
+        });
+        assert_eq!(children, [child], "one undo step");
     }
 
     #[gpui::test]
