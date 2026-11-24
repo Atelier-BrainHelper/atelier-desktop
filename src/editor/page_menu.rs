@@ -96,8 +96,13 @@ impl Editor {
             editor.move_page_to_trash(page, cx);
         }));
 
+        let copy = self.with_menu_hover(copy, ("page-menu", 0), cx);
+        let duplicate = self.with_menu_hover(duplicate, ("page-menu", 1), cx);
+        let move_to_bin = self.with_menu_hover(move_to_bin, ("page-menu", 2), cx);
+
         let panel = menu::panel("page-menu")
             .debug_selector(|| "page-menu".to_string())
+            .child(self.popover_layers())
             .on_mouse_down_out(cx.listener(|editor, _, _, cx| {
                 editor.close_page_menu(cx);
             }))
@@ -138,7 +143,7 @@ impl Editor {
                         Shortcut::None,
                     )),
             );
-        Some(menu::at_position(position, panel).into_any_element())
+        Some(menu::at_position(position, menu::fade_in("page-menu-fade", panel)).into_any_element())
     }
 }
 
@@ -221,6 +226,26 @@ mod tests {
             let copy = editor.workspace.info(roots[2]).unwrap();
             assert_eq!(copy.title, "Ideas (copy)");
         });
+    }
+
+    #[gpui::test]
+    fn a_button_lights_up_under_the_mouse_then_fades(cx: &mut TestAppContext) {
+        let (workspace, today, _) = two_pages();
+        let (editor, cx) = open_editor_on(cx, workspace, today, Caret::new(0, 0));
+        click("sidebar-more-1", cx);
+        let copy = cx.debug_bounds("page-menu-copy").unwrap().center();
+        cx.simulate_mouse_move(copy, None, Modifiers::none());
+        let lit = |editor: &gpui::Entity<Editor>, cx: &mut VisualTestContext| {
+            editor.read_with(cx, |editor, _| editor.menu_hover_amount(("page-menu", 0)))
+        };
+        assert_eq!(lit(&editor, cx), 1.);
+        let duplicate = cx.debug_bounds("page-menu-duplicate").unwrap().center();
+        cx.simulate_mouse_move(duplicate, None, Modifiers::none());
+        let fading = lit(&editor, cx);
+        assert!(
+            fading > 0. && fading < 1.,
+            "fading, not gone at once: {fading}"
+        );
     }
 
     #[gpui::test]

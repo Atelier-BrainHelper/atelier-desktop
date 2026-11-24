@@ -142,6 +142,78 @@ impl Editor {
         cx.notify();
     }
 
+    /// The app's paper (the floating sidebar's material, also under every
+    /// menu), filling its parent, under its content. From the back: white,
+    /// then, when it floats over the page (`shows_the_page`), the page's
+    /// softened cover and text; the paper's tint, the glow of emoji, a
+    /// light from the top left, the grain, and a thin bright edge.
+    pub(super) fn paper_layers(&self, corner_radius: f32, shows_the_page: bool) -> gpui::Div {
+        let corners = PaperCorners::Rounded(corner_radius);
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .overflow_hidden()
+            .rounded(px(corner_radius))
+            .bg(theme::background())
+            .when_some(
+                self.cover_under_paper().filter(|_| shows_the_page),
+                |paper, cover| paper.child(material::blurred_cover(cover, corners)),
+            )
+            .when(shows_the_page, |paper| {
+                paper.child(material::blurred_page_content(
+                    self.block_layouts.clone(),
+                    self.page_link_smudges.clone(),
+                    corners,
+                ))
+            })
+            .child(
+                div()
+                    .absolute()
+                    .size_full()
+                    .rounded(px(corner_radius))
+                    .bg(theme::paper_tint(self.paper_color)),
+            )
+            .when(shows_the_page, |paper| {
+                paper.child(material::emoji_glow(
+                    self.block_layouts.clone(),
+                    self.page_link_smudges.clone(),
+                    corners,
+                ))
+            })
+            .child(
+                div()
+                    .absolute()
+                    .size_full()
+                    .rounded(px(corner_radius))
+                    .bg(linear_gradient(
+                        160.,
+                        linear_color_stop(theme::paper_sheen(), 0.),
+                        linear_color_stop(
+                            theme::paper_sheen().opacity(0.),
+                            theme::PAPER_SHEEN_REACH,
+                        ),
+                    )),
+            )
+            .child(material::paper_grain(corners, theme::PAPER_GRAIN))
+            .child(
+                div()
+                    .absolute()
+                    .size_full()
+                    .rounded(px(corner_radius))
+                    .border_1()
+                    .border_color(theme::paper_edge())
+                    .shadow(vec![BoxShadow {
+                        color: theme::paper_highlight(),
+                        offset: point(px(0.), px(1.)),
+                        blur_radius: px(0.),
+                        spread_radius: px(0.),
+                        inset: true,
+                    }]),
+            )
+    }
+
     /// The sidebar, as designed in Figma ("Paper Mac"): the window controls,
     /// search, favorites, the "Private" pages, and the workspace footer.
     /// Pinned, it sits on the app's background; floating, it is a frosted
@@ -163,80 +235,9 @@ impl Editor {
         let layout = self.sidebar_motion.layout();
         let is_floating = layout.floating_amount > 0.01;
         let sidebar_scroll = self.sidebar_scroll.clone();
-        // From the back: the page's softened text, the tint, the light, the
-        // grain, then a thin bright edge.
-        let frost = div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .overflow_hidden()
-            .rounded(px(theme::FLOATING_SIDEBAR_RADIUS))
-            .opacity(layout.floating_amount)
-            .bg(theme::background())
-            .when_some(
-                self.cover_under_paper().filter(|_| is_floating),
-                |frost, cover| {
-                    frost.child(material::blurred_cover(
-                        cover,
-                        PaperCorners::Rounded(theme::FLOATING_SIDEBAR_RADIUS),
-                    ))
-                },
-            )
-            .when(is_floating, |frost| {
-                frost.child(material::blurred_page_content(
-                    self.block_layouts.clone(),
-                    self.page_link_smudges.clone(),
-                    PaperCorners::Rounded(theme::FLOATING_SIDEBAR_RADIUS),
-                ))
-            })
-            .child(
-                div()
-                    .absolute()
-                    .size_full()
-                    .rounded(px(theme::FLOATING_SIDEBAR_RADIUS))
-                    .bg(theme::paper_tint(self.paper_color)),
-            )
-            .when(is_floating, |frost| {
-                frost.child(material::emoji_glow(
-                    self.block_layouts.clone(),
-                    self.page_link_smudges.clone(),
-                    PaperCorners::Rounded(theme::FLOATING_SIDEBAR_RADIUS),
-                ))
-            })
-            .child(
-                div()
-                    .absolute()
-                    .size_full()
-                    .rounded(px(theme::FLOATING_SIDEBAR_RADIUS))
-                    .bg(linear_gradient(
-                        160.,
-                        linear_color_stop(theme::paper_sheen(), 0.),
-                        linear_color_stop(
-                            theme::paper_sheen().opacity(0.),
-                            theme::PAPER_SHEEN_REACH,
-                        ),
-                    )),
-            )
-            .child(material::paper_grain(
-                PaperCorners::Rounded(theme::FLOATING_SIDEBAR_RADIUS),
-                theme::PAPER_GRAIN,
-            ))
-            .child(
-                div()
-                    .absolute()
-                    .size_full()
-                    .rounded(px(theme::FLOATING_SIDEBAR_RADIUS))
-                    .border_1()
-                    .border_color(theme::paper_edge())
-                    .shadow(vec![BoxShadow {
-                        color: theme::paper_highlight(),
-                        offset: point(px(0.), px(1.)),
-                        blur_radius: px(0.),
-                        spread_radius: px(0.),
-                        inset: true,
-                    }]),
-            );
+        let frost = self
+            .paper_layers(theme::FLOATING_SIDEBAR_RADIUS, is_floating)
+            .opacity(layout.floating_amount);
 
         div()
             .absolute()

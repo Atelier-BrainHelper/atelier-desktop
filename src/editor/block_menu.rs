@@ -655,10 +655,13 @@ impl Editor {
         let entries = self.visible_block_menu_entries();
         let current_font = self.selection_font();
         let line = |line_index: usize, entry: BlockMenuEntry, cx: &mut Context<Self>| {
-            self.block_menu_line(entry, menu.highlighted == line_index, current_font, cx)
+            let hover_key = ("block-menu", line_index);
+            let highlighted = menu.highlighted == line_index;
+            self.block_menu_line(entry, highlighted, hover_key, current_font, cx)
                 .map(|button| {
                     button
                         .on_hover(cx.listener(move |editor, is_hovered: &bool, _, cx| {
+                            editor.hover_menu_button(hover_key, *is_hovered, cx);
                             if *is_hovered {
                                 editor.hover_block_menu_entry(line_index, entry, cx);
                             }
@@ -737,6 +740,7 @@ impl Editor {
 
         let main_panel = menu::panel("block-menu")
             .debug_selector(|| "block-menu".to_string())
+            .child(self.popover_layers())
             .p(px(theme::BLOCK_MENU_PADDING))
             .gap(px(theme::MENU_SEARCH_GAP))
             .when_some(menu_cut_height, |panel, height| {
@@ -763,19 +767,33 @@ impl Editor {
                 .enumerate()
                 .map(|(submenu_line, entry)| {
                     let highlighted = menu.submenu_highlighted == Some(submenu_line);
-                    self.block_menu_line(entry, highlighted, current_font, cx)
-                        .map(IntoElement::into_any_element)
+                    let hover_key = ("block-submenu", submenu_line);
+                    self.block_menu_line(entry, highlighted, hover_key, current_font, cx)
+                        .map(|button| {
+                            button
+                                .on_hover(cx.listener(move |editor, is_hovered: &bool, _, cx| {
+                                    editor.hover_menu_button(hover_key, *is_hovered, cx);
+                                }))
+                                .into_any_element()
+                        })
                         .unwrap_or_else(|faded| faded)
                 })
                 .collect();
             let panel = menu::panel("block-submenu")
                 .debug_selector(|| "block-submenu".to_string())
+                .child(self.popover_layers())
                 .p(px(theme::BLOCK_MENU_PADDING))
                 .when_some(cut_height, |panel, height| {
                     panel.max_h(height).overflow_y_scroll()
                 })
                 .child(menu::group().children(lines));
-            deferred(anchored().position(bounds.origin).child(panel)).with_priority(1)
+            let fade_id = ("block-submenu-fade", submenu as usize);
+            deferred(
+                anchored()
+                    .position(bounds.origin)
+                    .child(menu::fade_in(fade_id, panel)),
+            )
+            .with_priority(1)
         });
 
         Some(
@@ -784,7 +802,7 @@ impl Editor {
                     deferred(
                         anchored()
                             .position(point(origin.x, menu_top))
-                            .child(main_panel),
+                            .child(menu::fade_in("block-menu-fade", main_panel)),
                     )
                     .with_priority(1),
                 )
@@ -810,14 +828,18 @@ impl Editor {
 
     /// One line of the menu: a button that runs `entry` when clicked
     /// (`Ok`), or a faded line when it can't be picked yet (`Err`). A font
-    /// is drawn in itself, and ticked when the selected blocks use it.
+    /// is drawn in itself, and ticked when the selected blocks use it. The
+    /// caller adds its `on_hover`, which feeds the hover trail at
+    /// `hover_key`.
     fn block_menu_line(
         &self,
         entry: BlockMenuEntry,
         highlighted: bool,
+        hover_key: menu::MenuButtonKey,
         current_font: Option<BlockFont>,
         cx: &mut Context<Self>,
     ) -> Result<gpui::Stateful<gpui::Div>, AnyElement> {
+        let hover_amount = self.menu_hover_amount(hover_key);
         let shortcut = match entry {
             BlockMenuEntry::FontChoice(font) if current_font == Some(font) => Shortcut::Hint("✓"),
             _ => entry.shortcut(),
@@ -843,6 +865,9 @@ impl Editor {
         )
         .debug_selector(move || selector.clone())
         .when_some(font_family, |line, family| line.font_family(family))
+        .when(hover_amount > 0., |line| {
+            line.bg(theme::hover().opacity(hover_amount))
+        })
         .when(highlighted, |line| line.bg(theme::hover()))
         .on_click(cx.listener(move |editor, _, _, cx| {
             editor.run_block_menu_entry(entry, cx);

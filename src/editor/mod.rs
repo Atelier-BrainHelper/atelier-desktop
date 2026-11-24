@@ -495,6 +495,8 @@ pub struct Editor {
     sidebar_hover_trail: hover_trail::HoverTrail<DocumentId>,
     /// The hover highlights of the links to sub-pages in the page.
     page_link_hover_trail: hover_trail::HoverTrail<BlockId>,
+    /// The hover highlights of menu buttons.
+    menu_hover_trail: hover_trail::HoverTrail<menu::MenuButtonKey>,
     /// Cover images decoded for drawing, by asset.
     cover_images: HashMap<AssetId, page_cover::CoverImage>,
     /// The open page's cover being repositioned, if any.
@@ -694,6 +696,7 @@ impl Editor {
             sidebar_keyboard_page: None,
             sidebar_hover_trail: hover_trail::HoverTrail::default(),
             page_link_hover_trail: hover_trail::HoverTrail::default(),
+            menu_hover_trail: hover_trail::HoverTrail::default(),
             cover_images: HashMap::new(),
             cover_reposition: None,
             cover_frame_width: Rc::default(),
@@ -3334,7 +3337,8 @@ impl Render for Editor {
         self.sidebar_folds.advance(frame_time);
         let sidebar_is_fading = self.sidebar_hover_trail.advance(frame_time);
         let page_links_are_fading = self.page_link_hover_trail.advance(frame_time);
-        if sidebar_is_fading || page_links_are_fading {
+        let menu_buttons_are_fading = self.menu_hover_trail.advance(frame_time);
+        if sidebar_is_fading || page_links_are_fading || menu_buttons_are_fading {
             window.request_animation_frame();
         }
         let sidebar_layout = self.sidebar_motion.layout();

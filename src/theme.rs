@@ -138,12 +138,10 @@ pub fn surface() -> Hsla {
     rgb(0xffffff).into()
 }
 
-/// Background of the app's menus. The Figma "Material/Light/Popover" is
-/// white at 80 % over a 20 px blur of what is under it; GPUI can't blur
-/// in-app content, so the white is opaque instead, or the page's text
-/// would show through.
-pub fn menu_background() -> Hsla {
-    rgb(0xffffff).into()
+/// The white over what a menu blurs (Figma "Material/Light/Popover"):
+/// white at 80 %.
+pub fn menu_popover_tint() -> Hsla {
+    rgba(0xffffffcc).into()
 }
 
 /// The shadow under a menu.
@@ -626,7 +624,7 @@ pub const PAGE_SIDE_PADDING: f32 = 24.;
 pub const BLOCK_SELECTION_MIN_GAP: f32 = 2.;
 
 /// Width of a menu (Figma "Menu").
-pub const MENU_WIDTH: f32 = 240.;
+pub const MENU_WIDTH: f32 = 230.;
 /// Space between a menu's edges and its buttons, left and right.
 pub const MENU_PADDING_X: f32 = 6.;
 /// Space between a menu's edges and its buttons, top and bottom.
@@ -636,7 +634,7 @@ pub const MENU_SECTION_GAP: f32 = 2.;
 /// Space between two buttons of a group.
 pub const MENU_BUTTON_GAP: f32 = 1.;
 /// Rounding of a menu's corners.
-pub const MENU_RADIUS: f32 = 8.;
+pub const MENU_RADIUS: f32 = 12.;
 /// How far a menu's shadow falls, and how soft it is.
 pub const MENU_SHADOW_OFFSET: f32 = 6.;
 pub const MENU_SHADOW_BLUR: f32 = 24.;
@@ -675,7 +673,7 @@ pub const SUBMENU_GAP: f32 = 4.;
 /// Height of a menu's title (its text and padding).
 pub const MENU_TITLE_HEIGHT: f32 = MENU_LINE_HEIGHT + 2. * MENU_TITLE_PADDING_Y;
 /// The text menu (Figma "Text Edit Menu"), over selected text.
-pub const TEXT_MENU_WIDTH: f32 = 261.;
+pub const TEXT_MENU_WIDTH: f32 = 190.;
 pub const TEXT_MENU_PADDING: f32 = 12.;
 /// Space between the block type button, the line under it and the grid.
 pub const TEXT_MENU_GAP: f32 = 8.;
@@ -697,6 +695,8 @@ pub const TEXT_MENU_HEIGHT: f32 = 2. * TEXT_MENU_PADDING
     + 1.
     + 2. * TEXT_MENU_GRID_ROW_HEIGHT
     + TEXT_MENU_GRID_ROW_GAP;
+/// How long a menu takes to fade in when it opens.
+pub const MENU_FADE_IN_MS: u64 = 120;
 /// Space kept between a menu and the window's edges.
 pub const MENU_WINDOW_MARGIN: f32 = 8.;
 /// How visible a button is when it can't be used yet. Not in the Figma
@@ -704,8 +704,8 @@ pub const MENU_WINDOW_MARGIN: f32 = 8.;
 pub const MENU_DISABLED_OPACITY: f32 = 0.4;
 
 /// Size of the ⋮⋮ handle that drags a block, in the margin left of it.
-pub const DRAG_HANDLE_WIDTH: f32 = 18.;
-pub const DRAG_HANDLE_HEIGHT: f32 = 24.;
+pub const DRAG_HANDLE_WIDTH: f32 = 19.;
+pub const DRAG_HANDLE_HEIGHT: f32 = 26.;
 
 /// Typography of one block type.
 pub struct BlockMetrics {

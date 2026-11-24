@@ -273,11 +273,13 @@ impl Editor {
             Shortcut::None,
         )
         .debug_selector(|| "text-menu-turn-into".to_string())
-        .when(turn_into_is_open, |button| button.bg(theme::hover()))
         .on_click(cx.listener(move |editor, _, window, cx| {
             window.focus(&editor.focus_handle, cx);
             editor.toggle_text_menu_popup(TextMenuPopupKind::TurnInto, turn_into_is_open, cx);
         }));
+        let turn_into_button = self
+            .with_menu_hover(turn_into_button, ("text-menu", 0), cx)
+            .when(turn_into_is_open, |button| button.bg(theme::hover()));
 
         let rows: Vec<AnyElement> = TextTool::GRID
             .chunks(theme::TEXT_MENU_GRID_COLUMNS)
@@ -294,6 +296,7 @@ impl Editor {
 
         let panel = menu::panel("text-menu")
             .debug_selector(|| "text-menu".to_string())
+            .child(self.popover_layers())
             .w(px(theme::TEXT_MENU_WIDTH))
             .p(px(theme::TEXT_MENU_PADDING))
             .gap(px(theme::TEXT_MENU_GAP))
@@ -313,7 +316,14 @@ impl Editor {
         Some(
             div()
                 .child(measure)
-                .child(deferred(anchored().position(origin).child(panel)).with_priority(1))
+                .child(
+                    deferred(
+                        anchored()
+                            .position(origin)
+                            .child(menu::fade_in("text-menu-fade", panel)),
+                    )
+                    .with_priority(1),
+                )
                 .children(popup)
                 .into_any_element(),
         )
@@ -412,16 +422,21 @@ impl Editor {
                 .opacity(theme::MENU_DISABLED_OPACITY)
                 .into_any_element();
         }
-        cell.id(tool.selector())
+        let button = cell
+            .id(tool.selector())
             .debug_selector(move || tool.selector().to_string())
             .cursor(CursorStyle::PointingHand)
-            .hover(|style| style.bg(theme::hover()))
-            .when(has_style || is_open, |cell| cell.bg(theme::hover()))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |editor, _, window, cx| {
                 window.focus(&editor.focus_handle, cx);
                 editor.run_text_tool(tool, is_open, cx);
-            }))
+            }));
+        let grid_index = TextTool::GRID
+            .iter()
+            .position(|&each| each == tool)
+            .unwrap_or_default();
+        self.with_menu_hover(button, ("text-menu-grid", grid_index), cx)
+            .when(has_style || is_open, |cell| cell.bg(theme::hover()))
             .into_any_element()
     }
 
@@ -442,7 +457,7 @@ impl Editor {
                     .enumerate()
                     .map(|(line_index, kind)| {
                         let selector = format!("text-menu-kind-{line_index}");
-                        menu::button(
+                        let button = menu::button(
                             ("text-menu-kind", line_index),
                             kind_icon(kind),
                             kind.label(),
@@ -450,12 +465,15 @@ impl Editor {
                                 .map_or(Shortcut::None, Shortcut::Hint),
                         )
                         .debug_selector(move || selector.clone())
-                        .on_click(cx.listener(move |editor, _, window, cx| {
-                            window.focus(&editor.focus_handle, cx);
-                            editor.close_text_menu_popup(cx);
-                            editor.turn_into(kind, cx);
-                        }))
-                        .into_any_element()
+                        .on_click(cx.listener(
+                            move |editor, _, window, cx| {
+                                window.focus(&editor.focus_handle, cx);
+                                editor.close_text_menu_popup(cx);
+                                editor.turn_into(kind, cx);
+                            },
+                        ));
+                        self.with_menu_hover(button, ("text-menu-kind", line_index), cx)
+                            .into_any_element()
                     })
                     .collect();
                 let below_button = theme::TEXT_MENU_PADDING + theme::MENU_BUTTON_HEIGHT + gap;
@@ -475,8 +493,10 @@ impl Editor {
                 .on_click(cx.listener(|editor, _, window, cx| {
                     window.focus(&editor.focus_handle, cx);
                     editor.put_date_over_selection(cx);
-                }))
-                .into_any_element();
+                }));
+                let date = self
+                    .with_menu_hover(date, ("text-menu-date", 0), cx)
+                    .into_any_element();
                 let left = menu_origin.x + px(theme::TEXT_MENU_WIDTH - theme::MENU_WIDTH);
                 let top = menu_origin.y + px(theme::TEXT_MENU_HEIGHT + gap);
                 (vec![date], point(left, top))
@@ -487,6 +507,7 @@ impl Editor {
             menu::fit_in_window_height(wanted_origin.y, height, window.viewport_size().height);
         let panel = menu::panel("text-menu-popup")
             .debug_selector(|| "text-menu-popup".to_string())
+            .child(self.popover_layers())
             .when_some(cut_height, |panel, height| {
                 panel.max_h(height).overflow_y_scroll()
             })
@@ -498,7 +519,10 @@ impl Editor {
             anchored()
                 .position(point(wanted_origin.x, top))
                 .snap_to_window_with_margin(px(theme::MENU_WINDOW_MARGIN))
-                .child(panel),
+                .child(menu::fade_in(
+                    ("text-menu-popup-fade", popup as usize),
+                    panel,
+                )),
         )
         .with_priority(2)
         .into_any_element()

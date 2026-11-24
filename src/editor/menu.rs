@@ -5,13 +5,21 @@
 //! Only the look lives here. Each menu (the page menu for now, then the
 //! block and text menus) decides which buttons it shows and what they do.
 //! A menu always stays inside the window: [`at_position`] slides it back
-//! in when it would overflow, keeping a small margin from the edges.
+//! in when it would overflow, keeping a small margin from the edges. It
+//! fades in when it opens ([`fade_in`]), and its buttons light up under the
+//! mouse like the sidebar's pages: at once, then fading out after the mouse
+//! leaves ([`Editor::with_menu_hover`], the editor's `menu_hover_trail`).
+
+use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, BoxShadow, CursorStyle, Deferred, Div, ElementId, MouseButton, Pixels, Point,
-    SharedString, Stateful, anchored, deferred, div, point, prelude::*, px, svg,
+    Animation, AnimationElement, AnimationExt, AnyElement, BoxShadow, Context, CursorStyle,
+    Deferred, Div, ElementId, MouseButton, Pixels, Point, SharedString, Stateful, Styled, anchored,
+    deferred, div, ease_out_quint, point, prelude::*, px, svg,
 };
 
+use super::Editor;
+use super::material::{self, PaperCorners};
 use crate::theme;
 
 /// A keyboard shortcut, as a menu shows it next to a button.
@@ -48,7 +56,8 @@ impl Shortcut {
     }
 }
 
-/// The panel of a menu. Its children are a [`title`], [`group`]s and
+/// The panel of a menu. Its first child is its material
+/// ([`Editor::popover_layers`]), then a [`title`], [`group`]s and
 /// [`separator`]s.
 pub(super) fn panel(id: impl Into<ElementId>) -> Stateful<Div> {
     div()
@@ -61,7 +70,6 @@ pub(super) fn panel(id: impl Into<ElementId>) -> Stateful<Div> {
         .flex_col()
         .items_center()
         .gap(px(theme::MENU_SECTION_GAP))
-        .bg(theme::menu_background())
         .rounded(px(theme::MENU_RADIUS))
         .shadow(vec![BoxShadow {
             color: theme::menu_shadow(),
@@ -75,6 +83,21 @@ pub(super) fn panel(id: impl Into<ElementId>) -> Stateful<Div> {
         .text_size(px(theme::MENU_TEXT_SIZE))
         .line_height(px(theme::MENU_LINE_HEIGHT))
         .text_color(theme::text())
+}
+
+/// What a menu button is known by in the hover trail: its menu, and its
+/// line there.
+pub(super) type MenuButtonKey = (&'static str, usize);
+
+/// Makes a menu (or a sub-menu) fade in when it appears. `id` must stay the
+/// same while it is open, and differ between menus shown together.
+pub(super) fn fade_in<Panel: IntoElement + Styled + 'static>(
+    id: impl Into<ElementId>,
+    panel: Panel,
+) -> AnimationElement<Panel> {
+    let fade =
+        Animation::new(Duration::from_millis(theme::MENU_FADE_IN_MS)).with_easing(ease_out_quint());
+    panel.with_animation(id, fade, |panel, shown| panel.opacity(shown))
 }
 
 /// Opens `menu` at `position` (in the window), above everything else.
@@ -136,7 +159,8 @@ pub(super) fn separator() -> Div {
 }
 
 /// A button the user can click: the caller adds what it does with
-/// `on_click`. A press on it never reaches what is under the menu.
+/// `on_click`, and its hover with [`Editor::with_menu_hover`]. A press on it
+/// never reaches what is under the menu.
 pub(super) fn button(
     id: impl Into<ElementId>,
     icon_path: &'static str,
@@ -146,7 +170,6 @@ pub(super) fn button(
     button_content(icon_path, label, shortcut)
         .id(id)
         .cursor(CursorStyle::PointingHand)
-        .hover(|style| style.bg(theme::hover()))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
@@ -238,6 +261,75 @@ pub(super) fn fit_in_window_height(
         return (margin, Some(available));
     }
     (top.min(window_height - margin - height).max(margin), None)
+}
+
+impl Editor {
+    /// How lit a menu button is by the mouse: 1 under it, then fading.
+    pub(super) fn menu_hover_amount(&self, key: MenuButtonKey) -> f32 {
+        self.menu_hover_trail.amount(key, Instant::now())
+    }
+
+    /// The mouse entered or left a menu button.
+    pub(super) fn hover_menu_button(
+        &mut self,
+        key: MenuButtonKey,
+        is_hovered: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.menu_hover_trail.hover(key, is_hovered, Instant::now());
+        cx.notify();
+    }
+
+    /// Gives a menu button the hover of the sidebar's pages. For a button
+    /// that needs its own `on_hover`, call [`Self::hover_menu_button`] from
+    /// it and draw [`Self::menu_hover_amount`] instead.
+    pub(super) fn with_menu_hover(
+        &self,
+        button: Stateful<Div>,
+        key: MenuButtonKey,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let hover_amount = self.menu_hover_amount(key);
+        button
+            .when(hover_amount > 0., |button| {
+                button.bg(theme::hover().opacity(hover_amount))
+            })
+            .on_hover(cx.listener(move |editor, is_hovered: &bool, _, cx| {
+                editor.hover_menu_button(key, *is_hovered, cx);
+            }))
+    }
+
+    /// The material of a menu (Figma "Material/Light/Popover"), filling its
+    /// parent, under its content: what is under the menu, blurred by 20 px,
+    /// behind white at 80 %. GPUI can't blur what is drawn under an element,
+    /// so the page is drawn again, softened, the way the floating sidebar
+    /// does it; unlike the sidebar, a menu has no tint, sheen or grain.
+    pub(super) fn popover_layers(&self) -> Div {
+        let corners = PaperCorners::Rounded(theme::MENU_RADIUS);
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .overflow_hidden()
+            .rounded(px(theme::MENU_RADIUS))
+            .bg(theme::background())
+            .when_some(self.cover_under_paper(), |popover, cover| {
+                popover.child(material::blurred_cover(cover, corners))
+            })
+            .child(material::blurred_page_content(
+                self.block_layouts.clone(),
+                self.page_link_smudges.clone(),
+                corners,
+            ))
+            .child(
+                div()
+                    .absolute()
+                    .size_full()
+                    .rounded(px(theme::MENU_RADIUS))
+                    .bg(theme::menu_popover_tint()),
+            )
+    }
 }
 
 #[cfg(test)]
