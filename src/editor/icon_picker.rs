@@ -501,15 +501,13 @@ impl Editor {
     }
 
     /// The page's icon above its title, a click on it opening the picker;
-    /// without an icon, "Add icon", shown while the mouse is over the title.
-    pub(super) fn render_page_header_icon(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// `None` without one ("Add icon" is in `page_cover`'s header actions).
+    pub(super) fn render_page_header_icon(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let page_id = self.history.current_page();
         let info = self.workspace.info(page_id);
-        let opens_picker = cx.listener(move |editor, _: &gpui::ClickEvent, window, cx| {
-            editor.open_icon_picker(page_id, window.mouse_position(), cx);
-        });
-        if info.is_some_and(|info| info.icon.is_some()) {
-            return div()
+        info.and_then(|info| info.icon.as_ref())?;
+        Some(
+            div()
                 .id("page-icon")
                 .w(px(theme::PAGE_ICON_BOX))
                 .h(px(theme::PAGE_ICON_LINE_HEIGHT))
@@ -524,28 +522,11 @@ impl Editor {
                 .hover(|style| style.bg(theme::hover()))
                 .child(displayed_icon(info))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(opens_picker)
-                .into_any_element();
-        }
-        div()
-            .id("add-page-icon")
-            .debug_selector(|| "add-page-icon".to_string())
-            .absolute()
-            .top(px(theme::ADD_ICON_TOP))
-            .left_0()
-            .px(px(6.))
-            .py(px(2.))
-            .rounded(px(4.))
-            .text_size(px(14.))
-            .text_color(theme::text_muted())
-            .cursor(CursorStyle::PointingHand)
-            .opacity(0.)
-            .group_hover(PAGE_HEADER_GROUP, |style| style.opacity(1.))
-            .hover(|style| style.bg(theme::hover()))
-            .child("Add icon")
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(opens_picker)
-            .into_any_element()
+                .on_click(cx.listener(move |editor, _, window, cx| {
+                    editor.open_icon_picker(page_id, window.mouse_position(), cx);
+                }))
+                .into_any_element(),
+        )
     }
 }
 
@@ -564,7 +545,8 @@ fn render_category_bar(label: &'static str) -> AnyElement {
         .into_any_element()
 }
 
-/// The hover group of the page's title area: hovering it shows "Add icon".
+/// The hover group of the page's title area: hovering it shows "Add icon"
+/// and "Add cover".
 pub(super) const PAGE_HEADER_GROUP: &str = "page-header";
 
 #[cfg(test)]

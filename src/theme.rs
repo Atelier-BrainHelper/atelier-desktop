@@ -397,6 +397,8 @@ pub const ICON_PICKER_CELL: f32 = 34.;
 pub const ICON_PICKER_GLYPH: f32 = 20.;
 /// Height of the scrolling grid of the icon picker.
 pub const ICON_PICKER_LIST_HEIGHT: f32 = 272.;
+/// Height of a page's cover image.
+pub const PAGE_COVER_HEIGHT: f32 = 220.;
 /// Size of the icon above a page's title.
 pub const PAGE_ICON_SIZE: f32 = 64.;
 /// Height of the line holding the icon above a page's title.

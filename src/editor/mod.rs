@@ -34,6 +34,7 @@
 //! - `sidebar_keyboard`: the keyboard in the tree (arrows, copy, paste,
 //!   duplicate);
 //! - `sidebar_drag`: reorganizing the tree of pages by dragging them;
+//! - `page_cover`: a page's cover image;
 //! - `settings`: the Settings panel (Cmd+,), the workspace's settings;
 //! - `trash`: the trash panel, the bar of a trashed page, and the
 //!   confirmation before deleting for good;
@@ -61,6 +62,7 @@ mod link_editor;
 mod material;
 mod mentions;
 mod notice;
+mod page_cover;
 mod property_menu;
 mod settings;
 mod sidebar;
@@ -76,17 +78,18 @@ mod text_styles;
 mod trash;
 
 use std::{
-    cell::RefCell,
-    collections::HashSet,
+    cell::{Cell, RefCell},
+    collections::{HashMap, HashSet},
     ops::Range,
     rc::Rc,
     time::{Duration, Instant},
 };
 
 use atelier_core::{
-    Block, BlockId, BlockKind, CalendarDate, Caret, DocumentId, DocumentKind, EditKind, Page,
-    PageCaret, PageDeletion, PageIcon, TextMark, TextStyle, Workspace, blocks_from_markdown,
-    decode_blocks, next_boundary, next_word_end, previous_boundary, previous_word_start,
+    AssetId, Block, BlockId, BlockKind, CalendarDate, Caret, DocumentId, DocumentKind, EditKind,
+    Page, PageCaret, PageCover, PageDeletion, PageIcon, TextMark, TextStyle, Workspace,
+    blocks_from_markdown, decode_blocks, next_boundary, next_word_end, previous_boundary,
+    previous_word_start,
 };
 use gpui::{
     Action, AnyElement, App, Bounds, BoxShadow, ClipboardItem, Context, CursorStyle,
@@ -469,9 +472,9 @@ pub struct Editor {
     settings_panel: Option<SettingsPanel>,
     /// The icon picker, when open: its search then receives the keyboard.
     icon_picker: Option<IconPicker>,
-    /// The icon of the open page at the last frame: the title's row changes
-    /// height when it appears or goes.
-    listed_icon: Option<PageIcon>,
+    /// The icon and cover of the open page at the last frame: the title's
+    /// row changes height when one appears or goes.
+    listed_header: (Option<PageIcon>, Option<PageCover>),
     /// A page pressed or dragged in the sidebar.
     sidebar_drag: Option<SidebarDrag>,
     /// Whether the last press on a sidebar row became a drag: its click
@@ -481,6 +484,12 @@ pub struct Editor {
     sidebar_row_bounds: SidebarRowsBounds,
     /// The sidebar row the keyboard acts on, after a click on it.
     sidebar_keyboard_page: Option<DocumentId>,
+    /// Cover images decoded for drawing, by asset.
+    cover_images: HashMap<AssetId, page_cover::CoverImage>,
+    /// The open page's cover being repositioned, if any.
+    cover_reposition: Option<page_cover::CoverReposition>,
+    /// The width of the cover's frame at the last frame.
+    cover_frame_width: Rc<Cell<Pixels>>,
     /// The page last copied from the sidebar (Cmd+C).
     copied_sidebar_page: Option<DocumentId>,
     /// The color tinting the app's paper, chosen in the Settings panel.
@@ -656,11 +665,14 @@ impl Editor {
             date_editor: None,
             settings_panel: None,
             icon_picker: None,
-            listed_icon: None,
+            listed_header: (None, None),
             sidebar_drag: None,
             sidebar_press_dragged: false,
             sidebar_row_bounds: Rc::default(),
             sidebar_keyboard_page: None,
+            cover_images: HashMap::new(),
+            cover_reposition: None,
+            cover_frame_width: Rc::default(),
             copied_sidebar_page: None,
             paper_color: theme::PaperColor::default(),
             preferences_file: None,
@@ -1340,6 +1352,7 @@ impl Editor {
             return self.field_escape(cx);
         }
         if self.cancel_sidebar_drag(cx)
+            || self.cancel_cover_reposition(cx)
             || self.leave_sidebar_keyboard(cx)
             || self.cancel_block_drag(cx)
             || self.close_block_menu(cx)
@@ -1958,6 +1971,9 @@ impl Editor {
         if self.follow_pending_marquee(event.position, button_is_held, cx) {
             return;
         }
+        if button_is_held && self.drag_cover(event.position.y, cx) {
+            return;
+        }
         if self.has_sidebar_drag() {
             if button_is_held {
                 self.update_sidebar_drag(event.position, cx);
@@ -1991,6 +2007,7 @@ impl Editor {
     /// blocks.
     fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.is_selecting = false;
+        self.release_cover();
         self.finish_sidebar_drag(cx);
         self.finish_block_drag(cx);
         self.finish_marquee(cx);
@@ -2051,9 +2068,9 @@ impl Editor {
             self.workspace.open_database(page_id);
         }
         let new_items = self.list_items();
-        let open_icon = self.page().icon.clone();
-        let icon_changed = open_icon != self.listed_icon;
-        self.listed_icon = open_icon;
+        let open_header = (self.page().icon.clone(), self.page().cover);
+        let icon_changed = open_header != self.listed_header;
+        self.listed_header = open_header;
 
         if self.listed_page != page_id || self.block_list.item_count() == 0 {
             self.listed_page = page_id;
@@ -2198,6 +2215,30 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let content = self.render_list_item_content(item_index, window, cx);
+        // The cover spans the whole width above the title's row.
+        match (item_index == 0)
+            .then(|| self.render_page_cover(cx))
+            .flatten()
+        {
+            Some(cover) => div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(cover)
+                .child(content)
+                .into_any_element(),
+            None => content,
+        }
+    }
+
+    /// One item of the page's list, without the cover.
+    fn render_list_item_content(
+        &mut self,
+        item_index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let block_count = self.page().blocks.len();
         // A block hidden in a closed toggle stays in the list, with no
         // height: list positions keep matching block positions.
@@ -2254,11 +2295,14 @@ impl Editor {
                 )
                 .into_any_element();
             if item_index == 0 {
-                div()
+                let header = div()
+                    .id("page-header")
                     .pt(px(PAGE_TOP_PADDING))
                     .relative()
-                    .group(PAGE_HEADER_GROUP)
-                    .child(self.render_page_header_icon(cx))
+                    .group(PAGE_HEADER_GROUP);
+                self.accept_cover_drops(header, cx)
+                    .children(self.render_page_header_actions(cx))
+                    .children(self.render_page_header_icon(cx))
                     .child(block_element)
                     .children(self.render_page_properties(cx))
                     .into_any_element()

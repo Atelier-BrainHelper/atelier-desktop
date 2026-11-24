@@ -10,8 +10,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use atelier_core::{
-    Block, BlockKind, Caret, DocumentId, MemoryPageStore, PageFormatError, PagePropertiesValues,
-    PageStore, StoreChanges, StoreError, StoredDocument, Workspace, WorkspaceSettings,
+    AssetId, Block, BlockKind, Caret, DocumentId, MemoryPageStore, PageFormatError,
+    PagePropertiesValues, PageStore, StoreChanges, StoreError, StoredDocument, Workspace,
+    WorkspaceSettings,
 };
 use gpui::{Entity, Pixels, Point, TestAppContext, VisualTestContext, point, px};
 
@@ -187,6 +188,10 @@ impl PageStore for StoreWithOldPages {
 
     fn load_settings(&self) -> Result<Option<WorkspaceSettings>, StoreError> {
         self.pages.borrow().load_settings()
+    }
+
+    fn load_asset(&self, asset_id: AssetId) -> Result<Option<Vec<u8>>, StoreError> {
+        self.pages.borrow().load_asset(asset_id)
     }
 
     fn save_changes(&mut self, changes: &StoreChanges<'_>) -> Result<(), StoreError> {
