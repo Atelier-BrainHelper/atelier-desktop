@@ -119,6 +119,11 @@ pub fn ready_to_show(mut workspace: Workspace) -> Result<(Workspace, DocumentId)
             .save_changes()
             .map_err(|error| error.to_string())?;
     }
+    // Images no page uses any more: nothing can be undone yet, so they can
+    // go. A failure only leaves them in the database until next time.
+    if let Err(error) = workspace.remove_unused_images() {
+        eprintln!("[startup] unused images were kept: {error}");
+    }
     // The first top-level page that can be read: pages saved by an older
     // prototype can't (ADR 0009), and the editor needs a page to show.
     let top_level_pages = workspace.root_documents().to_vec();

@@ -194,6 +194,10 @@ impl PageStore for StoreWithOldPages {
         self.pages.borrow().load_asset(asset_id)
     }
 
+    fn remove_assets_except(&mut self, kept: &[AssetId]) -> Result<usize, StoreError> {
+        self.pages.borrow_mut().remove_assets_except(kept)
+    }
+
     fn save_changes(&mut self, changes: &StoreChanges<'_>) -> Result<(), StoreError> {
         self.pages.borrow_mut().save_changes(changes)
     }
