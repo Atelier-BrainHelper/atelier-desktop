@@ -103,7 +103,7 @@ use gpui::{
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, ScrollHandle,
     SharedString, StrikethroughStyle, StyledText, Task, TextLayout, TextRun, UTF16Selection,
     UnderlineStyle, Window, actions, anchored, canvas, deferred, div, fill, font, list, point,
-    prelude::*, px, size,
+    prelude::*, px, size, svg,
 };
 
 use crate::navigation::NavigationHistory;
@@ -2320,7 +2320,9 @@ impl Editor {
                                     .absolute()
                                     .top(highlight_top)
                                     .bottom_0()
-                                    .left_0()
+                                    // A little room left of the text, so it
+                                    // doesn't touch the highlight's edge.
+                                    .left(px(-theme::BLOCK_SELECTION_PADDING_LEFT))
                                     .right_0()
                                     .rounded(px(4.))
                                     .bg(theme::block_selection()),
@@ -2457,19 +2459,34 @@ impl Editor {
             .id(("drag-handle", block_index))
             .absolute()
             .top(top)
-            .left(px(-theme::DRAG_HANDLE_WIDTH - 4.))
+            .left(px(-theme::DRAG_HANDLE_WIDTH - theme::DRAG_HANDLE_GAP))
             .w(px(theme::DRAG_HANDLE_WIDTH))
             .h(px(theme::DRAG_HANDLE_HEIGHT))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(4.))
-            .text_color(theme::placeholder())
+            .rounded(px(theme::DRAG_HANDLE_RADIUS))
+            .bg(theme::drag_handle_background())
             .cursor(CursorStyle::OpenHand)
             .opacity(0.)
             .group_hover(DRAG_HANDLE_GROUP, |handle| handle.opacity(1.))
-            .hover(|handle| handle.bg(theme::hover()))
-            .child("⋮⋮")
+            // Lifted under the mouse; held (pressed or dragging blocks), it
+            // lies flat again, as a real object would.
+            .when(self.block_drag.is_none(), |handle| {
+                handle.hover(|handle| {
+                    handle.shadow(vec![BoxShadow {
+                        color: theme::drag_handle_shadow(),
+                        offset: point(px(0.), px(theme::DRAG_HANDLE_SHADOW_OFFSET)),
+                        blur_radius: px(theme::DRAG_HANDLE_SHADOW_BLUR),
+                        spread_radius: px(0.),
+                        inset: false,
+                    }])
+                })
+            })
+            .active(|handle| handle.shadow(Vec::new()))
+            .child(
+                svg()
+                    .path("icons/drag-handle.svg")
+                    .size_full()
+                    .text_color(theme::drag_handle_dots()),
+            )
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |editor, event: &MouseDownEvent, window, cx| {

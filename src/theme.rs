@@ -622,6 +622,8 @@ pub const PAGE_SIDE_PADDING: f32 = 24.;
 
 /// The least space between the highlights of two selected blocks.
 pub const BLOCK_SELECTION_MIN_GAP: f32 = 2.;
+/// How far a selected block's highlight reaches left of its text.
+pub const BLOCK_SELECTION_PADDING_LEFT: f32 = 6.;
 
 /// Width of a menu (Figma "Menu").
 pub const MENU_WIDTH: f32 = 230.;
@@ -703,9 +705,35 @@ pub const MENU_WINDOW_MARGIN: f32 = 8.;
 /// file: a proposal to validate.
 pub const MENU_DISABLED_OPACITY: f32 = 0.4;
 
+/// The ⋮⋮ handle's frame: white at 80 %.
+pub fn drag_handle_background() -> Hsla {
+    rgba(0xffffffcc).into()
+}
+
+/// The ⋮⋮ handle's dots: the text color at 24 %.
+pub fn drag_handle_dots() -> Hsla {
+    rgba(0x37352f3d).into()
+}
+
+/// The shadow under the ⋮⋮ handle, while the mouse is on it. Not in the
+/// Figma file: a proposal to validate.
+pub fn drag_handle_shadow() -> Hsla {
+    rgba(0x0000001f).into()
+}
+
+/// Rounding of the ⋮⋮ handle's frame.
+pub const DRAG_HANDLE_RADIUS: f32 = 4.;
+/// The shadow under the ⋮⋮ handle while the mouse is on it.
+pub const DRAG_HANDLE_SHADOW_OFFSET: f32 = 1.;
+pub const DRAG_HANDLE_SHADOW_BLUR: f32 = 4.;
+
 /// Size of the ⋮⋮ handle that drags a block, in the margin left of it.
-pub const DRAG_HANDLE_WIDTH: f32 = 19.;
-pub const DRAG_HANDLE_HEIGHT: f32 = 26.;
+pub const DRAG_HANDLE_WIDTH: f32 = 20.;
+pub const DRAG_HANDLE_HEIGHT: f32 = 28.;
+/// Space between the ⋮⋮ handle and its block's text: more than the
+/// selected block's highlight reaches (`BLOCK_SELECTION_PADDING_LEFT`), so
+/// the handle never covers it.
+pub const DRAG_HANDLE_GAP: f32 = 8.;
 
 /// Typography of one block type.
 pub struct BlockMetrics {

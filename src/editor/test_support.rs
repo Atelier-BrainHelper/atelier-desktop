@@ -111,7 +111,7 @@ pub(super) fn handle_of_block(
             column_left + px(theme::PAGE_SIDE_PADDING + theme::INDENT_WIDTH * block.depth as f32);
         let metrics = theme::metrics(block.kind);
         point(
-            block_left - px(theme::DRAG_HANDLE_WIDTH / 2. + 4.),
+            block_left - px(theme::DRAG_HANDLE_WIDTH / 2. + theme::DRAG_HANDLE_GAP),
             row.top() + metrics.space_above + metrics.line_height / 2.,
         )
     })
