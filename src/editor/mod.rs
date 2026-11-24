@@ -2052,7 +2052,17 @@ impl Editor {
             if self.drag_across_blocks(event.position.y, cx) {
                 return;
             }
-            let offset = self.offset_at_position(self.caret.block, event.position);
+            let caret_block = self.caret.block;
+            // Below the title, a drag that started there selects to its end.
+            let below_the_title = caret_block == 0
+                && self
+                    .block_layout(0)
+                    .is_some_and(|title| event.position.y > title.bounds().bottom());
+            let offset = if below_the_title {
+                self.page().blocks[0].text.len()
+            } else {
+                self.offset_at_position(caret_block, event.position)
+            };
             if offset != self.caret.offset {
                 self.select_to(offset, cx);
             }

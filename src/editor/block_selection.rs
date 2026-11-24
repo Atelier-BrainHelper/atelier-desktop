@@ -351,8 +351,16 @@ impl Editor {
     /// the block where the drag started, the drag selects blocks instead of
     /// text; back in that block, it selects text again. Returns `true` when
     /// blocks are selected.
+    ///
+    /// A drag that started in the title stays in its text, as in a field:
+    /// the title is never a selected block, so leaving it used to jump to
+    /// the first block at once. Blocks are selected with the rectangle
+    /// instead, from the margin or any empty part of the page.
     pub(super) fn drag_across_blocks(&mut self, mouse_y: Pixels, cx: &mut Context<Self>) -> bool {
         let start_block = self.caret.block;
+        if start_block == 0 {
+            return false;
+        }
         let Some(hovered_block) = self.block_at_y(mouse_y) else {
             return self.block_selection.is_some();
         };
@@ -922,6 +930,28 @@ mod tests {
                     anchor: 3,
                     focus: 4
                 })
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn a_drag_from_the_title_selects_its_text_and_never_jumps_to_blocks(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(4, 0));
+        let in_title = point_in_block(&editor, 0, 0., cx);
+        cx.simulate_mouse_down(in_title, MouseButton::Left, Modifiers::none());
+        for step in 1..12 {
+            let lower = gpui::point(in_title.x, in_title.y + gpui::px(step as f32 * 10.));
+            cx.simulate_mouse_move(lower, MouseButton::Left, Modifiers::none());
+            editor.read_with(cx, |editor, _| {
+                assert_eq!(editor.selected_group(), None, "no block, {step} steps down");
+            });
+        }
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.caret.block, 0, "still in the title");
+            assert_eq!(
+                editor.selected_range(),
+                0..1,
+                "the title's text, to its end"
             );
         });
     }
