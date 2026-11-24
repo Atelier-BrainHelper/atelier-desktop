@@ -78,6 +78,7 @@ mod table;
 #[cfg(test)]
 pub(crate) mod test_support;
 mod text_field;
+mod text_menu;
 mod text_styles;
 mod trash;
 
@@ -124,6 +125,7 @@ use sidebar_drag::{SidebarDrag, SidebarRowsBounds};
 use sidebar_folds::SidebarFolds;
 use sidebar_motion::SidebarMotion;
 use text_field::FieldKey;
+use text_menu::TextMenuPopup;
 use trash::Confirmation;
 
 actions!(
@@ -542,6 +544,11 @@ pub struct Editor {
     /// The page menu (right-click on a page in the sidebar, or its "…"
     /// button), when open.
     page_menu: Option<PageMenu>,
+    /// The small menu opened from the text menu (block types, "Date"), if
+    /// any.
+    text_menu_popup: Option<TextMenuPopup>,
+    /// Where the selected text was drawn, for the text menu.
+    text_menu_place: text_menu::TextMenuPlace,
     /// Whether the "Private" section of the sidebar shows its pages.
     private_section_open: bool,
     /// How far the sidebar's list is scrolled.
@@ -707,6 +714,8 @@ impl Editor {
             table_scroll_x: px(0.),
             hidden_blocks: Vec::new(),
             page_menu: None,
+            text_menu_popup: None,
+            text_menu_place: Rc::default(),
             private_section_open: true,
             sidebar_scroll: ScrollHandle::new(),
             sidebar_folds: SidebarFolds::default(),
@@ -1381,6 +1390,7 @@ impl Editor {
             || self.leave_sidebar_keyboard(cx)
             || self.cancel_block_drag(cx)
             || self.close_block_menu(cx)
+            || self.close_text_menu_popup(cx)
             || self.finish_marquee(cx)
             || self.cancel_confirmation(cx)
             || self.close_trash_panel(cx)
@@ -3501,6 +3511,7 @@ impl Render for Editor {
             .children(self.render_marquee())
             .children(self.render_block_menu(window, cx))
             .children(self.render_page_menu(cx))
+            .children(self.render_text_menu(window, cx))
             .children(self.render_link_editor(cx))
             .children(self.render_equation_editor(cx))
             .children(self.render_date_editor(cx))

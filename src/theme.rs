@@ -674,6 +674,29 @@ pub const BLOCK_MENU_TITLE_PADDING_X: f32 = 8.;
 pub const SUBMENU_GAP: f32 = 4.;
 /// Height of a menu's title (its text and padding).
 pub const MENU_TITLE_HEIGHT: f32 = MENU_LINE_HEIGHT + 2. * MENU_TITLE_PADDING_Y;
+/// The text menu (Figma "Text Edit Menu"), over selected text.
+pub const TEXT_MENU_WIDTH: f32 = 261.;
+pub const TEXT_MENU_PADDING: f32 = 12.;
+/// Space between the block type button, the line under it and the grid.
+pub const TEXT_MENU_GAP: f32 = 8.;
+/// The grid of styles: two rows of five buttons.
+pub const TEXT_MENU_GRID_COLUMNS: usize = 5;
+pub const TEXT_MENU_GRID_ROW_HEIGHT: f32 = 40.;
+pub const TEXT_MENU_GRID_ROW_GAP: f32 = 1.;
+pub const TEXT_MENU_GRID_ICON_SIZE: f32 = 20.;
+pub const TEXT_MENU_GRID_BUTTON_RADIUS: f32 = 8.;
+/// The framed "A" of the color button.
+pub const TEXT_MENU_COLOR_BOX_SIZE: f32 = 24.;
+pub const TEXT_MENU_COLOR_BOX_RADIUS: f32 = 6.;
+/// Space between the text menu and the selected text.
+pub const TEXT_MENU_OFFSET: f32 = 8.;
+/// Height of the whole text menu.
+pub const TEXT_MENU_HEIGHT: f32 = 2. * TEXT_MENU_PADDING
+    + MENU_BUTTON_HEIGHT
+    + 2. * TEXT_MENU_GAP
+    + 1.
+    + 2. * TEXT_MENU_GRID_ROW_HEIGHT
+    + TEXT_MENU_GRID_ROW_GAP;
 /// Space kept between a menu and the window's edges.
 pub const MENU_WINDOW_MARGIN: f32 = 8.;
 /// How visible a button is when it can't be used yet. Not in the Figma

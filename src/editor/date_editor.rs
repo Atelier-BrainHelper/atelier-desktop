@@ -7,8 +7,14 @@
 //! field, what the typed text means (`Nov 20 at 9:00 AM`) or that it
 //! isn't a date. Enter applies, an empty field removes the date, Escape
 //! cancels. Reminders (step 5b) will come into this panel.
+//!
+//! The same panel adds a new date over selected text ("Date" in the text
+//! menu): the field starts on "today", and Enter replaces the selected text
+//! with the date typed.
 
-use atelier_core::{CalendarDate, EditKind};
+use std::ops::Range;
+
+use atelier_core::{CalendarDate, Caret, EditKind};
 use gpui::{AnyElement, Context, Pixels, Point, anchored, deferred, div, prelude::*, px};
 
 use super::Editor;
@@ -26,6 +32,9 @@ pub(super) struct DateEditor {
     pub(super) field: TextField,
     /// Where the panel opens, under the date, in the window.
     position: Point<Pixels>,
+    /// For a new date: the selected text it replaces. `None` when the
+    /// panel changes a date already in the text.
+    replaced_text: Option<Range<usize>>,
 }
 
 /// What Enter does with the text of the date field.
@@ -58,6 +67,27 @@ impl Editor {
             offset,
             field: TextField::all_selected(date.to_string()),
             position,
+            replaced_text: None,
+        });
+        cx.notify();
+    }
+
+    /// "Date" in the text menu: opens the panel for a new date that will
+    /// replace `selected_range` of a block.
+    pub(super) fn open_new_date_editor(
+        &mut self,
+        block_index: usize,
+        selected_range: Range<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_fields(cx);
+        let position = self.field_position_below(block_index, selected_range.start);
+        self.date_editor = Some(DateEditor {
+            block_index,
+            offset: selected_range.start,
+            field: TextField::all_selected("today"),
+            position,
+            replaced_text: Some(selected_range),
         });
         cx.notify();
     }
@@ -88,8 +118,34 @@ impl Editor {
             return;
         };
         let (block_index, offset) = (date_editor.block_index, date_editor.offset);
+        if let Some(replaced_text) = date_editor.replaced_text {
+            return self.put_new_date(block_index, replaced_text, new_date, cx);
+        }
         self.start_undo_step(EditKind::Other);
         if let Some(caret) = self.edit_page(|page| page.set_date(block_index, offset, new_date)) {
+            self.set_caret(caret, cx);
+        }
+        cx.notify();
+    }
+
+    /// A new date replaces the selected text, as one undo step; an empty
+    /// field leaves the text as it was.
+    fn put_new_date(
+        &mut self,
+        block_index: usize,
+        replaced_text: Range<usize>,
+        new_date: Option<CalendarDate>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(new_date) = new_date else {
+            return cx.notify();
+        };
+        self.start_undo_step(EditKind::Other);
+        let caret = self.edit_page(|page| {
+            let start = page.replace_text(block_index, replaced_text, "")?;
+            page.insert_date(Caret::new(block_index, start.offset), new_date)
+        });
+        if let Some(caret) = caret {
             self.set_caret(caret, cx);
         }
         cx.notify();
