@@ -10,7 +10,20 @@ use crate::page_icons::PAGE_SYMBOLS;
 
 /// Every icon, with the path the interface asks for.
 const ICONS: &[(&str, &[u8])] = &[
+    (
+        "icons/app-window.svg",
+        include_bytes!("../assets/icons/app-window.svg"),
+    ),
+    (
+        "icons/baseline.svg",
+        include_bytes!("../assets/icons/baseline.svg"),
+    ),
     ("icons/bell.svg", include_bytes!("../assets/icons/bell.svg")),
+    ("icons/bold.svg", include_bytes!("../assets/icons/bold.svg")),
+    (
+        "icons/calendar.svg",
+        include_bytes!("../assets/icons/calendar.svg"),
+    ),
     (
         "icons/chevron-down.svg",
         include_bytes!("../assets/icons/chevron-down.svg"),
@@ -24,24 +37,134 @@ const ICONS: &[(&str, &[u8])] = &[
         include_bytes!("../assets/icons/chevron-right.svg"),
     ),
     (
+        "icons/clipboard-paste.svg",
+        include_bytes!("../assets/icons/clipboard-paste.svg"),
+    ),
+    ("icons/code.svg", include_bytes!("../assets/icons/code.svg")),
+    (
+        "icons/copy-plus.svg",
+        include_bytes!("../assets/icons/copy-plus.svg"),
+    ),
+    ("icons/copy.svg", include_bytes!("../assets/icons/copy.svg")),
+    (
         "icons/database.svg",
         include_bytes!("../assets/icons/database.svg"),
+    ),
+    (
+        "icons/ellipsis.svg",
+        include_bytes!("../assets/icons/ellipsis.svg"),
+    ),
+    (
+        "icons/file-text.svg",
+        include_bytes!("../assets/icons/file-text.svg"),
+    ),
+    (
+        "icons/folder-input.svg",
+        include_bytes!("../assets/icons/folder-input.svg"),
+    ),
+    (
+        "icons/heading-1.svg",
+        include_bytes!("../assets/icons/heading-1.svg"),
+    ),
+    (
+        "icons/heading-2.svg",
+        include_bytes!("../assets/icons/heading-2.svg"),
+    ),
+    (
+        "icons/heading-3.svg",
+        include_bytes!("../assets/icons/heading-3.svg"),
+    ),
+    (
+        "icons/heading-4.svg",
+        include_bytes!("../assets/icons/heading-4.svg"),
+    ),
+    (
+        "icons/italic.svg",
+        include_bytes!("../assets/icons/italic.svg"),
+    ),
+    ("icons/link.svg", include_bytes!("../assets/icons/link.svg")),
+    (
+        "icons/list-collapse.svg",
+        include_bytes!("../assets/icons/list-collapse.svg"),
+    ),
+    (
+        "icons/list-ordered.svg",
+        include_bytes!("../assets/icons/list-ordered.svg"),
+    ),
+    (
+        "icons/list-todo.svg",
+        include_bytes!("../assets/icons/list-todo.svg"),
+    ),
+    ("icons/list.svg", include_bytes!("../assets/icons/list.svg")),
+    (
+        "icons/message-square-text.svg",
+        include_bytes!("../assets/icons/message-square-text.svg"),
+    ),
+    (
+        "icons/minus.svg",
+        include_bytes!("../assets/icons/minus.svg"),
+    ),
+    (
+        "icons/palette.svg",
+        include_bytes!("../assets/icons/palette.svg"),
     ),
     (
         "icons/panel-left-close.svg",
         include_bytes!("../assets/icons/panel-left-close.svg"),
     ),
     (
+        "icons/pencil-line.svg",
+        include_bytes!("../assets/icons/pencil-line.svg"),
+    ),
+    (
+        "icons/pointer.svg",
+        include_bytes!("../assets/icons/pointer.svg"),
+    ),
+    (
+        "icons/quote.svg",
+        include_bytes!("../assets/icons/quote.svg"),
+    ),
+    (
+        "icons/radical.svg",
+        include_bytes!("../assets/icons/radical.svg"),
+    ),
+    (
+        "icons/remove-formatting.svg",
+        include_bytes!("../assets/icons/remove-formatting.svg"),
+    ),
+    (
+        "icons/repeat-2.svg",
+        include_bytes!("../assets/icons/repeat-2.svg"),
+    ),
+    (
         "icons/sliders-horizontal.svg",
         include_bytes!("../assets/icons/sliders-horizontal.svg"),
+    ),
+    (
+        "icons/square-arrow-out-up-right.svg",
+        include_bytes!("../assets/icons/square-arrow-out-up-right.svg"),
     ),
     (
         "icons/square-pen.svg",
         include_bytes!("../assets/icons/square-pen.svg"),
     ),
+    ("icons/star.svg", include_bytes!("../assets/icons/star.svg")),
+    (
+        "icons/strikethrough.svg",
+        include_bytes!("../assets/icons/strikethrough.svg"),
+    ),
+    (
+        "icons/trash-2.svg",
+        include_bytes!("../assets/icons/trash-2.svg"),
+    ),
     (
         "icons/trash.svg",
         include_bytes!("../assets/icons/trash.svg"),
+    ),
+    ("icons/type.svg", include_bytes!("../assets/icons/type.svg")),
+    (
+        "icons/underline.svg",
+        include_bytes!("../assets/icons/underline.svg"),
     ),
 ];
 
