@@ -156,6 +156,11 @@ pub fn menu_separator() -> Hsla {
     rgb(0xd9d9d9).into()
 }
 
+/// The search field of a menu: the text color at 8 %.
+pub fn menu_search_background() -> Hsla {
+    rgba(0x37352f14).into()
+}
+
 /// A menu's title and shortcuts: the text color at 60 %.
 pub fn menu_text_secondary() -> Hsla {
     rgba(0x37352f99).into()
@@ -654,6 +659,21 @@ pub const MENU_TITLE_PADDING_Y: f32 = 6.;
 /// Text size and line height of everything in a menu.
 pub const MENU_TEXT_SIZE: f32 = 12.;
 pub const MENU_LINE_HEIGHT: f32 = 15.;
+/// The search field at the top of a menu, and the space under it.
+pub const MENU_SEARCH_HEIGHT: f32 = 32.;
+pub const MENU_SEARCH_PADDING_X: f32 = 8.;
+pub const MENU_SEARCH_RADIUS: f32 = 4.;
+pub const MENU_SEARCH_TEXT_SIZE: f32 = 14.;
+pub const MENU_SEARCH_LINE_HEIGHT: f32 = 16.;
+pub const MENU_SEARCH_GAP: f32 = 6.;
+/// The block menu's padding, the same on every side (the page menu's is
+/// narrower left and right), and the left and right padding of its title.
+pub const BLOCK_MENU_PADDING: f32 = 8.;
+pub const BLOCK_MENU_TITLE_PADDING_X: f32 = 8.;
+/// Space between a menu and the sub-menu opened beside it.
+pub const SUBMENU_GAP: f32 = 4.;
+/// Height of a menu's title (its text and padding).
+pub const MENU_TITLE_HEIGHT: f32 = MENU_LINE_HEIGHT + 2. * MENU_TITLE_PADDING_Y;
 /// Space kept between a menu and the window's edges.
 pub const MENU_WINDOW_MARGIN: f32 = 8.;
 /// How visible a button is when it can't be used yet. Not in the Figma

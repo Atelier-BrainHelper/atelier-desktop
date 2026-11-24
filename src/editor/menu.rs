@@ -25,6 +25,8 @@ pub(super) enum Shortcut {
     Delete,
     /// A click while holding the command key: `⌘` and a hand.
     CommandClick,
+    /// Any other hint: the Markdown that types a block (`#`), or a tick.
+    Hint(&'static str),
 }
 
 impl Shortcut {
@@ -41,6 +43,7 @@ impl Shortcut {
             Shortcut::Delete if cfg!(target_os = "macos") => "⌫".to_string(),
             Shortcut::Delete => "Delete".to_string(),
             Shortcut::CommandClick => command.to_string(),
+            Shortcut::Hint(hint) => hint.to_string(),
         }
     }
 }
@@ -93,6 +96,24 @@ pub(super) fn title(text: impl Into<SharedString>) -> Div {
         .py(px(theme::MENU_TITLE_PADDING_Y))
         .text_color(theme::menu_text_secondary())
         .child(text.into())
+}
+
+/// The search field at the top of a menu: the caller draws its text in it
+/// (`TextField::render`).
+pub(super) fn search_box() -> Div {
+    div()
+        .w_full()
+        .h(px(theme::MENU_SEARCH_HEIGHT))
+        .flex_none()
+        .px(px(theme::MENU_SEARCH_PADDING_X))
+        .flex()
+        .items_center()
+        .rounded(px(theme::MENU_SEARCH_RADIUS))
+        .bg(theme::menu_search_background())
+        .overflow_hidden()
+        .font_weight(gpui::FontWeight::NORMAL)
+        .text_size(px(theme::MENU_SEARCH_TEXT_SIZE))
+        .line_height(px(theme::MENU_SEARCH_LINE_HEIGHT))
 }
 
 /// Buttons that belong together, between two [`separator`]s.
@@ -186,6 +207,37 @@ fn icon(icon_path: &'static str, size: f32) -> gpui::Svg {
         .size(px(size))
         .flex_none()
         .text_color(theme::text())
+}
+
+/// Height of `line_count` lines of a menu group.
+pub(super) fn lines_height(line_count: usize) -> f32 {
+    match line_count {
+        0 => 0.,
+        _ => {
+            line_count as f32 * theme::MENU_BUTTON_HEIGHT
+                + (line_count - 1) as f32 * theme::MENU_BUTTON_GAP
+        }
+    }
+}
+
+/// Keeps a panel `height` tall, wanted at `top`, inside the window: moved
+/// up when it would pass the bottom, never above the top margin. A panel
+/// taller than the window is cut to its height (the second value) and
+/// scrolls. Menus that open beside or under another one are placed with
+/// this rather than left to `anchored`, which would move them together:
+/// the first menu then slid under the mouse, which hovered another line
+/// and closed the second one.
+pub(super) fn fit_in_window_height(
+    top: Pixels,
+    height: Pixels,
+    window_height: Pixels,
+) -> (Pixels, Option<Pixels>) {
+    let margin = px(theme::MENU_WINDOW_MARGIN);
+    let available = window_height - margin * 2.;
+    if height > available {
+        return (margin, Some(available));
+    }
+    (top.min(window_height - margin - height).max(margin), None)
 }
 
 #[cfg(test)]

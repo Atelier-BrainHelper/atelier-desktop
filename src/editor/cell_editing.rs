@@ -115,6 +115,7 @@ impl Editor {
     /// cell, or the property menu.
     pub(super) fn has_focused_field(&self) -> bool {
         self.cell_editor.is_some()
+            || self.block_menu.is_some()
             || self.property_menu.is_some()
             || self.link_editor.is_some()
             || self.equation_editor.is_some()
@@ -126,6 +127,9 @@ impl Editor {
     /// The text field that receives typing, if any. The property menu's name
     /// only takes typing on its first page (its other pages are lists).
     fn focused_field(&self) -> Option<&TextField> {
+        if let Some(block_menu) = &self.block_menu {
+            return Some(&block_menu.search_field);
+        }
         if let Some(link_editor) = &self.link_editor {
             return Some(&link_editor.field);
         }
@@ -151,6 +155,9 @@ impl Editor {
     }
 
     fn focused_field_mut(&mut self) -> Option<&mut TextField> {
+        if let Some(block_menu) = &mut self.block_menu {
+            return Some(&mut block_menu.search_field);
+        }
         if let Some(link_editor) = &mut self.link_editor {
             return Some(&mut link_editor.field);
         }
@@ -193,12 +200,16 @@ impl Editor {
         if let Some(cell_editor) = &mut self.cell_editor {
             cell_editor.highlighted_choice = 0;
         }
+        self.restart_block_menu_highlight();
         cx.notify();
         true
     }
 
     /// Enter in a field.
     pub(super) fn field_enter(&mut self, cx: &mut Context<Self>) {
+        if self.pick_highlighted_block_menu_line(cx) {
+            return;
+        }
         if self.link_editor.is_some() {
             return self.apply_link(cx);
         }
@@ -230,13 +241,16 @@ impl Editor {
 
     /// Escape in a field: saves it and closes it.
     pub(super) fn field_escape(&mut self, cx: &mut Context<Self>) {
+        if self.block_menu.is_some() {
+            return self.escape_block_menu(cx);
+        }
         self.close_fields(cx);
     }
 
     /// Up and Down while a field has the focus: move the highlight of an
     /// options menu.
     pub(super) fn field_move_highlight(&mut self, down: bool, cx: &mut Context<Self>) {
-        if self.move_icon_highlight(down, cx) {
+        if self.move_icon_highlight(down, cx) || self.move_block_menu_highlight(down, cx) {
             return;
         }
         let choice_count = self.option_choices().len();
@@ -292,6 +306,7 @@ impl Editor {
         if let Some(cell_editor) = &mut self.cell_editor {
             cell_editor.highlighted_choice = 0;
         }
+        self.restart_block_menu_highlight();
         cx.notify();
     }
 
@@ -299,6 +314,7 @@ impl Editor {
     /// Called before anything that leaves them (another page, undo, a click
     /// in the page).
     pub(super) fn close_fields(&mut self, cx: &mut Context<Self>) {
+        self.close_block_menu(cx);
         self.close_link_editor(cx);
         self.close_equation_editor(cx);
         self.close_date_editor(cx);
@@ -522,6 +538,7 @@ impl Editor {
             cell_editor.field.clear();
             cell_editor.highlighted_choice = 0;
         }
+        self.restart_block_menu_highlight();
     }
 
     /// Backspace in an empty options filter: removes the last chosen

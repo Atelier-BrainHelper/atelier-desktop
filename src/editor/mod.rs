@@ -965,8 +965,8 @@ impl Editor {
     // Each method below runs when the matching shortcut is pressed.
 
     fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
-        if self.field_key(FieldKey::Left, cx)
-            || self.switch_block_menu_page(false, cx)
+        if self.switch_block_menu_page(false, cx)
+            || self.field_key(FieldKey::Left, cx)
             || self.fold_in_sidebar(cx)
         {
             return;
@@ -984,8 +984,8 @@ impl Editor {
     }
 
     fn right(&mut self, _: &Right, _: &mut Window, cx: &mut Context<Self>) {
-        if self.field_key(FieldKey::Right, cx)
-            || self.switch_block_menu_page(true, cx)
+        if self.switch_block_menu_page(true, cx)
+            || self.field_key(FieldKey::Right, cx)
             || self.unfold_in_sidebar(cx)
         {
             return;
@@ -1435,6 +1435,13 @@ impl Editor {
         if self.has_focused_field() {
             return self.field_paste(cx);
         }
+        self.paste_clipboard(cx);
+    }
+
+    /// Cmd+V, or "Paste" in the block menu: what the clipboard holds goes
+    /// to the sidebar's tree, over the selected text, or after the cursor's
+    /// block (after the selected blocks, when some are).
+    pub(super) fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
         if self.paste_sidebar_page(cx) {
             return;
         }
@@ -3492,7 +3499,7 @@ impl Render for Editor {
             )
             .child(self.render_sidebar(window, cx))
             .children(self.render_marquee())
-            .children(self.render_block_menu(cx))
+            .children(self.render_block_menu(window, cx))
             .children(self.render_page_menu(cx))
             .children(self.render_link_editor(cx))
             .children(self.render_equation_editor(cx))
