@@ -1,5 +1,7 @@
-//! The look of the app's background and of the floating sidebar (ADR 0015):
-//! a dotted, lightly textured sheet, and a frosted panel with a fine grain.
+//! The look of the app's background and of the paper (ADR 0015): a dotted,
+//! lightly textured sheet, and a frosted panel with a fine grain, used by the
+//! floating sidebar and by the top bar once the page scrolls under it. Every
+//! setting of this look is in `theme` (the paper material section).
 //!
 //! GPUI can't blur what is drawn under an element, so the sidebar recreates
 //! it: each line of text under the panel is drawn again as a soft Gaussian
@@ -8,7 +10,7 @@
 //! thing. The grain is one seamless tile shipped with the app.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::HashMap,
     rc::Rc,
     sync::{Arc, LazyLock},
@@ -24,25 +26,6 @@ use super::BlockLayouts;
 use super::emoji_colors::emoji_color;
 use crate::theme;
 
-/// The grain's size on screen. The file holds twice the pixels, for Retina.
-const GRAIN_TILE_SIZE: f32 = 256.;
-const DOT_DIAMETER: f32 = 1.7;
-/// How much of a line's height its smudge covers: letters don't fill it.
-const SMUDGE_HEIGHT_SHARE: f32 = 0.62;
-/// Smudges fade out this close to the panel's top and bottom: GPUI clips to
-/// square corners, which would otherwise show at the rounded ones.
-const SMUDGE_EDGE_FADE: f32 = 26.;
-/// How much of a line's height an emoji's patch covers.
-const EMOJI_SMUDGE_SHARE: f32 = 0.9;
-/// How strong an emoji's color is, before the sidebar's tint covers it.
-const EMOJI_GHOST: f32 = 1.;
-/// How strong an emoji's color is over the sidebar's tint.
-const EMOJI_GLOW: f32 = 0.3;
-/// The height of the fade at a scrolling edge.
-const SCROLL_FADE_HEIGHT: f32 = 28.;
-/// How many pixels must be hidden for that fade to reach full strength.
-const SCROLL_FADE_RAMP: f32 = 24.;
-const SCROLL_FADE_BANDS: usize = 7;
 /// How far from its smudge the shape casting it sits: only the shadow shows.
 const SMUDGE_CASTER_OFFSET: f32 = 6000.;
 
@@ -69,16 +52,22 @@ pub(super) fn app_background(page_left: f32) -> impl IntoElement {
             let last_x =
                 (page_left + theme::PAGE_CORNER_RADIUS).min(width - theme::DOT_EDGE_MARGIN);
             let last_y = height - theme::DOT_EDGE_MARGIN;
-            let dot_size = size(px(DOT_DIAMETER), px(DOT_DIAMETER));
+            let dot_size = size(
+                px(theme::BACKGROUND_DOT_DIAMETER),
+                px(theme::BACKGROUND_DOT_DIAMETER),
+            );
             let mut dot_y = theme::DOT_ORIGIN;
             while dot_y <= last_y {
                 let mut dot_x = theme::DOT_ORIGIN;
                 while dot_x <= last_x {
                     let origin = bounds.origin
-                        + point(px(dot_x - DOT_DIAMETER / 2.), px(dot_y - DOT_DIAMETER / 2.));
+                        + point(
+                            px(dot_x - theme::BACKGROUND_DOT_DIAMETER / 2.),
+                            px(dot_y - theme::BACKGROUND_DOT_DIAMETER / 2.),
+                        );
                     window.paint_quad(
                         fill(Bounds::new(origin, dot_size), theme::background_dot())
-                            .corner_radii(px(DOT_DIAMETER / 2.)),
+                            .corner_radii(px(theme::BACKGROUND_DOT_DIAMETER / 2.)),
                     );
                     dot_x += theme::DOT_PITCH;
                 }
@@ -87,12 +76,16 @@ pub(super) fn app_background(page_left: f32) -> impl IntoElement {
         },
     )
     .absolute()
+    .top_0()
+    .left_0()
     .size_full();
     div()
         .absolute()
+        .top_0()
+        .left_0()
         .size_full()
         .child(dots)
-        .child(paper_grain(0., theme::BACKGROUND_GRAIN))
+        .child(paper_grain(PaperCorners::Square, theme::BACKGROUND_GRAIN))
 }
 
 /// How a scrolling area fades at its edges, so that its content seems to
@@ -150,7 +143,7 @@ pub(super) fn scroll_fades(
 
 /// How strong an edge's fade is: it grows over the first pixels scrolled.
 fn fade_strength(hidden_distance: Pixels) -> f32 {
-    (f32::from(hidden_distance) / SCROLL_FADE_RAMP).clamp(0., 1.)
+    (f32::from(hidden_distance) / theme::SCROLL_FADE_RAMP).clamp(0., 1.)
 }
 
 /// How opaque a fade is at `share` of the way from its edge (0) into the
@@ -191,10 +184,10 @@ fn paint_edge_fade(
             ),
         ));
     };
-    let band_height = SCROLL_FADE_HEIGHT / SCROLL_FADE_BANDS as f32;
-    for band_index in 0..SCROLL_FADE_BANDS {
-        let near = band_index as f32 / SCROLL_FADE_BANDS as f32;
-        let far = (band_index + 1) as f32 / SCROLL_FADE_BANDS as f32;
+    let band_height = theme::SCROLL_FADE_HEIGHT / theme::SCROLL_FADE_BANDS as f32;
+    for band_index in 0..theme::SCROLL_FADE_BANDS {
+        let near = band_index as f32 / theme::SCROLL_FADE_BANDS as f32;
+        let far = (band_index + 1) as f32 / theme::SCROLL_FADE_BANDS as f32;
         let near_y = edge_y + inward * band_index as f32 * band_height;
         paint_band(
             near_y,
@@ -246,22 +239,149 @@ struct LineStretch {
     emoji: Option<char>,
 }
 
-/// The page's content as seen through the floating sidebar: one soft patch
-/// per stretch of text and per emoji. Painted after the page, so it uses
-/// this frame's layouts and follows scrolling exactly.
+/// The shape of a paper panel. GPUI clips to rectangles, so what is drawn
+/// inside a rounded panel must be rounded at its corners by hand.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum PaperCorners {
+    /// Every corner rounded by this radius (the floating sidebar): smudges
+    /// also fade out near the top and bottom.
+    Rounded(f32),
+    /// Square corners.
+    Square,
+}
+
+impl PaperCorners {
+    /// The radii for a `part` of `panel`: a corner of the part is rounded
+    /// when it is one of the panel's rounded corners.
+    fn radii_within(self, panel: Bounds<Pixels>, part: Bounds<Pixels>) -> Corners<Pixels> {
+        let radius = match self {
+            PaperCorners::Rounded(radius) => radius,
+            PaperCorners::Square => 0.,
+        };
+        let at_top = part.top() <= panel.top();
+        let at_bottom = part.bottom() >= panel.bottom();
+        let at_left = part.left() <= panel.left();
+        let at_right = part.right() >= panel.right();
+        let radius_when = |is_corner: bool| px(if is_corner { radius } else { 0. });
+        Corners {
+            top_left: radius_when(at_top && at_left),
+            top_right: radius_when(at_top && at_right),
+            bottom_right: radius_when(at_bottom && at_right),
+            bottom_left: radius_when(at_bottom && at_left),
+        }
+    }
+}
+
+/// Where something was drawn on screen in this frame, filled while it is
+/// painted, read by what is painted after it.
+pub(super) type ScreenBounds = Rc<Cell<Option<Bounds<Pixels>>>>;
+
+/// Where the open page's cover is on screen in this frame, for the paper
+/// over it.
+#[derive(Clone)]
+pub(super) struct CoverOnScreen {
+    /// A tiny copy of the image, which the paper stretches into a blur.
+    pub(super) blurred_image: Arc<Image>,
+    /// The whole image, most of which may be outside the cover's frame.
+    pub(super) image_bounds: ScreenBounds,
+    /// The cover's frame: the band of the image that shows.
+    pub(super) frame_bounds: ScreenBounds,
+    /// The page's scrolling area: the cover is cut where it scrolls away.
+    pub(super) page_viewport: Bounds<Pixels>,
+}
+
+/// The page's cover as seen through the paper: its tiny copy stretched
+/// over the whole image's place, which GPUI's smooth scaling turns into a
+/// blur, but only drawn where the cover really shows (its frame, inside the
+/// page) and under the panel, rounded at the panel's corners. Its top and
+/// bottom edges melt into the paper over `PAPER_BLUR`, like the text's
+/// smudges, instead of stopping sharply.
+pub(super) fn blurred_cover(cover: CoverOnScreen, corners: PaperCorners) -> impl IntoElement {
+    let CoverOnScreen {
+        blurred_image,
+        image_bounds,
+        frame_bounds,
+        page_viewport,
+    } = cover;
+    canvas(
+        move |_, window, cx| blurred_image.use_render_image(window, cx),
+        move |panel, render_image, window, _| {
+            let (Some(render_image), Some(image_bounds), Some(frame_bounds)) =
+                (render_image, image_bounds.get(), frame_bounds.get())
+            else {
+                return;
+            };
+            // A blur spreads an edge on both sides: the image reaches half
+            // the blur past the cover's frame, and melts into the paper
+            // across the frame's edge, so the cover keeps its true size.
+            let blur = px(theme::PAPER_BLUR);
+            let reach = blur / 2.;
+            let spread_frame = Bounds::new(
+                point(frame_bounds.left(), frame_bounds.top() - reach),
+                size(frame_bounds.size.width, frame_bounds.size.height + blur),
+            );
+            // A wide image is no taller than its frame: stretch it just
+            // enough to reach past the frame too (it is a blur anyway).
+            let painted_top = image_bounds.top().min(spread_frame.top());
+            let painted_bottom = image_bounds.bottom().max(spread_frame.bottom());
+            let painted_image = Bounds::new(
+                point(image_bounds.left(), painted_top),
+                size(image_bounds.size.width, painted_bottom - painted_top),
+            );
+            let shown = spread_frame.intersect(&page_viewport);
+            let visible = panel.intersect(&painted_image).intersect(&shown);
+            if visible.size.width <= px(0.) || visible.size.height <= px(0.) {
+                return;
+            }
+            let radii = corners.radii_within(panel, visible);
+            // An image that can't be uploaded only leaves the tint.
+            let _ = window.paint_image(visible, painted_image, radii, render_image, 0, false);
+            let paper = theme::background();
+            let melt = |top: Pixels, top_opacity: f32, bottom_opacity: f32, window: &mut Window| {
+                let band = Bounds::new(point(visible.left(), top), size(visible.size.width, blur))
+                    .intersect(&visible);
+                window.paint_quad(fill(
+                    band,
+                    linear_gradient(
+                        180.,
+                        linear_color_stop(paper.opacity(top_opacity), 0.),
+                        linear_color_stop(paper.opacity(bottom_opacity), 1.),
+                    ),
+                ));
+            };
+            if visible.top() <= shown.top() {
+                melt(shown.top(), 1., 0., window);
+            }
+            if visible.bottom() >= shown.bottom() {
+                melt(shown.bottom() - blur, 0., 1., window);
+            }
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
+/// The page's content as seen through the paper: one soft patch per stretch
+/// of text and per emoji. Painted after the page, so it uses this frame's
+/// layouts and follows scrolling exactly.
 pub(super) fn blurred_page_content(
     block_layouts: BlockLayouts,
     page_links: PageLinkSmudges,
+    corners: PaperCorners,
 ) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |panel, _, window, cx| {
             for smudge in visible_smudges(&block_layouts, &page_links, panel) {
-                paint_smudge(smudge, panel, window, cx);
+                paint_smudge(smudge, panel, corners, window, cx);
             }
         },
     )
     .absolute()
+    .top_0()
+    .left_0()
     .size_full()
 }
 
@@ -270,6 +390,7 @@ pub(super) fn blurred_page_content(
 pub(super) fn emoji_glow(
     block_layouts: BlockLayouts,
     page_links: PageLinkSmudges,
+    corners: PaperCorners,
 ) -> impl IntoElement {
     canvas(
         |_, _, _| (),
@@ -277,15 +398,17 @@ pub(super) fn emoji_glow(
             for smudge in visible_smudges(&block_layouts, &page_links, panel) {
                 if smudge.is_emoji {
                     let glow = PageSmudge {
-                        color: smudge.color.opacity(EMOJI_GLOW),
+                        color: smudge.color.opacity(theme::PAPER_EMOJI_GLOW),
                         ..smudge
                     };
-                    paint_smudge(glow, panel, window, cx);
+                    paint_smudge(glow, panel, corners, window, cx);
                 }
             }
         },
     )
     .absolute()
+    .top_0()
+    .left_0()
     .size_full()
 }
 
@@ -295,7 +418,7 @@ fn visible_smudges(
     page_links: &PageLinkSmudges,
     panel: Bounds<Pixels>,
 ) -> Vec<PageSmudge> {
-    let visible = panel.dilate(px(3. * theme::FLOATING_SIDEBAR_BLUR));
+    let visible = panel.dilate(px(3. * theme::PAPER_BLUR));
     let mut smudges: Vec<PageSmudge> = block_layouts
         .borrow()
         .iter()
@@ -310,7 +433,7 @@ fn visible_smudges(
 /// The patches of a link to a sub-page: its icon and its title.
 pub(super) fn page_link_smudges(title_bounds: Bounds<Pixels>, icon: &str) -> [PageSmudge; 2] {
     let line_height = f32::from(title_bounds.size.height);
-    let emoji_size = line_height * EMOJI_SMUDGE_SHARE;
+    let emoji_size = line_height * theme::PAPER_EMOJI_SMUDGE_SHARE;
     let emoji_left = f32::from(title_bounds.origin.x) - theme::MARKER_WIDTH
         + (theme::MARKER_WIDTH - emoji_size) / 2.;
     let emoji_top = f32::from(title_bounds.origin.y) + (line_height - emoji_size) / 2.;
@@ -324,7 +447,7 @@ pub(super) fn page_link_smudges(title_bounds: Bounds<Pixels>, icon: &str) -> [Pa
                 point(px(emoji_left), px(emoji_top)),
                 size(px(emoji_size), px(emoji_size)),
             ),
-            color: icon_color.opacity(EMOJI_GHOST),
+            color: icon_color.opacity(theme::PAPER_EMOJI_GHOST),
             is_emoji: true,
         },
         text_smudge(
@@ -431,13 +554,13 @@ fn line_stretches(glyphs: &[LineGlyph], line_width: f32) -> Vec<LineStretch> {
 
 /// The patch of some words: lower than the line, since letters don't fill it.
 fn text_smudge(origin: Point<Pixels>, width: Pixels, line_height: Pixels) -> PageSmudge {
-    let height = line_height * SMUDGE_HEIGHT_SHARE;
+    let height = line_height * theme::PAPER_SMUDGE_HEIGHT_SHARE;
     PageSmudge {
         bounds: Bounds::new(
             point(origin.x, origin.y + (line_height - height) / 2.),
             size(width, height),
         ),
-        color: theme::text().opacity(theme::FLOATING_SIDEBAR_TEXT_GHOST),
+        color: theme::text().opacity(theme::PAPER_TEXT_GHOST),
         is_emoji: false,
     }
 }
@@ -449,7 +572,7 @@ fn emoji_smudge(
     line_height: Pixels,
     emoji: char,
 ) -> PageSmudge {
-    let emoji_size = line_height * EMOJI_SMUDGE_SHARE;
+    let emoji_size = line_height * theme::PAPER_EMOJI_SMUDGE_SHARE;
     PageSmudge {
         bounds: Bounds::new(
             point(
@@ -458,24 +581,33 @@ fn emoji_smudge(
             ),
             size(emoji_size, emoji_size),
         ),
-        color: emoji_color(emoji).opacity(EMOJI_GHOST),
+        color: emoji_color(emoji).opacity(theme::PAPER_EMOJI_GHOST),
         is_emoji: true,
     }
 }
 
 /// How visible a smudge is at `distance` from the panel's top or bottom.
-fn smudge_edge_fade(distance: f32) -> f32 {
-    let amount = ((distance - theme::FLOATING_SIDEBAR_RADIUS) / SMUDGE_EDGE_FADE).clamp(0., 1.);
+fn smudge_edge_fade(distance: f32, corners: PaperCorners) -> f32 {
+    let PaperCorners::Rounded(corner_radius) = corners else {
+        return 1.;
+    };
+    let amount = ((distance - corner_radius) / theme::PAPER_SMUDGE_EDGE_FADE).clamp(0., 1.);
     amount * amount * (3. - 2. * amount)
 }
 
 /// Draws one patch as a Gaussian smudge. GPUI's only blur is the box shadow:
 /// the shape casting it sits far away, so that only its shadow lands here.
-fn paint_smudge(smudge: PageSmudge, panel: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+fn paint_smudge(
+    smudge: PageSmudge,
+    panel: Bounds<Pixels>,
+    corners: PaperCorners,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let center = f32::from(smudge.bounds.origin.y + smudge.bounds.size.height / 2.);
     let distance_to_edge = (center - f32::from(panel.origin.y))
         .min(f32::from(panel.origin.y + panel.size.height) - center);
-    let edge_fade = smudge_edge_fade(distance_to_edge);
+    let edge_fade = smudge_edge_fade(distance_to_edge, corners);
     if edge_fade <= 0. {
         return;
     }
@@ -493,7 +625,7 @@ fn paint_smudge(smudge: PageSmudge, panel: Bounds<Pixels>, window: &mut Window, 
                 ..smudge.color
             },
             offset: point(px(SMUDGE_CASTER_OFFSET), px(0.)),
-            blur_radius: px(theme::FLOATING_SIDEBAR_BLUR),
+            blur_radius: px(theme::PAPER_BLUR),
             spread_radius: px(0.),
             inset: false,
         }],
@@ -502,49 +634,54 @@ fn paint_smudge(smudge: PageSmudge, panel: Bounds<Pixels>, window: &mut Window, 
     style.paint(caster, window, cx, |_, _| {});
 }
 
-/// A layer of grain filling its parent, at `strength` (0 to 1), rounded by
-/// `corner_radius`.
-pub(super) fn paper_grain(corner_radius: f32, strength: f32) -> impl IntoElement {
-    div().absolute().size_full().opacity(strength).child(
-        canvas(
-            |_, window, cx| GRAIN_TILE.clone().use_render_image(window, cx),
-            move |bounds, tile, window, _| {
-                if let Some(tile) = tile {
-                    paint_grain_tiles(bounds, corner_radius, &tile, window);
-                }
-            },
+/// A layer of grain filling its parent, at `strength` (0 to 1), with the
+/// parent's `corners`.
+pub(super) fn paper_grain(corners: PaperCorners, strength: f32) -> impl IntoElement {
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .opacity(strength)
+        .child(
+            canvas(
+                |_, window, cx| GRAIN_TILE.clone().use_render_image(window, cx),
+                move |bounds, tile, window, _| {
+                    if let Some(tile) = tile {
+                        paint_grain_tiles(bounds, corners, &tile, window);
+                    }
+                },
+            )
+            .size_full(),
         )
-        .size_full(),
-    )
 }
 
 /// Repeats the tile over `bounds`. Only the tiles at a corner are rounded,
 /// or the grain would show its grid.
 fn paint_grain_tiles(
     bounds: Bounds<Pixels>,
-    corner_radius: f32,
+    corners: PaperCorners,
     tile: &Arc<RenderImage>,
     window: &mut Window,
 ) {
-    let column_count = (f32::from(bounds.size.width) / GRAIN_TILE_SIZE).ceil() as usize;
-    let row_count = (f32::from(bounds.size.height) / GRAIN_TILE_SIZE).ceil() as usize;
+    let column_count =
+        (f32::from(bounds.size.width) / theme::PAPER_GRAIN_TILE_SIZE).ceil() as usize;
+    let row_count = (f32::from(bounds.size.height) / theme::PAPER_GRAIN_TILE_SIZE).ceil() as usize;
     for row in 0..row_count {
         for column in 0..column_count {
             let origin = bounds.origin
                 + point(
-                    px(column as f32 * GRAIN_TILE_SIZE),
-                    px(row as f32 * GRAIN_TILE_SIZE),
+                    px(column as f32 * theme::PAPER_GRAIN_TILE_SIZE),
+                    px(row as f32 * theme::PAPER_GRAIN_TILE_SIZE),
                 );
-            let tile_bounds = Bounds::new(origin, size(px(GRAIN_TILE_SIZE), px(GRAIN_TILE_SIZE)));
-            let (is_top, is_bottom) = (row == 0, row + 1 == row_count);
-            let (is_left, is_right) = (column == 0, column + 1 == column_count);
-            let radius_when = |is_corner: bool| px(if is_corner { corner_radius } else { 0. });
-            let corners = Corners {
-                top_left: radius_when(is_top && is_left),
-                top_right: radius_when(is_top && is_right),
-                bottom_right: radius_when(is_bottom && is_right),
-                bottom_left: radius_when(is_bottom && is_left),
-            };
+            let tile_bounds = Bounds::new(
+                origin,
+                size(
+                    px(theme::PAPER_GRAIN_TILE_SIZE),
+                    px(theme::PAPER_GRAIN_TILE_SIZE),
+                ),
+            );
+            let corners = corners.radii_within(bounds, bounds.intersect(&tile_bounds));
             // A texture that can't be uploaded only loses its grain.
             let _ = window.paint_image(
                 bounds.intersect(&tile_bounds),
@@ -571,7 +708,7 @@ mod tests {
         assert_eq!(fade_strength(px(0.)), 0.);
         assert!(fade_strength(px(6.)) > 0.);
         assert!(fade_strength(px(6.)) < 1.);
-        assert_eq!(fade_strength(px(SCROLL_FADE_RAMP)), 1.);
+        assert_eq!(fade_strength(px(theme::SCROLL_FADE_RAMP)), 1.);
         assert_eq!(fade_strength(px(4000.)), 1.);
     }
 
@@ -584,12 +721,38 @@ mod tests {
 
     #[test]
     fn smudges_fade_out_toward_the_panels_corners() {
-        assert_eq!(smudge_edge_fade(theme::FLOATING_SIDEBAR_RADIUS), 0.);
+        let rounded = PaperCorners::Rounded(theme::FLOATING_SIDEBAR_RADIUS);
         assert_eq!(
-            smudge_edge_fade(theme::FLOATING_SIDEBAR_RADIUS + SMUDGE_EDGE_FADE),
+            smudge_edge_fade(theme::FLOATING_SIDEBAR_RADIUS, rounded),
+            0.
+        );
+        assert_eq!(
+            smudge_edge_fade(
+                theme::FLOATING_SIDEBAR_RADIUS + theme::PAPER_SMUDGE_EDGE_FADE,
+                rounded
+            ),
             1.
         );
-        assert!(smudge_edge_fade(20.) < smudge_edge_fade(30.));
+        assert!(smudge_edge_fade(20., rounded) < smudge_edge_fade(30., rounded));
+        assert_eq!(
+            smudge_edge_fade(0., PaperCorners::Square),
+            1.,
+            "square panels clip"
+        );
+    }
+
+    #[test]
+    fn only_the_panels_own_rounded_corners_are_rounded() {
+        let panel = Bounds::new(point(px(0.), px(0.)), size(px(100.), px(40.)));
+        let whole = PaperCorners::Rounded(12.).radii_within(panel, panel);
+        assert_eq!((whole.top_left, whole.bottom_right), (px(12.), px(12.)));
+        let lower_half = Bounds::new(point(px(0.), px(20.)), size(px(100.), px(20.)));
+        let lower = PaperCorners::Rounded(8.).radii_within(panel, lower_half);
+        assert_eq!((lower.top_left, lower.bottom_left), (px(0.), px(8.)));
+        assert_eq!(
+            PaperCorners::Square.radii_within(panel, panel).top_left,
+            px(0.)
+        );
     }
 
     #[gpui::test]

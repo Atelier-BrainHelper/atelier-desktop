@@ -24,6 +24,7 @@ use gpui::{
 
 use super::Editor;
 use super::icon_picker::PAGE_HEADER_GROUP;
+use super::material::CoverOnScreen;
 use crate::theme;
 
 /// The hover group of the cover: hovering it shows its buttons.
@@ -47,6 +48,9 @@ pub(super) struct CoverImage {
     /// frame then shows the part chosen by the page; otherwise it is
     /// centered.
     size: Option<(u32, u32)>,
+    /// A tiny copy of the image, which the paper stretches into a blur;
+    /// `None` until it is made, or where the system can't make it.
+    blurred: Option<Arc<Image>>,
 }
 
 /// The cover being repositioned.
@@ -120,6 +124,38 @@ fn read_image_file(path: &Path) -> Result<Vec<u8>, String> {
         return Ok(bytes);
     }
     convert_heic_to_jpeg(path)
+}
+
+/// A copy of the image at most `COVER_BLUR_SOURCE_SIZE` pixels wide or
+/// high, as PNG: stretched over the cover by the paper, it looks blurred.
+/// Made by macOS's `sips`; `None` elsewhere for now.
+#[cfg(target_os = "macos")]
+fn tiny_copy(bytes: &[u8]) -> Option<Vec<u8>> {
+    let name = atelier_core::AssetId::new().0;
+    let source = std::env::temp_dir().join(format!("atelier-cover-{name}"));
+    let tiny = std::env::temp_dir().join(format!("atelier-cover-{name}-tiny.png"));
+    std::fs::write(&source, bytes).ok()?;
+    let status = std::process::Command::new("/usr/bin/sips")
+        .args(["-s", "format", "png", "-Z"])
+        .arg(theme::COVER_BLUR_SOURCE_SIZE.to_string())
+        .arg(&source)
+        .arg("--out")
+        .arg(&tiny)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    let copy = std::fs::read(&tiny);
+    std::fs::remove_file(&source).ok();
+    std::fs::remove_file(&tiny).ok();
+    match (status, copy) {
+        (Ok(status), Ok(copy)) if status.success() => Some(copy),
+        _ => None,
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn tiny_copy(_: &[u8]) -> Option<Vec<u8>> {
+    None
 }
 
 #[cfg(target_os = "macos")]
@@ -338,8 +374,10 @@ impl Editor {
 
     /// The open page's cover image, decoded once: drawing it at each frame
     /// must not copy it.
-    fn cover_image(&mut self) -> Option<CoverImage> {
+    fn cover_image(&mut self, cx: &mut Context<Self>) -> Option<CoverImage> {
         let image_id: AssetId = self.page().cover?.image;
+        // Only the open page's cover stays decoded: images are large.
+        self.cover_images.retain(|kept_id, _| *kept_id == image_id);
         if let Some(image) = self.cover_images.get(&image_id) {
             return Some(image.clone());
         }
@@ -348,14 +386,47 @@ impl Editor {
         let cover_image = CoverImage {
             image: Arc::new(Image::from_bytes(image_format(kind), bytes.to_vec())),
             size: atelier_core::image_size(&bytes),
+            blurred: None,
         };
         self.cover_images.insert(image_id, cover_image.clone());
+        // The tiny copy is made off the interface's thread, then kept.
+        let making = cx
+            .background_executor()
+            .spawn(async move { tiny_copy(&bytes) });
+        cx.spawn(async move |editor, cx| {
+            let Some(tiny) = making.await else {
+                return;
+            };
+            editor
+                .update(cx, |editor, cx| {
+                    if let Some(cover_image) = editor.cover_images.get_mut(&image_id) {
+                        cover_image.blurred =
+                            Some(Arc::new(Image::from_bytes(ImageFormat::Png, tiny)));
+                        cx.notify();
+                    }
+                })
+                .ok();
+        })
+        .detach();
         Some(cover_image)
+    }
+
+    /// The open page's cover, for the paper over it. `None` without a
+    /// cover, or before its tiny copy is made.
+    pub(super) fn cover_under_paper(&self) -> Option<CoverOnScreen> {
+        let image_id = self.page().cover?.image;
+        let blurred_image = self.cover_images.get(&image_id)?.blurred.clone()?;
+        Some(CoverOnScreen {
+            blurred_image,
+            image_bounds: self.cover_image_bounds.clone(),
+            frame_bounds: self.cover_frame_bounds.clone(),
+            page_viewport: self.block_list.viewport_bounds(),
+        })
     }
 
     /// The cover across the top of the open page, with its buttons.
     pub(super) fn render_page_cover(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let cover_image = self.cover_image()?;
+        let cover_image = self.cover_image(cx)?;
         let page = self.history.current_page();
         let saved_position = f32::from(self.page().cover?.vertical_position);
         let reposition = self
@@ -363,21 +434,36 @@ impl Editor {
             .filter(|reposition| reposition.page == page);
         let position = reposition.map_or(saved_position, |reposition| reposition.position);
         let frame_width = f32::from(self.cover_frame_width.get());
-        let image = img(cover_image.image).absolute();
-        let image = match cover_image.size {
+        let placed = div().absolute();
+        let (placed, fit) = match cover_image.size {
             Some(size) if frame_width > 0. => {
                 let layout = cover_layout(size, frame_width, theme::PAGE_COVER_HEIGHT, position);
-                image
+                let placed = placed
                     .left(px(layout.left))
                     .top(px(layout.top))
                     .w(px(layout.width))
-                    .h(px(layout.height))
-                    .object_fit(ObjectFit::Fill)
+                    .h(px(layout.height));
+                (placed, ObjectFit::Fill)
             }
             // The first frame, before the frame's width is known.
-            _ => image.size_full().object_fit(ObjectFit::Cover),
+            _ => (placed.size_full(), ObjectFit::Cover),
         };
+        let image_bounds = self.cover_image_bounds.clone();
+        let image = placed
+            .child(img(cover_image.image).size_full().object_fit(fit))
+            // Where the image is on screen, for the paper over it.
+            .child(
+                canvas(
+                    move |bounds, _, _| image_bounds.set(Some(bounds)),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            );
         let frame_width_cell = self.cover_frame_width.clone();
+        let frame_bounds = self.cover_frame_bounds.clone();
         let cover_button = |id: &'static str, label: &'static str| {
             div()
                 .id(id)
@@ -458,10 +544,15 @@ impl Editor {
                 // Measures the frame: the image's place depends on its width.
                 .child(
                     canvas(
-                        move |bounds, _, _| frame_width_cell.set(bounds.size.width),
+                        move |bounds, _, _| {
+                            frame_width_cell.set(bounds.size.width);
+                            frame_bounds.set(Some(bounds));
+                        },
                         |_, _, _, _| {},
                     )
                     .absolute()
+                    .top_0()
+                    .left_0()
                     .size_full(),
                 )
                 .when(reposition.is_some(), |cover| {
@@ -681,6 +772,30 @@ mod tests {
             50,
             "one undo step"
         );
+    }
+
+    #[gpui::test]
+    fn the_paper_knows_where_the_image_and_its_frame_are(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
+        // A wide image: taller than the frame once it fills its width.
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        png.extend_from_slice(&1920u32.to_be_bytes());
+        png.extend_from_slice(&1080u32.to_be_bytes());
+        set_cover(&editor, &png, cx);
+        editor.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        let frame = cx.debug_bounds("page-cover").unwrap();
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.cover_frame_bounds.get(), Some(frame));
+            let image = editor.cover_image_bounds.get().unwrap();
+            // Centered: as much of the image above the frame as below it.
+            let above = frame.top() - image.top();
+            let below = image.bottom() - frame.bottom();
+            assert!(
+                above > px(0.) && (above - below).abs() < px(1.),
+                "{image:?}"
+            );
+        });
     }
 
     #[gpui::test]

@@ -30,6 +30,7 @@
 //! - `mentions`: the `@` menu and the backlinks;
 //! - `equation_editor`: inline equations (Cmd+Shift+E, the source field);
 //! - `date_editor`: the panel a click on a date opens;
+//! - `hover_trail`: hover highlights that fade, leaving a short trail;
 //! - `icon_picker`: a page's icon (emoji or symbol) and its picker;
 //! - `sidebar_keyboard`: the keyboard in the tree (arrows, copy, paste,
 //!   duplicate);
@@ -56,6 +57,7 @@ mod cell_editing;
 mod date_editor;
 mod emoji_colors;
 mod equation_editor;
+mod hover_trail;
 mod icon_picker;
 mod inline_objects;
 mod link_editor;
@@ -484,12 +486,21 @@ pub struct Editor {
     sidebar_row_bounds: SidebarRowsBounds,
     /// The sidebar row the keyboard acts on, after a click on it.
     sidebar_keyboard_page: Option<DocumentId>,
+    /// The sidebar rows' hover highlights, fading after the mouse leaves.
+    sidebar_hover_trail: hover_trail::HoverTrail<DocumentId>,
+    /// The hover highlights of the links to sub-pages in the page.
+    page_link_hover_trail: hover_trail::HoverTrail<BlockId>,
     /// Cover images decoded for drawing, by asset.
     cover_images: HashMap<AssetId, page_cover::CoverImage>,
     /// The open page's cover being repositioned, if any.
     cover_reposition: Option<page_cover::CoverReposition>,
     /// The width of the cover's frame at the last frame.
     cover_frame_width: Rc<Cell<Pixels>>,
+    /// Where the open page's cover image is on screen in this frame, for
+    /// the paper over it.
+    cover_image_bounds: material::ScreenBounds,
+    /// Where the open page's cover frame is on screen in this frame.
+    cover_frame_bounds: material::ScreenBounds,
     /// The page last copied from the sidebar (Cmd+C).
     copied_sidebar_page: Option<DocumentId>,
     /// The color tinting the app's paper, chosen in the Settings panel.
@@ -670,9 +681,13 @@ impl Editor {
             sidebar_press_dragged: false,
             sidebar_row_bounds: Rc::default(),
             sidebar_keyboard_page: None,
+            sidebar_hover_trail: hover_trail::HoverTrail::default(),
+            page_link_hover_trail: hover_trail::HoverTrail::default(),
             cover_images: HashMap::new(),
             cover_reposition: None,
             cover_frame_width: Rc::default(),
+            cover_image_bounds: Rc::default(),
+            cover_frame_bounds: Rc::default(),
             copied_sidebar_page: None,
             paper_color: theme::PaperColor::default(),
             preferences_file: None,
@@ -2216,20 +2231,17 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let content = self.render_list_item_content(item_index, window, cx);
-        // The cover spans the whole width above the title's row.
-        match (item_index == 0)
-            .then(|| self.render_page_cover(cx))
-            .flatten()
-        {
-            Some(cover) => div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .child(cover)
-                .child(content)
-                .into_any_element(),
-            None => content,
+        if item_index > 0 {
+            return content;
         }
+        // The cover spans the whole width above the title's row.
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .children(self.render_page_cover(cx))
+            .child(content)
+            .into_any_element()
     }
 
     /// One item of the page's list, without the cover.
@@ -2658,6 +2670,10 @@ impl Editor {
         let icon = displayed_icon(sub_page_info);
         let page_link_smudges = self.page_link_smudges.clone();
         let smudge_icon = icon.clone();
+        // The same hover as the sidebar's rows: it fades after the mouse
+        // leaves, leaving a short trail down a list of links.
+        let block_id = self.page().blocks[block_index].id;
+        let hover_amount = self.page_link_hover_trail.amount(block_id, Instant::now());
         div()
             .id(("block", block_index))
             .pt(metrics.space_above + px(1.))
@@ -2668,11 +2684,19 @@ impl Editor {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .rounded(px(4.))
+                    .rounded(px(theme::HOVER_ROW_RADIUS))
                     .text_size(metrics.font_size)
                     .line_height(metrics.line_height)
                     .cursor(CursorStyle::PointingHand)
-                    .hover(|style| style.bg(theme::hover()))
+                    .when(hover_amount > 0., |link| {
+                        link.bg(theme::hover().opacity(hover_amount))
+                    })
+                    .on_hover(cx.listener(move |editor, is_hovered: &bool, _, cx| {
+                        editor
+                            .page_link_hover_trail
+                            .hover(block_id, *is_hovered, Instant::now());
+                        cx.notify();
+                    }))
                     .child(
                         div()
                             .w(px(theme::MARKER_WIDTH))
@@ -3250,6 +3274,9 @@ impl Render for Editor {
         self.today = CalendarDate::today();
         self.refresh_icon_picker();
         self.sidebar_row_bounds.borrow_mut().clear();
+        // Set again if the cover is drawn in this frame.
+        self.cover_image_bounds.set(None);
+        self.cover_frame_bounds.set(None);
         self.sync_block_list();
         self.schedule_save(cx);
         self.prepare_caret_reveal();
@@ -3278,6 +3305,11 @@ impl Render for Editor {
         self.sidebar_motion.hold_open(sidebar_is_in_use, frame_time);
         self.sidebar_motion.advance(frame_time);
         self.sidebar_folds.advance(frame_time);
+        let sidebar_is_fading = self.sidebar_hover_trail.advance(frame_time);
+        let page_links_are_fading = self.page_link_hover_trail.advance(frame_time);
+        if sidebar_is_fading || page_links_are_fading {
+            window.request_animation_frame();
+        }
         let sidebar_layout = self.sidebar_motion.layout();
         if self.window_buttons_position != Some(sidebar_layout.window_buttons) {
             let (buttons_x, buttons_y) = sidebar_layout.window_buttons;
@@ -3287,8 +3319,6 @@ impl Render for Editor {
         if self.sidebar_motion.is_animating() || self.sidebar_folds.is_animating() {
             window.request_animation_frame();
         }
-
-        let page_list = self.block_list.clone();
 
         let content = div()
             .relative()
@@ -3435,6 +3465,7 @@ impl Render for Editor {
                     .child(
                         div()
                             .flex_1()
+                            .min_h_0()
                             .relative()
                             .on_scroll(cx.listener(Self::scroll_table_sideways))
                             .child(
@@ -3446,20 +3477,7 @@ impl Render for Editor {
                                 )
                                 .size_full(),
                             )
-                            .child(self.render_input_fallback(cx))
-                            // The page passes under the top bar. Its bottom
-                            // is the window's edge: nothing to pass under.
-                            .child(material::scroll_fades(
-                                material::ScrollFade {
-                                    color: theme::background(),
-                                    side_reach: 0.,
-                                    outer_reach: 0.,
-                                },
-                                move || {
-                                    let scrolled = -page_list.scroll_px_offset_for_scrollbar().y;
-                                    (scrolled.max(px(0.)), px(0.))
-                                },
-                            )),
+                            .child(self.render_input_fallback(cx)),
                     ),
             )
             .child(self.render_sidebar(window, cx))

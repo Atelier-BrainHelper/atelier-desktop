@@ -9,7 +9,7 @@ use atelier_core::{BlockFont, BlockKind, OptionColor};
 use gpui::{FontWeight, Hsla, Pixels, px, rgb, rgba};
 
 /// The font of the whole interface and of page text: San Francisco on macOS
-/// (the system's font, as in Notion), Inter elsewhere, shipped with the app
+/// (the system's font), Inter elsewhere, shipped with the app
 /// (see the `fonts` module).
 pub const UI_FONT_FAMILY: &str = if cfg!(target_os = "macos") {
     ".SystemUIFont"
@@ -156,12 +156,77 @@ pub fn background_dot() -> Hsla {
     rgba(0x8c99a157).into()
 }
 
+// --- The paper material (ADR 0015) -------------------------------------------
+//
+// Every setting of the "paper" look, in one place: the frosted floating
+// sidebar and the app's background. GPUI can't blur what is under an element, so the paper redraws
+// the page's text under it as soft smudges, then covers them with a tint, a
+// light sheen and a fine grain (see `editor/material.rs`).
+
 /// The paper's own color, before any tint.
 const NATURAL_PAPER: u32 = 0xf1f4f5;
 /// How much of the chosen color goes into the paper.
 const PAPER_COLOR_STRENGTH: f32 = 0.16;
-/// How much the floating sidebar's paper covers the page under it.
-const FLOATING_SIDEBAR_OPACITY: f32 = 0.7;
+/// How much the paper covers what is under it.
+const PAPER_OPACITY: f32 = 0.7;
+/// How soft the page's text looks through the paper.
+pub const PAPER_BLUR: f32 = 20.;
+/// Strength of the grain on the paper.
+pub const PAPER_GRAIN: f32 = 0.05;
+/// Strength of the grain on the app's background.
+pub const BACKGROUND_GRAIN: f32 = 0.06;
+/// The grain's tile on screen (the file holds twice the pixels, for Retina).
+pub const PAPER_GRAIN_TILE_SIZE: f32 = 256.;
+/// How dark the page's text looks through the paper, before the tint
+/// covers it.
+pub const PAPER_TEXT_GHOST: f32 = 0.62;
+/// How much of a line's height its smudge covers: letters don't fill it.
+pub const PAPER_SMUDGE_HEIGHT_SHARE: f32 = 0.62;
+/// Smudges fade out this close to a rounded panel's top and bottom: GPUI
+/// clips to square corners, which would otherwise show at the rounded ones.
+pub const PAPER_SMUDGE_EDGE_FADE: f32 = 26.;
+/// How much of a line's height an emoji's smudge covers.
+pub const PAPER_EMOJI_SMUDGE_SHARE: f32 = 0.9;
+/// How strong an emoji's color is under the paper's tint.
+pub const PAPER_EMOJI_GHOST: f32 = 1.;
+/// How strong an emoji's color is over the paper's tint: under it alone,
+/// colors would look washed out.
+pub const PAPER_EMOJI_GLOW: f32 = 0.3;
+/// Where the paper's sheen stops, as a share of the panel's diagonal.
+pub const PAPER_SHEEN_REACH: f32 = 0.42;
+/// The largest side, in pixels, of the tiny copy of a cover that the paper
+/// stretches into a blur: smaller is blurrier. At this size, one pixel of
+/// a cover across the page covers about `PAPER_BLUR` on screen, like the
+/// text's smudges.
+pub const COVER_BLUR_SOURCE_SIZE: u32 = 80;
+/// The height of the fade at a scrolling edge (the sidebar's list).
+pub const SCROLL_FADE_HEIGHT: f32 = 28.;
+/// How many pixels must be hidden for that fade to reach full strength.
+pub const SCROLL_FADE_RAMP: f32 = 24.;
+/// How many bands draw that fade (GPUI's gradients have two stops).
+pub const SCROLL_FADE_BANDS: usize = 7;
+/// Diameter of a dot of the app's background.
+pub const BACKGROUND_DOT_DIAMETER: f32 = 1.7;
+
+/// The paper's tint, over the softened content under it.
+pub fn paper_tint(paper_color: PaperColor) -> Hsla {
+    Hsla::from(rgb(paper_color.paper_hex())).opacity(PAPER_OPACITY)
+}
+
+/// The light falling on the top left of the paper.
+pub fn paper_sheen() -> Hsla {
+    rgba(0xffffff4d).into()
+}
+
+/// The thin highlight along the top of a paper panel.
+pub fn paper_highlight() -> Hsla {
+    rgba(0xffffffb8).into()
+}
+
+/// The light edge of a paper panel.
+pub fn paper_edge() -> Hsla {
+    rgba(0xffffffb3).into()
+}
 
 /// The color the user tints the app's paper with, in the Settings panel.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -265,27 +330,12 @@ fn mix(from: u32, to: u32, share: f32) -> u32 {
     })
 }
 
-/// The tint of the floating sidebar, over the softened page.
-pub fn floating_sidebar_tint(paper_color: PaperColor) -> Hsla {
-    Hsla::from(rgb(paper_color.paper_hex())).opacity(FLOATING_SIDEBAR_OPACITY)
-}
-
 /// The color the sidebar's list fades into at its scrolling edges: the app's
 /// background when pinned, the frosted panel (its tint over white) when
 /// floating.
 pub fn sidebar_scroll_fade(floating_amount: f32, paper_color: PaperColor) -> Hsla {
-    let floating = mix(0xffffff, paper_color.paper_hex(), FLOATING_SIDEBAR_OPACITY);
+    let floating = mix(0xffffff, paper_color.paper_hex(), PAPER_OPACITY);
     rgb(mix(APP_BACKGROUND, floating, floating_amount)).into()
-}
-
-/// The light falling on the top left of the floating sidebar.
-pub fn floating_sidebar_sheen() -> Hsla {
-    rgba(0xffffff4d).into()
-}
-
-/// The thin highlight along the top of the floating sidebar.
-pub fn floating_sidebar_highlight() -> Hsla {
-    rgba(0xffffffb8).into()
 }
 
 /// The small, close shadow under the floating sidebar, at full strength.
@@ -323,11 +373,6 @@ pub fn workspace_avatar() -> Hsla {
     rgba(0x8c99a152).into()
 }
 
-/// The light edge of the floating sidebar.
-pub fn floating_sidebar_edge() -> Hsla {
-    rgba(0xffffffb3).into()
-}
-
 /// The shadow of the floating sidebar, at full strength.
 pub fn floating_sidebar_shadow() -> Hsla {
     rgba(0x19293326).into()
@@ -347,6 +392,12 @@ pub fn page_shadow() -> Hsla {
 pub fn sidebar_selected() -> Hsla {
     rgba(0x37352f14).into()
 }
+
+/// How long a row's hover highlight takes to fade after the mouse leaves
+/// it: a quick sweep leaves a trail of two or three fading rows.
+pub const HOVER_TRAIL_FADE_MS: u64 = 160;
+/// Rounding of a hovered row: a page in the sidebar, a link to a sub-page.
+pub const HOVER_ROW_RADIUS: f32 = 6.;
 
 /// A sidebar row a dragged page would go inside.
 pub fn sidebar_drop_target() -> Hsla {
@@ -517,19 +568,10 @@ pub const DOT_PITCH: f32 = 18.;
 pub const DOT_ORIGIN: f32 = 18.;
 /// No dot closer than this to the window's edges.
 pub const DOT_EDGE_MARGIN: f32 = 14.;
-/// Strength of the paper grain on the app's background.
-pub const BACKGROUND_GRAIN: f32 = 0.06;
-/// Strength of the paper grain on the floating sidebar.
-pub const FLOATING_SIDEBAR_GRAIN: f32 = 0.05;
-/// How soft the page's text looks through the floating sidebar.
-pub const FLOATING_SIDEBAR_BLUR: f32 = 20.;
 /// Diameter of a paper color's swatch in the Settings panel.
 pub const PAPER_SWATCH_SIZE: f32 = 20.;
 /// Space between two paper color swatches.
 pub const PAPER_SWATCH_GAP: f32 = 6.;
-/// How dark the page's text looks through the floating sidebar, before the
-/// tint covers it.
-pub const FLOATING_SIDEBAR_TEXT_GHOST: f32 = 0.62;
 /// Height of the top bar (back and forward, breadcrumb), and of the empty
 /// band at the top of the sidebar that leaves room for the macOS window
 /// buttons.

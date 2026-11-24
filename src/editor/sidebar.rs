@@ -5,6 +5,8 @@
 //! contents, so they stay cheap with thousands of pages: only the rows that
 //! are visible are built.
 
+use std::time::Instant;
+
 use atelier_core::{DocumentId, DocumentKind};
 use gpui::{
     AnyElement, BoxShadow, Context, CursorStyle, Div, FontWeight, Hsla, IntoElement, MouseButton,
@@ -12,7 +14,7 @@ use gpui::{
     linear_gradient, point, prelude::*, px, svg,
 };
 
-use super::material::ScrollFade;
+use super::material::{PaperCorners, ScrollFade};
 use super::sidebar_drag::{RowDropMark, SidebarRowBounds};
 use super::sidebar_folds::FoldAmount;
 use super::sidebar_motion::SidebarMode;
@@ -172,10 +174,20 @@ impl Editor {
             .rounded(px(theme::FLOATING_SIDEBAR_RADIUS))
             .opacity(layout.floating_amount)
             .bg(theme::background())
+            .when_some(
+                self.cover_under_paper().filter(|_| is_floating),
+                |frost, cover| {
+                    frost.child(material::blurred_cover(
+                        cover,
+                        PaperCorners::Rounded(theme::FLOATING_SIDEBAR_RADIUS),
+                    ))
+                },
+            )
             .when(is_floating, |frost| {
                 frost.child(material::blurred_page_content(
                     self.block_layouts.clone(),
                     self.page_link_smudges.clone(),
+                    PaperCorners::Rounded(theme::FLOATING_SIDEBAR_RADIUS),
                 ))
             })
             .child(
@@ -183,12 +195,13 @@ impl Editor {
                     .absolute()
                     .size_full()
                     .rounded(px(theme::FLOATING_SIDEBAR_RADIUS))
-                    .bg(theme::floating_sidebar_tint(self.paper_color)),
+                    .bg(theme::paper_tint(self.paper_color)),
             )
             .when(is_floating, |frost| {
                 frost.child(material::emoji_glow(
                     self.block_layouts.clone(),
                     self.page_link_smudges.clone(),
+                    PaperCorners::Rounded(theme::FLOATING_SIDEBAR_RADIUS),
                 ))
             })
             .child(
@@ -198,13 +211,16 @@ impl Editor {
                     .rounded(px(theme::FLOATING_SIDEBAR_RADIUS))
                     .bg(linear_gradient(
                         160.,
-                        linear_color_stop(theme::floating_sidebar_sheen(), 0.),
-                        linear_color_stop(theme::floating_sidebar_sheen().opacity(0.), 0.42),
+                        linear_color_stop(theme::paper_sheen(), 0.),
+                        linear_color_stop(
+                            theme::paper_sheen().opacity(0.),
+                            theme::PAPER_SHEEN_REACH,
+                        ),
                     )),
             )
             .child(material::paper_grain(
-                theme::FLOATING_SIDEBAR_RADIUS,
-                theme::FLOATING_SIDEBAR_GRAIN,
+                PaperCorners::Rounded(theme::FLOATING_SIDEBAR_RADIUS),
+                theme::PAPER_GRAIN,
             ))
             .child(
                 div()
@@ -212,9 +228,9 @@ impl Editor {
                     .size_full()
                     .rounded(px(theme::FLOATING_SIDEBAR_RADIUS))
                     .border_1()
-                    .border_color(theme::floating_sidebar_edge())
+                    .border_color(theme::paper_edge())
                     .shadow(vec![BoxShadow {
-                        color: theme::floating_sidebar_highlight(),
+                        color: theme::paper_highlight(),
                         offset: point(px(0.), px(1.)),
                         blur_radius: px(0.),
                         spread_radius: px(0.),
@@ -611,6 +627,7 @@ impl Editor {
 
         let fold = row.fold;
         let drop_mark = self.sidebar_drop_mark(page_id);
+        let hover_amount = self.sidebar_hover_trail.amount(page_id, Instant::now());
         let row_element = div()
             .id(("sidebar-row", row_index))
             .group("sidebar-row")
@@ -621,9 +638,17 @@ impl Editor {
             .gap(px(8.))
             .pl(px(8. + 16. * row.depth as f32))
             .pr(px(4.))
-            .rounded(px(6.))
+            .rounded(px(theme::HOVER_ROW_RADIUS))
             .cursor(CursorStyle::PointingHand)
-            .hover(|style| style.bg(theme::hover()))
+            .when(hover_amount > 0., |row_element| {
+                row_element.bg(theme::hover().opacity(hover_amount))
+            })
+            .on_hover(cx.listener(move |editor, is_hovered: &bool, _, cx| {
+                editor
+                    .sidebar_hover_trail
+                    .hover(page_id, *is_hovered, Instant::now());
+                cx.notify();
+            }))
             .when(is_open_page, |row_element| {
                 row_element.bg(theme::sidebar_selected())
             })
