@@ -31,6 +31,8 @@
 //! - `equation_editor`: inline equations (Cmd+Shift+E, the source field);
 //! - `date_editor`: the panel a click on a date opens;
 //! - `icon_picker`: a page's icon (emoji or symbol) and its picker;
+//! - `sidebar_keyboard`: the keyboard in the tree (arrows, copy, paste,
+//!   duplicate);
 //! - `sidebar_drag`: reorganizing the tree of pages by dragging them;
 //! - `settings`: the Settings panel (Cmd+,), the workspace's settings;
 //! - `trash`: the trash panel, the bar of a trashed page, and the
@@ -64,6 +66,7 @@ mod settings;
 mod sidebar;
 mod sidebar_drag;
 mod sidebar_folds;
+mod sidebar_keyboard;
 mod sidebar_motion;
 mod table;
 #[cfg(test)]
@@ -476,6 +479,10 @@ pub struct Editor {
     sidebar_press_dragged: bool,
     /// Where the sidebar's rows were drawn, for the drop place.
     sidebar_row_bounds: SidebarRowsBounds,
+    /// The sidebar row the keyboard acts on, after a click on it.
+    sidebar_keyboard_page: Option<DocumentId>,
+    /// The page last copied from the sidebar (Cmd+C).
+    copied_sidebar_page: Option<DocumentId>,
     /// The color tinting the app's paper, chosen in the Settings panel.
     paper_color: theme::PaperColor,
     /// Where this device's preferences are saved. `None` keeps them for this
@@ -653,6 +660,8 @@ impl Editor {
             sidebar_drag: None,
             sidebar_press_dragged: false,
             sidebar_row_bounds: Rc::default(),
+            sidebar_keyboard_page: None,
+            copied_sidebar_page: None,
             paper_color: theme::PaperColor::default(),
             preferences_file: None,
             today: CalendarDate::today(),
@@ -856,8 +865,10 @@ impl Editor {
     /// Moves the cursor and clears the selection. This is the one place that
     /// resets transient state (IME composition, preferred column, `/` menu).
     fn set_caret(&mut self, caret: Caret, cx: &mut Context<Self>) {
-        // The cursor going back to the page leaves the edited cell or menu.
+        // The cursor going back to the page leaves the edited cell or menu,
+        // and takes the keyboard back from the sidebar's tree.
         self.close_fields(cx);
+        self.sidebar_keyboard_page = None;
         self.caret = caret;
         self.selection_anchor = caret.offset;
         self.block_selection = None;
@@ -923,7 +934,10 @@ impl Editor {
     // Each method below runs when the matching shortcut is pressed.
 
     fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
-        if self.field_key(FieldKey::Left, cx) || self.switch_block_menu_page(false, cx) {
+        if self.field_key(FieldKey::Left, cx)
+            || self.switch_block_menu_page(false, cx)
+            || self.fold_in_sidebar(cx)
+        {
             return;
         }
         let selected_range = self.selected_range();
@@ -939,7 +953,10 @@ impl Editor {
     }
 
     fn right(&mut self, _: &Right, _: &mut Window, cx: &mut Context<Self>) {
-        if self.field_key(FieldKey::Right, cx) || self.switch_block_menu_page(true, cx) {
+        if self.field_key(FieldKey::Right, cx)
+            || self.switch_block_menu_page(true, cx)
+            || self.unfold_in_sidebar(cx)
+        {
             return;
         }
         let selected_range = self.selected_range();
@@ -1058,6 +1075,9 @@ impl Editor {
         if self.has_focused_field() {
             return self.field_move_highlight(false, cx);
         }
+        if self.block_menu.is_none() && self.move_in_sidebar(false, cx) {
+            return;
+        }
         if let Some(slash_menu) = &mut self.slash_menu {
             slash_menu.highlighted_item = slash_menu.highlighted_item.saturating_sub(1);
             return cx.notify();
@@ -1074,6 +1094,9 @@ impl Editor {
     fn down(&mut self, _: &Down, _: &mut Window, cx: &mut Context<Self>) {
         if self.has_focused_field() {
             return self.field_move_highlight(true, cx);
+        }
+        if self.block_menu.is_none() && self.move_in_sidebar(true, cx) {
+            return;
         }
         if self.slash_menu.is_some() {
             let item_count = self.slash_menu_items().len();
@@ -1293,6 +1316,9 @@ impl Editor {
         if self.confirmation.is_some() {
             return self.confirm(cx);
         }
+        if self.block_menu.is_none() && self.enter_page_from_sidebar(cx) {
+            return;
+        }
         if self.slash_menu.is_some() {
             return self.confirm_slash_menu(None, cx);
         }
@@ -1314,6 +1340,7 @@ impl Editor {
             return self.field_escape(cx);
         }
         if self.cancel_sidebar_drag(cx)
+            || self.leave_sidebar_keyboard(cx)
             || self.cancel_block_drag(cx)
             || self.close_block_menu(cx)
             || self.finish_marquee(cx)
@@ -1342,7 +1369,7 @@ impl Editor {
         if self.has_focused_field() {
             return self.field_copy(cx);
         }
-        if self.copy_selected_blocks(cx) {
+        if self.copy_sidebar_page(cx) || self.copy_selected_blocks(cx) {
             return;
         }
         let selected_range = self.selected_range();
@@ -1369,6 +1396,9 @@ impl Editor {
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
         if self.has_focused_field() {
             return self.field_paste(cx);
+        }
+        if self.paste_sidebar_page(cx) {
+            return;
         }
         let Some(clipboard) = cx.read_from_clipboard() else {
             return;
@@ -3267,7 +3297,9 @@ impl Render for Editor {
                 }
             }))
             .on_action(cx.listener(|editor, _: &DuplicateBlocks, _, cx| {
-                editor.duplicate_blocks(cx);
+                if !editor.duplicate_sidebar_page(cx) {
+                    editor.duplicate_blocks(cx);
+                }
             }))
             .on_action(cx.listener(|editor, _: &ToggleBold, _, cx| {
                 editor.toggle_text_style(TextStyle::Bold, cx);

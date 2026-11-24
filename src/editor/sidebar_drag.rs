@@ -19,7 +19,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use atelier_core::{BlockId, Caret, DocumentId, DocumentKind, EditKind, PagePlace};
+use atelier_core::{DocumentId, DocumentKind, PagePlace};
 use gpui::{
     AnyElement, Bounds, Context, MouseDownEvent, Pixels, Point, Task, anchored, deferred, div,
     point, prelude::*, px,
@@ -164,33 +164,15 @@ impl Editor {
         drag.moved
     }
 
-    /// Moves a page as one undo step. A move can change the blocks of the
-    /// open page (it may be the old or the new parent): the cursor then
-    /// follows its block.
+    /// Moves a page as one undo step, and unfolds a new parent.
     fn move_page_in_tree(&mut self, page: DocumentId, place: PagePlace, cx: &mut Context<Self>) {
-        let caret_block = self.page().blocks[self.caret.block].id;
-        let blocks_before = self.open_page_block_ids();
-        self.start_undo_step(EditKind::Other);
-        if !self.workspace.move_page(page, place) {
-            return;
-        }
-        if let PagePlace::Inside(new_parent) = place
+        let moved = self.change_page_tree(|workspace| workspace.move_page(page, place), cx);
+        if moved
+            && let PagePlace::Inside(new_parent) = place
             && !self.expanded_in_sidebar.contains(&new_parent)
         {
             self.toggle_in_sidebar(new_parent, cx);
         }
-        let blocks_after = self.open_page_block_ids();
-        if blocks_after != blocks_before {
-            let caret = match blocks_after.iter().position(|&id| id == caret_block) {
-                Some(block_index) => Caret::new(block_index, self.caret.offset),
-                None => Caret::new(self.caret.block.min(blocks_after.len() - 1), 0),
-            };
-            self.set_caret(caret, cx);
-        }
-    }
-
-    fn open_page_block_ids(&self) -> Vec<BlockId> {
-        self.page().blocks.iter().map(|block| block.id).collect()
     }
 
     /// Where `dragged_page` would land with the mouse at `position`: `None`
@@ -358,6 +340,7 @@ mod tests {
 
     use super::*;
     use crate::editor::test_support::open_editor_on;
+    use atelier_core::Caret;
 
     const IN_THE_TOP: f32 = 0.1;
     const IN_THE_MIDDLE: f32 = 0.5;

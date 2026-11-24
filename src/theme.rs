@@ -351,6 +351,11 @@ pub fn sidebar_drop_target() -> Hsla {
     accent().opacity(0.18)
 }
 
+/// Outline of the sidebar row the keyboard acts on.
+pub fn sidebar_keyboard_outline() -> Hsla {
+    accent().opacity(0.55)
+}
+
 /// Thickness of the line showing where a dragged page would land.
 pub const SIDEBAR_DROP_LINE: f32 = 2.;
 /// Widest label following the pointer while dragging a page.

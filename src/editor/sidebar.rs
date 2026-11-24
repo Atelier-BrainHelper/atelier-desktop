@@ -118,6 +118,18 @@ impl Editor {
         rows
     }
 
+    /// The pages of the visible rows, top to bottom: what the keyboard
+    /// walks through.
+    pub(super) fn visible_sidebar_pages(&self) -> Vec<DocumentId> {
+        if !self.private_section_open {
+            return Vec::new();
+        }
+        self.sidebar_rows()
+            .into_iter()
+            .map(|row| row.page_id)
+            .collect()
+    }
+
     /// Folds or unfolds the sub-pages of a page in the sidebar.
     pub(super) fn toggle_in_sidebar(&mut self, page_id: DocumentId, cx: &mut Context<Self>) {
         let is_opening = !self.expanded_in_sidebar.remove(&page_id);
@@ -661,8 +673,10 @@ impl Editor {
                 }
                 window.focus(&editor.focus_handle, cx);
                 editor.open_page(page_id, cx);
+                editor.activate_sidebar_row(page_id, cx);
             }));
 
+        let is_keyboard_row = self.sidebar_keyboard_target() == Some(page_id);
         let row_bounds = self.sidebar_row_bounds.clone();
         let line_left = 8. + 16. * row.depth as f32;
         // The slot opens first, pushing the rows below; the row then fades in.
@@ -693,6 +707,19 @@ impl Editor {
                 .left_0()
                 .size_full(),
             )
+            .when(is_keyboard_row, |slot| {
+                slot.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(theme::SIDEBAR_ROW_HEIGHT))
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(theme::sidebar_keyboard_outline()),
+                )
+            })
             .when_some(
                 drop_mark.filter(|mark| *mark != RowDropMark::Inside),
                 |slot, mark| {
