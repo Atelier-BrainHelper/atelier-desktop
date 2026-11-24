@@ -223,7 +223,8 @@ pub const PAPER_SHEEN_REACH: f32 = 0.42;
 /// The largest side, in pixels, of the tiny copy of a cover that the paper
 /// stretches into a blur: smaller is blurrier. At this size, one pixel of
 /// a cover across the page covers about `PAPER_BLUR` on screen, like the
-/// text's smudges.
+/// text's smudges. Only macOS makes that copy for now.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub const COVER_BLUR_SOURCE_SIZE: u32 = 80;
 /// The height of the fade at a scrolling edge (the sidebar's list).
 pub const SCROLL_FADE_HEIGHT: f32 = 28.;

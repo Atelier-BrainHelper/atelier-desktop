@@ -560,6 +560,7 @@ pub struct Editor {
     /// Whether the sidebar is hidden, floating or pinned, and its animation.
     sidebar_motion: SidebarMotion,
     /// Where the macOS window buttons were last placed.
+    #[cfg(target_os = "macos")]
     window_buttons_position: Option<(f32, f32)>,
     /// A measurement waiting for the next frame (see the `perf` module):
     /// what is measured, and when it started.
@@ -723,6 +724,7 @@ impl Editor {
             sidebar_scroll: ScrollHandle::new(),
             sidebar_folds: SidebarFolds::default(),
             sidebar_motion: SidebarMotion::new(),
+            #[cfg(target_os = "macos")]
             window_buttons_position: None,
             pending_timing: Some(("first frame since launch", perf::process_start())),
             block_layouts: Rc::default(),
@@ -3380,6 +3382,9 @@ impl Render for Editor {
             window.request_animation_frame();
         }
         let sidebar_layout = self.sidebar_motion.layout();
+        // The traffic-light buttons only exist on macOS; gpui exposes this
+        // setter only there.
+        #[cfg(target_os = "macos")]
         if self.window_buttons_position != Some(sidebar_layout.window_buttons) {
             let (buttons_x, buttons_y) = sidebar_layout.window_buttons;
             window.set_traffic_light_position(point(px(buttons_x), px(buttons_y)));
