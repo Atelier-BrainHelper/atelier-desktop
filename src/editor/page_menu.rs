@@ -47,6 +47,17 @@ impl Editor {
         true
     }
 
+    /// Delete or Backspace while the page menu is open: its page goes to
+    /// the trash, wherever the cursor is (in the page's text, say). Returns
+    /// `false` when the menu isn't open.
+    pub(super) fn trash_page_of_open_menu(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(menu) = self.page_menu else {
+            return false;
+        };
+        self.move_page_to_trash(menu.page, cx);
+        true
+    }
+
     /// Whether the page menu of `page` is open.
     pub(super) fn has_page_menu_open_on(&self, page: DocumentId) -> bool {
         self.page_menu.is_some_and(|menu| menu.page == page)
@@ -195,6 +206,26 @@ mod tests {
             assert_eq!(editor.history.current_page(), today, "the page stays open");
         });
         assert!(is_drawn("page-menu", cx));
+    }
+
+    #[gpui::test]
+    fn delete_trashes_the_menus_page_even_with_the_cursor_in_the_text(cx: &mut TestAppContext) {
+        let (workspace, today, ideas) = two_pages();
+        let (editor, cx) = open_editor_on(cx, workspace, today, Caret::new(0, 5));
+        cx.run_until_parked();
+        let row = cx.debug_bounds("sidebar-row-1").expect("the row is drawn");
+        cx.simulate_mouse_down(row.center(), MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(row.center(), MouseButton::Right, Modifiers::none());
+        cx.simulate_keystrokes("backspace");
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.workspace.trash(), [ideas]);
+            assert_eq!(
+                editor.page().blocks[0].text,
+                "Today",
+                "the title is untouched"
+            );
+            assert!(editor.page_menu.is_none(), "the menu closes");
+        });
     }
 
     #[gpui::test]

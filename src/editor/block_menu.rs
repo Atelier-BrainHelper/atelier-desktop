@@ -527,6 +527,16 @@ impl Editor {
         true
     }
 
+    /// Escape while the menu is open: closes the sub-menu the keyboard is
+    /// in, or else the menu. Returns `false` when the menu isn't open.
+    pub(super) fn escape_open_block_menu(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.block_menu.is_none() {
+            return false;
+        }
+        self.escape_block_menu(cx);
+        true
+    }
+
     /// Escape: closes the sub-menu the keyboard is in, or else the menu.
     pub(super) fn escape_block_menu(&mut self, cx: &mut Context<Self>) {
         if self.switch_block_menu_page(false, cx) {
@@ -1377,6 +1387,39 @@ mod tests {
             first_kind.top(),
             turn_into.top(),
             "level with its line when there is room"
+        );
+    }
+
+    #[gpui::test]
+    fn shortcuts_act_on_the_selected_blocks_while_the_search_is_empty(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(4, 0));
+        click_handle(&editor, 3, cx);
+        cx.simulate_keystrokes("secondary-c");
+        let clipboard = cx.update(|_, cx| cx.read_from_clipboard()).unwrap();
+        assert_eq!(clipboard.text().unwrap().trim(), "b", "the block is copied");
+        assert_eq!(menu_state(&editor, cx), None, "the menu closes");
+        click_handle(&editor, 3, cx);
+        cx.simulate_keystrokes("backspace");
+        assert_eq!(texts(&editor, cx), ["T", "a", "a1", "c"]);
+        assert_eq!(menu_state(&editor, cx), None);
+    }
+
+    #[gpui::test]
+    fn once_something_is_typed_the_keys_edit_the_search(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(4, 0));
+        click_handle(&editor, 3, cx);
+        cx.simulate_input("dup");
+        cx.simulate_keystrokes("backspace");
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(
+                editor.block_menu.as_ref().unwrap().search_field.text(),
+                "du"
+            );
+        });
+        assert_eq!(
+            texts(&editor, cx),
+            ["T", "a", "a1", "b", "c"],
+            "no block deleted"
         );
     }
 

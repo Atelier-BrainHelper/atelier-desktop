@@ -115,13 +115,28 @@ impl Editor {
     /// cell, or the property menu.
     pub(super) fn has_focused_field(&self) -> bool {
         self.cell_editor.is_some()
-            || self.block_menu.is_some()
+            || self.block_menu_search_is_typed()
             || self.property_menu.is_some()
             || self.link_editor.is_some()
             || self.equation_editor.is_some()
             || self.date_editor.is_some()
             || self.settings_panel.is_some()
             || self.icon_picker.is_some()
+    }
+
+    /// Whether something is typed in the block menu's "Search actions".
+    /// While it is empty, the keyboard's shortcuts (Delete, Cmd+C, Cmd+D…)
+    /// still act on the selected blocks; only typing goes to the field.
+    fn block_menu_search_is_typed(&self) -> bool {
+        self.block_menu
+            .as_ref()
+            .is_some_and(|menu| !menu.search_field.text().is_empty())
+    }
+
+    /// Whether typed text goes to a field: a focused field, or the block
+    /// menu's search, even empty.
+    pub(super) fn typing_goes_to_field(&self) -> bool {
+        self.has_focused_field() || self.block_menu.is_some()
     }
 
     /// The text field that receives typing, if any. The property menu's name

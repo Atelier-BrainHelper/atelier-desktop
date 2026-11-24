@@ -979,6 +979,8 @@ impl Editor {
     fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
         if self.switch_block_menu_page(false, cx)
             || self.field_key(FieldKey::Left, cx)
+            // Over the block menu, an arrow with nothing to do stays there.
+            || self.block_menu.is_some()
             || self.fold_in_sidebar(cx)
         {
             return;
@@ -998,6 +1000,8 @@ impl Editor {
     fn right(&mut self, _: &Right, _: &mut Window, cx: &mut Context<Self>) {
         if self.switch_block_menu_page(true, cx)
             || self.field_key(FieldKey::Right, cx)
+            // Over the block menu, an arrow with nothing to do stays there.
+            || self.block_menu.is_some()
             || self.unfold_in_sidebar(cx)
         {
             return;
@@ -1228,9 +1232,10 @@ impl Editor {
         if self.field_key(FieldKey::Backspace, cx) {
             return;
         }
-        if self.trash_sidebar_page(cx) {
+        if self.trash_page_of_open_menu(cx) || self.trash_sidebar_page(cx) {
             return;
         }
+        self.close_block_menu(cx);
         if self.delete_selected_blocks(cx) {
             return;
         }
@@ -1271,9 +1276,10 @@ impl Editor {
         if self.field_key(FieldKey::Delete, cx) {
             return;
         }
-        if self.trash_sidebar_page(cx) {
+        if self.trash_page_of_open_menu(cx) || self.trash_sidebar_page(cx) {
             return;
         }
+        self.close_block_menu(cx);
         if self.delete_selected_blocks(cx) {
             return;
         }
@@ -1392,7 +1398,7 @@ impl Editor {
             || self.cancel_cover_reposition(cx)
             || self.leave_sidebar_keyboard(cx)
             || self.cancel_block_drag(cx)
-            || self.close_block_menu(cx)
+            || self.escape_open_block_menu(cx)
             || self.close_text_menu_popup(cx)
             || self.finish_marquee(cx)
             || self.cancel_confirmation(cx)
@@ -1420,6 +1426,7 @@ impl Editor {
         if self.has_focused_field() {
             return self.field_copy(cx);
         }
+        self.close_block_menu(cx);
         if self.copy_sidebar_page(cx) || self.copy_selected_blocks(cx) {
             return;
         }
@@ -1430,6 +1437,9 @@ impl Editor {
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.has_focused_field() {
+            self.close_block_menu(cx);
+        }
         if self.has_focused_field() {
             return self.field_cut(cx);
         }
@@ -1455,6 +1465,7 @@ impl Editor {
     /// to the sidebar's tree, over the selected text, or after the cursor's
     /// block (after the selected blocks, when some are).
     pub(super) fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
+        self.close_block_menu(cx);
         if self.paste_sidebar_page(cx) {
             return;
         }
@@ -3140,7 +3151,7 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
-        if self.has_focused_field() {
+        if self.typing_goes_to_field() {
             let range = self.field_range_from_utf16(&range_utf16);
             actual_range.replace(self.field_range_to_utf16(&range));
             return Some(self.field_text()[range].to_string());
@@ -3156,7 +3167,7 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
-        if self.has_focused_field() {
+        if self.typing_goes_to_field() {
             let (range, reversed) = self.field_selection_utf16();
             return Some(UTF16Selection { range, reversed });
         }
@@ -3167,7 +3178,7 @@ impl EntityInputHandler for Editor {
     }
 
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
-        if self.has_focused_field() {
+        if self.typing_goes_to_field() {
             return self.field_marked_range_utf16();
         }
         self.marked_range
@@ -3190,7 +3201,7 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.has_focused_field() {
+        if self.typing_goes_to_field() {
             let range = range_utf16.map(|utf16_range| self.field_range_from_utf16(&utf16_range));
             return self.field_replace_text(range, new_text, false, cx);
         }
@@ -3213,7 +3224,7 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.has_focused_field() {
+        if self.typing_goes_to_field() {
             let range = range_utf16.map(|utf16_range| self.field_range_from_utf16(&utf16_range));
             return self.field_replace_text(range, new_text, true, cx);
         }
@@ -3260,7 +3271,7 @@ impl EntityInputHandler for Editor {
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         // The IME window then appears at its default place.
-        if self.has_focused_field() {
+        if self.typing_goes_to_field() {
             return None;
         }
         let layout = self.block_layout(self.caret.block)?;
@@ -3281,7 +3292,7 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<usize> {
-        if self.has_focused_field() {
+        if self.typing_goes_to_field() {
             return None;
         }
         let offset = self.offset_at_position(self.caret.block, position);
@@ -3402,6 +3413,9 @@ impl Render for Editor {
                 }
             }))
             .on_action(cx.listener(|editor, _: &DuplicateBlocks, _, cx| {
+                if !editor.has_focused_field() {
+                    editor.close_block_menu(cx);
+                }
                 if !editor.duplicate_sidebar_page(cx) {
                     editor.duplicate_blocks(cx);
                 }
