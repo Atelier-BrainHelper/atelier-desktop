@@ -173,6 +173,30 @@ pub(super) fn button(
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
+/// A button whose action removes something ("Delete", "Move to Bin"):
+/// like [`button`], but its label and icon turn red while it is lit (under
+/// the mouse, or highlighted by the keyboard), to warn before the click.
+///
+/// The caller says when it is lit: GPUI's own hover style only reaches the
+/// icon, not text already laid out, so the color is chosen while drawing.
+pub(super) fn destructive_button(
+    id: impl Into<ElementId>,
+    icon_path: &'static str,
+    label: &'static str,
+    shortcut: Shortcut,
+    is_lit: bool,
+) -> Stateful<Div> {
+    let content_color = if is_lit {
+        theme::danger()
+    } else {
+        theme::text()
+    };
+    button_content_colored(icon_path, label, shortcut, content_color)
+        .id(id)
+        .cursor(CursorStyle::PointingHand)
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
 /// A button shown faded, for an action that doesn't work yet.
 pub(super) fn disabled_button(
     icon_path: &'static str,
@@ -185,6 +209,16 @@ pub(super) fn disabled_button(
 /// What every button shows: its icon and label on the left, its shortcut
 /// on the right.
 fn button_content(icon_path: &'static str, label: &'static str, shortcut: Shortcut) -> Div {
+    button_content_colored(icon_path, label, shortcut, theme::text())
+}
+
+/// [`button_content`], its icon and label in `content_color`.
+fn button_content_colored(
+    icon_path: &'static str,
+    label: &'static str,
+    shortcut: Shortcut,
+    content_color: gpui::Hsla,
+) -> Div {
     div()
         .w_full()
         .h(px(theme::MENU_BUTTON_HEIGHT))
@@ -200,7 +234,8 @@ fn button_content(icon_path: &'static str, label: &'static str, shortcut: Shortc
                 .flex()
                 .items_center()
                 .gap(px(theme::MENU_ICON_GAP))
-                .child(icon(icon_path, theme::MENU_ICON_SIZE))
+                .text_color(content_color)
+                .child(icon(icon_path, theme::MENU_ICON_SIZE).text_color(content_color))
                 .child(label),
         )
         .child(shortcut_element(shortcut))

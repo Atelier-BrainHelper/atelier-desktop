@@ -25,6 +25,7 @@
 //! - `notice`: the bar that shows errors (a page that can't be opened…);
 //! - `text_styles`: Cmd+B, Cmd+I, Cmd+U, Cmd+Shift+S and Cmd+E on text;
 //! - `link_editor`: web links (Cmd+K, pasting an address, Cmd+click);
+//! - `page_palette`: the search of pages (Cmd+K) and "Move to";
 //! - `inline_objects`: how mentions and equations are drawn in the text,
 //!   and clicks on them;
 //! - `mentions`: the `@` menu and the backlinks;
@@ -40,6 +41,7 @@
 //! - `trash`: the trash panel, the bar of a trashed page, and the
 //!   confirmation before deleting for good;
 //! - `sidebar`: the sidebar and the top bar;
+//! - `workspace_name`: the workspace's name, renamed in place;
 //! - `sidebar_motion`: how the sidebar hides, floats and pins (Cmd+S);
 //! - `sidebar_folds`: the two-beat animation of unfolding a page in the tree;
 //! - `material`: the app's dotted background and the sidebar's frost;
@@ -53,7 +55,9 @@
 mod block_drag;
 mod block_menu;
 mod block_selection;
+mod caret_motion;
 mod cell_editing;
+mod code_edges;
 mod date_editor;
 mod emoji_colors;
 mod equation_editor;
@@ -67,6 +71,7 @@ mod menu;
 mod notice;
 mod page_cover;
 mod page_menu;
+mod page_palette;
 mod property_menu;
 mod settings;
 mod sidebar;
@@ -81,6 +86,7 @@ mod text_field;
 mod text_menu;
 mod text_styles;
 mod trash;
+mod workspace_name;
 
 use std::{
     cell::{Cell, RefCell},
@@ -120,11 +126,12 @@ use inline_objects::InlineObject;
 use link_editor::LinkEditor;
 use mentions::MentionMenu;
 use page_menu::PageMenu;
+use page_palette::PagePalette;
 use settings::SettingsPanel;
 use sidebar_drag::{SidebarDrag, SidebarRowsBounds};
 use sidebar_folds::SidebarFolds;
 use sidebar_motion::SidebarMotion;
-use text_field::FieldKey;
+use text_field::{FieldKey, TextField};
 use text_menu::TextMenuPopup;
 use trash::Confirmation;
 
@@ -152,6 +159,7 @@ actions!(
         SelectToBlockEnd,
         SelectAll,
         Enter,
+        InsertLineBreak,
         Escape,
         Copy,
         Cut,
@@ -250,6 +258,7 @@ pub fn bind_keys(cx: &mut App) {
         shortcut("shift-end", Box::new(SelectToBlockEnd)),
         shortcut(&format!("{command_key}-a"), Box::new(SelectAll)),
         shortcut("enter", Box::new(Enter)),
+        shortcut("shift-enter", Box::new(InsertLineBreak)),
         shortcut("escape", Box::new(Escape)),
         shortcut(&format!("{command_key}-c"), Box::new(Copy)),
         shortcut(&format!("{command_key}-x"), Box::new(Cut)),
@@ -546,6 +555,14 @@ pub struct Editor {
     /// The page menu (right-click on a page in the sidebar, or its "…"
     /// button), when open.
     page_menu: Option<PageMenu>,
+    /// The page palette (search, "Move to"), while it is open.
+    page_palette: Option<PagePalette>,
+    /// How the cursor blinks and glides (see `caret_motion`).
+    caret_motion: caret_motion::CaretMotion,
+    /// How the cursor is drawn in this frame, set before the blocks are.
+    caret_look: caret_motion::CaretLook,
+    /// The field of the workspace's name, while it is being renamed.
+    workspace_name_field: Option<TextField>,
     /// The small menu opened from the text menu (block types, "Date"), if
     /// any.
     text_menu_popup: Option<TextMenuPopup>,
@@ -718,6 +735,14 @@ impl Editor {
             table_scroll_x: px(0.),
             hidden_blocks: Vec::new(),
             page_menu: None,
+            page_palette: None,
+            caret_motion: caret_motion::CaretMotion::default(),
+            caret_look: caret_motion::CaretLook {
+                opacity: 1.,
+                glide: None,
+                is_in_code: false,
+            },
+            workspace_name_field: None,
             text_menu_popup: None,
             text_menu_place: Rc::default(),
             private_section_open: true,
@@ -910,6 +935,8 @@ impl Editor {
     /// Moves the cursor and clears the selection. This is the one place that
     /// resets transient state (IME composition, preferred column, `/` menu).
     fn set_caret(&mut self, caret: Caret, cx: &mut Context<Self>) {
+        // An equation being written is kept, which may move `caret`.
+        let caret = self.save_equation_before_moving(caret);
         // The cursor going back to the page leaves the edited cell or menu,
         // and takes the keyboard back from the sidebar's tree.
         self.close_fields(cx);
@@ -980,11 +1007,15 @@ impl Editor {
 
     fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
         if self.switch_block_menu_page(false, cx)
+            || self.leave_equation_field_by_arrow(false, cx)
             || self.field_key(FieldKey::Left, cx)
             // Over the block menu, an arrow with nothing to do stays there.
             || self.block_menu.is_some()
             || self.fold_in_sidebar(cx)
         {
+            return;
+        }
+        if self.enter_equation_by_arrow(false, cx) || self.cross_code_edge(false, cx) {
             return;
         }
         let selected_range = self.selected_range();
@@ -993,6 +1024,7 @@ impl Editor {
         } else if self.caret.offset > 0 {
             let offset = previous_boundary(self.caret_block_text(), self.caret.offset);
             self.set_caret(Caret::new(self.caret.block, offset), cx);
+            self.arrive_at_code_edge(false);
         } else if let Some(previous_index) = self.previous_text_block(self.caret.block) {
             let end = self.page().blocks[previous_index].text.len();
             self.set_caret(Caret::new(previous_index, end), cx);
@@ -1001,11 +1033,15 @@ impl Editor {
 
     fn right(&mut self, _: &Right, _: &mut Window, cx: &mut Context<Self>) {
         if self.switch_block_menu_page(true, cx)
+            || self.leave_equation_field_by_arrow(true, cx)
             || self.field_key(FieldKey::Right, cx)
             // Over the block menu, an arrow with nothing to do stays there.
             || self.block_menu.is_some()
             || self.unfold_in_sidebar(cx)
         {
+            return;
+        }
+        if self.enter_equation_by_arrow(true, cx) || self.cross_code_edge(true, cx) {
             return;
         }
         let selected_range = self.selected_range();
@@ -1014,6 +1050,7 @@ impl Editor {
         } else if self.caret.offset < self.caret_block_text().len() {
             let offset = next_boundary(self.caret_block_text(), self.caret.offset);
             self.set_caret(Caret::new(self.caret.block, offset), cx);
+            self.arrive_at_code_edge(true);
         } else if let Some(next_index) = self.next_text_block(self.caret.block) {
             self.set_caret(Caret::new(next_index, 0), cx);
         }
@@ -1390,6 +1427,37 @@ impl Editor {
         let caret = self.caret;
         let new_caret = self.edit_page(|page| page.split(caret));
         self.set_caret(new_caret, cx);
+    }
+
+    /// Shift+Enter: a new line inside the block (the core's
+    /// `insert_line_break`), where Enter starts a new block. In a field or
+    /// a menu, it does what Enter does there; in the title, nothing.
+    fn insert_line_break(
+        &mut self,
+        _: &InsertLineBreak,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let enter_does_it = self.has_focused_field()
+            || self.confirmation.is_some()
+            || self.slash_menu.is_some()
+            || self.mention_menu.is_some()
+            || self.block_menu.is_some()
+            || self.block_selection.is_some()
+            || self.sidebar_keyboard_page.is_some();
+        if enter_does_it {
+            return self.enter(&Enter, window, cx);
+        }
+        let caret_block = self.caret.block;
+        if !self.page().blocks[caret_block].kind.holds_line_breaks() {
+            return;
+        }
+        self.start_undo_step(EditKind::Typing);
+        self.delete_selection();
+        let caret = self.caret;
+        if let Some(new_caret) = self.edit_page(|page| page.insert_line_break(caret)) {
+            self.set_caret(new_caret, cx);
+        }
     }
 
     fn escape(&mut self, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
@@ -2316,9 +2384,7 @@ impl Editor {
             let is_selected = self.selected_blocks.contains(&item_index);
             // The highlight leaves out the space above the block, so that
             // selected blocks stay visibly apart.
-            let highlight_top = theme::metrics(self.page().blocks[item_index].kind)
-                .space_above
-                .max(px(theme::BLOCK_SELECTION_MIN_GAP));
+            let highlight_top = block_area_top(self.page().blocks[item_index].kind);
             let block_element = div()
                 .pl(px(theme::INDENT_WIDTH * depth as f32))
                 .child(
@@ -2463,17 +2529,19 @@ impl Editor {
     /// over the row; pressing it selects the block and starts a drag (see
     /// `block_drag`).
     fn render_drag_handle(&self, block_index: usize, cx: &mut Context<Self>) -> impl IntoElement {
-        let metrics = theme::metrics(self.page().blocks[block_index].kind);
-        // Centered on the block's first line.
-        let top = metrics.space_above
-            + ((metrics.line_height - px(theme::DRAG_HANDLE_HEIGHT)) / 2.).max(px(0.));
+        let area_top = block_area_top(self.page().blocks[block_index].kind);
         div()
             .id(("drag-handle", block_index))
+            .debug_selector(move || format!("drag-handle-{block_index}"))
             .absolute()
-            .top(top)
+            // The block's whole area, as its selection highlight.
+            .top(area_top)
+            .bottom_0()
             .left(px(-theme::DRAG_HANDLE_WIDTH - theme::DRAG_HANDLE_GAP))
             .w(px(theme::DRAG_HANDLE_WIDTH))
-            .h(px(theme::DRAG_HANDLE_HEIGHT))
+            .flex()
+            .items_center()
+            .justify_center()
             .rounded(px(theme::DRAG_HANDLE_RADIUS))
             .bg(theme::drag_handle_background())
             .cursor(CursorStyle::OpenHand)
@@ -2494,9 +2562,14 @@ impl Editor {
             })
             .active(|handle| handle.shadow(Vec::new()))
             .child(
+                // The dots keep their size whatever the block's height,
+                // centered in the handle.
                 svg()
+                    .debug_selector(move || format!("drag-handle-dots-{block_index}"))
                     .path("icons/drag-handle.svg")
-                    .size_full()
+                    .w(px(theme::DRAG_HANDLE_DOTS_WIDTH))
+                    .h(px(theme::DRAG_HANDLE_DOTS_HEIGHT))
+                    .flex_none()
                     .text_color(theme::drag_handle_dots()),
             )
             .on_mouse_down(
@@ -2608,6 +2681,8 @@ impl Editor {
             has_caret && self.selected_range().is_empty() && self.block_selection.is_none();
         let reveals_caret = has_caret && self.reveal_caret_in_frame;
         let caret_offset = block_text.displayed_offset(self.caret.offset);
+        let caret_look = self.caret_look;
+        let painted_caret = self.caret_motion.painted.clone();
         let focus_handle = self.focus_handle.clone();
         let editor = cx.entity();
         let caret_overlay = canvas(
@@ -2643,11 +2718,20 @@ impl Editor {
                     && let Some(caret_position) = text_layout.position_for_index(caret_offset)
                 {
                     let caret_height = text_layout.line_height() - px(4.);
-                    let caret_origin = point(caret_position.x, caret_position.y + px(2.));
-                    window.paint_quad(fill(
-                        Bounds::new(caret_origin, size(px(2.), caret_height)),
-                        theme::caret(),
-                    ));
+                    let resting_origin = point(caret_position.x, caret_position.y + px(2.));
+                    // Gliding from another block: between there and here.
+                    let caret_origin = match caret_look.glide {
+                        Some((from, progress)) => from + (resting_origin - from) * progress,
+                        None => resting_origin,
+                    };
+                    let (caret_width, caret_color) = if caret_look.is_in_code {
+                        (px(theme::CARET_IN_CODE_WIDTH), theme::inline_code_text())
+                    } else {
+                        (px(theme::CARET_WIDTH), theme::caret())
+                    };
+                    let caret_bounds = Bounds::new(caret_origin, size(caret_width, caret_height));
+                    painted_caret.set(Some((block_index, caret_bounds)));
+                    window.paint_quad(fill(caret_bounds, caret_color.opacity(caret_look.opacity)));
                 }
             },
         )
@@ -3111,6 +3195,16 @@ fn text_runs(
 
 /// The title shown for a document: "Untitled" when it has none, as in
 /// Notion.
+/// Where a block's area starts, under its row's top: the space above the
+/// block, kept apart from the block above by a small gap. Its selection
+/// highlight and its ⋮⋮ handle both cover this area, down to the row's
+/// bottom.
+fn block_area_top(kind: BlockKind) -> Pixels {
+    theme::metrics(kind)
+        .space_above
+        .max(px(theme::BLOCK_SELECTION_MIN_GAP))
+}
+
 fn displayed_title(title: &str) -> &str {
     if title.is_empty() { "Untitled" } else { title }
 }
@@ -3371,6 +3465,7 @@ impl Render for Editor {
         let sidebar_is_in_use = self.settings_panel.is_some()
             || self.trash_panel_open
             || self.page_menu.is_some()
+            || self.is_moving_a_page_with_the_palette()
             || self.has_sidebar_drag();
         self.sidebar_motion.hold_open(sidebar_is_in_use, frame_time);
         self.sidebar_motion.advance(frame_time);
@@ -3381,14 +3476,21 @@ impl Render for Editor {
         if sidebar_is_fading || page_links_are_fading || menu_buttons_are_fading {
             window.request_animation_frame();
         }
+        self.caret_look = self.advance_caret_motion(frame_time, window, cx);
         let sidebar_layout = self.sidebar_motion.layout();
         // The traffic-light buttons only exist on macOS; gpui exposes this
         // setter only there.
+        // On whole points: between two, AppKit resamples the buttons' image,
+        // which blurs them and makes them look squashed. The springs stop a
+        // hair away from their target (12.0003), so this matters at rest too.
         #[cfg(target_os = "macos")]
-        if self.window_buttons_position != Some(sidebar_layout.window_buttons) {
+        {
             let (buttons_x, buttons_y) = sidebar_layout.window_buttons;
-            window.set_traffic_light_position(point(px(buttons_x), px(buttons_y)));
-            self.window_buttons_position = Some(sidebar_layout.window_buttons);
+            let whole_points = (buttons_x.round(), buttons_y.round());
+            if self.window_buttons_position != Some(whole_points) {
+                window.set_traffic_light_position(point(px(whole_points.0), px(whole_points.1)));
+                self.window_buttons_position = Some(whole_points);
+            }
         }
         if self.sidebar_motion.is_animating() || self.sidebar_folds.is_animating() {
             window.request_animation_frame();
@@ -3426,6 +3528,7 @@ impl Render for Editor {
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::enter))
             .on_action(cx.listener(Self::escape))
+            .on_action(cx.listener(Self::insert_line_break))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::paste))
@@ -3478,7 +3581,7 @@ impl Render for Editor {
                 editor.toggle_equation(cx);
             }))
             .on_action(cx.listener(|editor, _: &EditLink, _, cx| {
-                editor.open_link_editor(cx);
+                editor.edit_link_or_search(cx);
             }))
             .on_action(cx.listener(|editor, _: &MoveBlocksUp, _, cx| {
                 editor.move_blocks_vertically(false, cx);
@@ -3561,6 +3664,7 @@ impl Render for Editor {
             .children(self.render_marquee())
             .children(self.render_block_menu(window, cx))
             .children(self.render_page_menu(cx))
+            .children(self.render_page_palette(window, cx))
             .children(self.render_text_menu(window, cx))
             .children(self.render_link_editor(cx))
             .children(self.render_equation_editor(cx))
@@ -3590,6 +3694,32 @@ mod tests {
     } else {
         "ctrl"
     };
+
+    #[gpui::test]
+    fn shift_enter_starts_a_new_line_in_the_same_block(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 3));
+        cx.simulate_keystrokes("shift-enter");
+        cx.simulate_input("x");
+        assert_eq!(
+            outline(&editor, cx),
+            [("T".to_string(), 0), ("one\nx two three".to_string(), 0)]
+        );
+        // The typing, then the line break: two undo steps.
+        cx.simulate_keystrokes("secondary-z secondary-z");
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.page().blocks[1].text, "one two three", "undo");
+        });
+    }
+
+    #[gpui::test]
+    fn shift_enter_in_the_title_does_nothing(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(0, 1));
+        cx.simulate_keystrokes("shift-enter");
+        assert_eq!(
+            outline(&editor, cx),
+            [("T".to_string(), 0), ("one two three".to_string(), 0)]
+        );
+    }
 
     #[gpui::test]
     fn the_word_key_with_arrows_moves_by_word(cx: &mut TestAppContext) {

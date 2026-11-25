@@ -15,6 +15,7 @@ use gpui::{
 };
 
 use super::material::{PaperCorners, ScrollFade};
+use super::page_palette::PalettePurpose;
 use super::sidebar_drag::{RowDropMark, SidebarRowBounds};
 use super::sidebar_folds::FoldAmount;
 use super::sidebar_motion::SidebarMode;
@@ -32,9 +33,6 @@ struct SidebarRow {
 
 /// How far the list's fades die out into the gaps above and below it.
 const SIDEBAR_FADE_OUTER_REACH: f32 = 10.;
-
-/// How many shortcuts the row of favorites holds.
-const FAVORITE_COUNT: usize = 3;
 
 /// An icon of `assets/icons/`, tinted with `color`.
 pub(super) fn sidebar_icon(icon_path: &'static str, icon_size: f32, color: Hsla) -> Svg {
@@ -58,23 +56,6 @@ fn sidebar_icon_button(
         .cursor(CursorStyle::PointingHand)
         .hover(|style| style.bg(theme::hover()))
         .child(sidebar_icon(icon_path, icon_size, theme::sidebar_icon()))
-}
-
-/// The search field. Search isn't built yet, and Cmd+K still edits links:
-/// this is its place in the design.
-fn render_search_field() -> impl IntoElement {
-    div()
-        .h(px(theme::SIDEBAR_SEARCH_HEIGHT))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_between()
-        .px(px(8.))
-        .rounded(px(8.))
-        .bg(theme::sidebar_control())
-        .text_color(theme::sidebar_search_text())
-        .child("Search")
-        .child(div().text_size(px(12.)).line_height(px(14.)).child("⌘ K"))
 }
 
 impl Editor {
@@ -215,7 +196,7 @@ impl Editor {
     }
 
     /// The sidebar, as designed in Figma ("Paper Mac"): the window controls,
-    /// search, favorites, the "Private" pages, and the workspace footer.
+    /// search, the "Private" pages, and the workspace footer.
     /// Pinned, it sits on the app's background; floating, it is a frosted
     /// panel over the page (see `sidebar_motion`).
     pub(super) fn render_sidebar(
@@ -256,29 +237,36 @@ impl Editor {
                     a: color.a * strength,
                     ..color
                 };
-                sidebar.occlude().shadow(vec![
-                    BoxShadow {
-                        color: faded(theme::floating_sidebar_shadow()),
-                        offset: point(px(0.), px(10.)),
-                        blur_radius: px(28.),
-                        spread_radius: px(0.),
-                        inset: false,
-                    },
-                    BoxShadow {
-                        color: faded(theme::floating_sidebar_contact_shadow()),
-                        offset: point(px(0.), px(2.)),
-                        blur_radius: px(5.),
-                        spread_radius: px(0.),
-                        inset: false,
-                    },
-                    BoxShadow {
-                        color: faded(theme::floating_sidebar_outline()),
-                        offset: point(px(0.), px(0.)),
-                        blur_radius: px(0.5),
-                        spread_radius: px(0.5),
-                        inset: false,
-                    },
-                ])
+                // Floating, the sidebar hides the window under it from the
+                // mouse, so the window no longer hears the moves: the
+                // sidebar passes them on, or a drag of its pages would
+                // never move. Pinned, the window hears them itself.
+                sidebar
+                    .occlude()
+                    .on_mouse_move(cx.listener(Self::on_mouse_move))
+                    .shadow(vec![
+                        BoxShadow {
+                            color: faded(theme::floating_sidebar_shadow()),
+                            offset: point(px(0.), px(10.)),
+                            blur_radius: px(28.),
+                            spread_radius: px(0.),
+                            inset: false,
+                        },
+                        BoxShadow {
+                            color: faded(theme::floating_sidebar_contact_shadow()),
+                            offset: point(px(0.), px(2.)),
+                            blur_radius: px(5.),
+                            spread_radius: px(0.),
+                            inset: false,
+                        },
+                        BoxShadow {
+                            color: faded(theme::floating_sidebar_outline()),
+                            offset: point(px(0.), px(0.)),
+                            blur_radius: px(0.5),
+                            spread_radius: px(0.5),
+                            inset: false,
+                        },
+                    ])
             })
             .text_size(px(16.))
             .line_height(px(18.))
@@ -299,14 +287,7 @@ impl Editor {
                             .flex()
                             .flex_col()
                             .gap(px(8.))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(12.))
-                                    .child(render_search_field())
-                                    .child(self.render_favorites(cx)),
-                            )
+                            .child(self.render_search_field(cx))
                             .child(
                                 div()
                                     .flex()
@@ -413,40 +394,28 @@ impl Editor {
             .child(sidebar_icon(icon_path, 17., icon_color))
     }
 
-    /// Three shortcuts. Favorites don't exist in the core yet: until they
-    /// do, these are the first three top-level pages.
-    fn render_favorites(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let favorite_pages: Vec<DocumentId> = self
-            .workspace
-            .root_documents()
-            .iter()
-            .take(FAVORITE_COUNT)
-            .copied()
-            .collect();
+    /// The search field: a click opens the search of pages, as Cmd+K
+    /// does (see `page_palette`).
+    fn render_search_field(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
+            .id("sidebar-search")
+            .debug_selector(|| "sidebar-search".to_string())
+            .h(px(theme::SIDEBAR_SEARCH_HEIGHT))
+            .flex_none()
             .flex()
-            .gap(px(8.))
-            .children((0..FAVORITE_COUNT).map(|favorite_index| {
-                let card = div()
-                    .id(("sidebar-favorite", favorite_index))
-                    .flex_1()
-                    .h(px(theme::SIDEBAR_FAVORITE_HEIGHT))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(6.))
-                    .bg(theme::sidebar_control());
-                match favorite_pages.get(favorite_index).copied() {
-                    Some(page_id) => card
-                        .cursor(CursorStyle::PointingHand)
-                        .hover(|style| style.bg(theme::sidebar_selected()))
-                        .child(displayed_icon(self.workspace.info(page_id)))
-                        .on_click(cx.listener(move |editor, _, window, cx| {
-                            window.focus(&editor.focus_handle, cx);
-                            editor.open_page(page_id, cx);
-                        })),
-                    None => card,
-                }
+            .items_center()
+            .justify_between()
+            .px(px(8.))
+            .rounded(px(8.))
+            .bg(theme::sidebar_control())
+            .cursor(CursorStyle::PointingHand)
+            .hover(|style| style.bg(theme::sidebar_selected()))
+            .text_color(theme::sidebar_search_text())
+            .child("Search")
+            .child(div().text_size(px(12.)).line_height(px(14.)).child("⌘ K"))
+            .on_click(cx.listener(|editor, _, window, cx| {
+                window.focus(&editor.focus_handle, cx);
+                editor.open_page_palette(PalettePurpose::Search, None, cx);
             }))
     }
 
@@ -479,8 +448,8 @@ impl Editor {
             }))
     }
 
-    /// The footer: notifications (not built yet), a new page, the settings,
-    /// a new database and the trash, then the workspace.
+    /// The footer: a new page, the settings, a new database and the trash,
+    /// then the workspace.
     fn render_sidebar_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .flex_none()
@@ -493,7 +462,6 @@ impl Editor {
                     .flex()
                     .items_center()
                     .gap(px(12.))
-                    .child(sidebar_icon("icons/bell.svg", 18., theme::sidebar_icon()))
                     .child(
                         sidebar_icon_button("new-page", "icons/square-pen.svg", 18.).on_click(
                             cx.listener(|editor, _, window, cx| {
@@ -514,24 +482,7 @@ impl Editor {
                     )
                     .child(self.render_trash_entry(cx)),
             )
-            .child(
-                div()
-                    .h(px(theme::SIDEBAR_SWITCHER_HEIGHT))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .border_t_1()
-                    .border_color(theme::sidebar_control())
-                    .text_size(px(15.))
-                    .line_height(px(17.))
-                    .child(
-                        div()
-                            .size(px(16.))
-                            .rounded_full()
-                            .bg(theme::workspace_avatar()),
-                    )
-                    .child("Workspace 1"),
-            )
+            .child(self.render_workspace_name(cx))
     }
 
     /// One page in the sidebar: a fold arrow (if it has sub-pages), its icon

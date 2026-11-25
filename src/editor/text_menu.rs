@@ -227,7 +227,9 @@ impl Editor {
                 self.edit_page(|page| page.clear_styles_in(block_index, selected_range));
                 cx.notify();
             }
-            TextTool::Link => self.open_link_editor(cx),
+            TextTool::Link => {
+                self.open_link_editor(cx);
+            }
             TextTool::Equation => self.toggle_equation(cx),
             TextTool::More => self.toggle_text_menu_popup(TextMenuPopupKind::More, was_open, cx),
             _ => {}

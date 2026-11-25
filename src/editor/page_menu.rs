@@ -5,17 +5,21 @@
 //!   sidebar's tree gives back a copy of it, with its sub-pages) and as
 //!   Markdown, for other apps.
 //! - "Duplicate" puts a copy right after the page.
-//! - "Move to Bin" moves it to the trash (ADR 0011).
-//! - "Add to favourites", "Rename", "Move to", "Open in new tab" and "Open
-//!   in new window" are shown faded: they come in later steps.
+//! - "Rename" opens the page with its whole title selected: typing
+//!   replaces it.
+//! - "Move to" opens the page palette, to choose the page it goes into
+//!   (see `page_palette`).
+//! - "Move to Bin" moves it to the trash (ADR 0011); it turns red under
+//!   the mouse.
 //!
 //! The look is the shared one of `menu`.
 
-use atelier_core::{DocumentId, DocumentKind};
+use atelier_core::{Caret, DocumentId, DocumentKind};
 use gpui::{AnyElement, Context, Pixels, Point, prelude::*};
 
 use super::Editor;
 use super::menu::{self, Shortcut};
+use super::page_palette::PalettePurpose;
 
 /// The page menu while it is open.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -58,6 +62,22 @@ impl Editor {
         true
     }
 
+    /// "Rename": opens `page` (if it isn't open) and selects its whole
+    /// title, so typing replaces it. The title is the page's first block:
+    /// renaming is ordinary typing, with its undo.
+    pub(super) fn rename_page(&mut self, page: DocumentId, cx: &mut Context<Self>) {
+        if self.history.current_page() != page {
+            self.open_page(page, cx);
+        }
+        // The page may not open (unreadable): the notice says so.
+        if self.history.current_page() != page {
+            return;
+        }
+        let title_length = self.page().blocks[0].text.len();
+        self.set_caret(Caret::new(0, 0), cx);
+        self.select_to(title_length, cx);
+    }
+
     /// Whether the page menu of `page` is open.
     pub(super) fn has_page_menu_open_on(&self, page: DocumentId) -> bool {
         self.page_menu.is_some_and(|menu| menu.page == page)
@@ -96,11 +116,35 @@ impl Editor {
             editor.close_page_menu(cx);
             editor.copy_page_after(page, page, cx);
         }));
-        let move_to_bin = menu::button(
+        let rename = menu::button(
+            "page-menu-rename",
+            "icons/pencil-line.svg",
+            "Rename",
+            Shortcut::None,
+        )
+        .debug_selector(|| "page-menu-rename".to_string())
+        .on_click(cx.listener(move |editor, _, window, cx| {
+            window.focus(&editor.focus_handle, cx);
+            editor.close_page_menu(cx);
+            editor.rename_page(page, cx);
+        }));
+        let move_to = menu::button(
+            "page-menu-move-to",
+            "icons/folder-input.svg",
+            "Move to",
+            Shortcut::None,
+        )
+        .debug_selector(|| "page-menu-move-to".to_string())
+        .on_click(cx.listener(move |editor, _, window, cx| {
+            window.focus(&editor.focus_handle, cx);
+            editor.open_page_palette(PalettePurpose::MovePage(page), Some(position), cx);
+        }));
+        let move_to_bin = menu::destructive_button(
             "move-to-trash",
             "icons/trash-2.svg",
             "Move to Bin",
             Shortcut::Delete,
+            self.menu_hover_amount(("page-menu", 4)) >= 1.,
         )
         .debug_selector(|| "move-to-trash".to_string())
         .on_click(cx.listener(move |editor, _, _, cx| {
@@ -109,7 +153,9 @@ impl Editor {
 
         let copy = self.with_menu_hover(copy, ("page-menu", 0), cx);
         let duplicate = self.with_menu_hover(duplicate, ("page-menu", 1), cx);
-        let move_to_bin = self.with_menu_hover(move_to_bin, ("page-menu", 2), cx);
+        let rename = self.with_menu_hover(rename, ("page-menu", 2), cx);
+        let move_to = self.with_menu_hover(move_to, ("page-menu", 3), cx);
+        let move_to_bin = self.with_menu_hover(move_to_bin, ("page-menu", 4), cx);
 
         let panel = menu::panel("page-menu")
             .debug_selector(|| "page-menu".to_string())
@@ -118,49 +164,22 @@ impl Editor {
                 editor.close_page_menu(cx);
             }))
             .child(menu::title(title))
-            .child(menu::group().child(menu::disabled_button(
-                "icons/star.svg",
-                "Add to favourites",
-                Shortcut::None,
-            )))
-            .child(menu::separator())
             .child(
                 menu::group()
                     .child(copy)
                     .child(duplicate)
-                    .child(menu::disabled_button(
-                        "icons/pencil-line.svg",
-                        "Rename",
-                        Shortcut::None,
-                    ))
-                    .child(menu::disabled_button(
-                        "icons/folder-input.svg",
-                        "Move to",
-                        Shortcut::None,
-                    ))
-                    .child(move_to_bin),
+                    .child(rename)
+                    .child(move_to),
             )
             .child(menu::separator())
-            .child(
-                menu::group()
-                    .child(menu::disabled_button(
-                        "icons/square-arrow-out-up-right.svg",
-                        "Open in new tab",
-                        Shortcut::CommandClick,
-                    ))
-                    .child(menu::disabled_button(
-                        "icons/app-window.svg",
-                        "Open in new window",
-                        Shortcut::None,
-                    )),
-            );
+            .child(menu::group().child(move_to_bin));
         Some(menu::at_position(position, menu::fade_in("page-menu-fade", panel)).into_any_element())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use atelier_core::{BlockKind, Caret, Workspace};
+    use atelier_core::{BlockKind, Workspace};
     use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
 
     use super::*;
@@ -280,17 +299,53 @@ mod tests {
     }
 
     #[gpui::test]
-    fn faded_buttons_do_nothing(cx: &mut TestAppContext) {
+    fn move_to_bin_is_lit_red_only_under_the_mouse(cx: &mut TestAppContext) {
+        let (workspace, today, _) = two_pages();
+        let (editor, cx) = open_editor_on(cx, workspace, today, Caret::new(0, 0));
+        click("sidebar-more-1", cx);
+        let bin_is_lit = |editor: &gpui::Entity<Editor>, cx: &mut VisualTestContext| {
+            editor.read_with(cx, |editor, _| {
+                editor.menu_hover_amount(("page-menu", 4)) >= 1.
+            })
+        };
+        let copy = cx.debug_bounds("page-menu-copy").unwrap().center();
+        cx.simulate_mouse_move(copy, None, Modifiers::none());
+        assert!(!bin_is_lit(&editor, cx));
+        let bin = cx.debug_bounds("move-to-trash").unwrap().center();
+        cx.simulate_mouse_move(bin, None, Modifiers::none());
+        assert!(bin_is_lit(&editor, cx));
+    }
+
+    #[gpui::test]
+    fn rename_opens_the_page_with_its_title_selected(cx: &mut TestAppContext) {
         let (workspace, today, ideas) = two_pages();
         let (editor, cx) = open_editor_on(cx, workspace, today, Caret::new(0, 0));
         click("sidebar-more-1", cx);
-        let menu = cx.debug_bounds("page-menu").unwrap();
-        // "Open in new window", the last line of the menu.
-        let last_line = gpui::point(menu.center().x, menu.bottom() - gpui::px(20.));
-        cx.simulate_click(last_line, Modifiers::none());
+        click("page-menu-rename", cx);
+        cx.simulate_input("Projects");
         editor.read_with(cx, |editor, _| {
-            assert!(editor.has_page_menu_open_on(ideas), "still open");
-            assert_eq!(editor.workspace.root_documents().len(), 2);
+            assert_eq!(editor.history.current_page(), ideas);
+            assert_eq!(editor.workspace.info(ideas).unwrap().title, "Projects");
+            assert!(editor.page_menu.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn move_to_opens_the_palette_for_the_menus_page(cx: &mut TestAppContext) {
+        let (workspace, today, ideas) = two_pages();
+        let (editor, cx) = open_editor_on(cx, workspace, today, Caret::new(0, 0));
+        click("sidebar-more-1", cx);
+        click("page-menu-move-to", cx);
+        editor.read_with(cx, |editor, _| {
+            assert!(
+                editor.page_menu.is_none(),
+                "the menu gives way to the palette"
+            );
+            assert!(editor.is_moving_a_page_with_the_palette());
+        });
+        cx.simulate_keystrokes("enter");
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.workspace.info(today).unwrap().children, [ideas]);
         });
     }
 }

@@ -111,10 +111,12 @@ fn chosen_options(value: Option<&PropertyValue>) -> Vec<SelectOptionId> {
 impl Editor {
     // --- The focused field ----------------------------------------------------
 
-    /// Whether the keyboard goes to a field outside the page: an edited
-    /// cell, or the property menu.
+    /// Whether the keyboard goes to a field outside the page: the page
+    /// palette, an edited cell, the property menu…
     pub(super) fn has_focused_field(&self) -> bool {
-        self.cell_editor.is_some()
+        self.page_palette.is_some()
+            || self.workspace_name_field.is_some()
+            || self.cell_editor.is_some()
             || self.block_menu_search_is_typed()
             || self.property_menu.is_some()
             || self.link_editor.is_some()
@@ -142,6 +144,12 @@ impl Editor {
     /// The text field that receives typing, if any. The property menu's name
     /// only takes typing on its first page (its other pages are lists).
     fn focused_field(&self) -> Option<&TextField> {
+        if let Some(page_palette) = &self.page_palette {
+            return Some(&page_palette.search_field);
+        }
+        if let Some(workspace_name_field) = &self.workspace_name_field {
+            return Some(workspace_name_field);
+        }
         if let Some(block_menu) = &self.block_menu {
             return Some(&block_menu.search_field);
         }
@@ -170,6 +178,12 @@ impl Editor {
     }
 
     fn focused_field_mut(&mut self) -> Option<&mut TextField> {
+        if let Some(page_palette) = &mut self.page_palette {
+            return Some(&mut page_palette.search_field);
+        }
+        if let Some(workspace_name_field) = &mut self.workspace_name_field {
+            return Some(workspace_name_field);
+        }
         if let Some(block_menu) = &mut self.block_menu {
             return Some(&mut block_menu.search_field);
         }
@@ -216,12 +230,19 @@ impl Editor {
             cell_editor.highlighted_choice = 0;
         }
         self.restart_block_menu_highlight();
+        self.restart_page_palette_highlight();
         cx.notify();
         true
     }
 
     /// Enter in a field.
     pub(super) fn field_enter(&mut self, cx: &mut Context<Self>) {
+        if self.page_palette.is_some() {
+            return self.choose_in_page_palette(None, cx);
+        }
+        if self.finish_renaming_workspace(cx) {
+            return;
+        }
         if self.pick_highlighted_block_menu_line(cx) {
             return;
         }
@@ -259,13 +280,20 @@ impl Editor {
         if self.block_menu.is_some() {
             return self.escape_block_menu(cx);
         }
+        // Escape is the one way to leave an equation without keeping it.
+        if self.close_equation_editor(cx) {
+            return;
+        }
         self.close_fields(cx);
     }
 
     /// Up and Down while a field has the focus: move the highlight of an
     /// options menu.
     pub(super) fn field_move_highlight(&mut self, down: bool, cx: &mut Context<Self>) {
-        if self.move_icon_highlight(down, cx) || self.move_block_menu_highlight(down, cx) {
+        if self.move_page_palette_highlight(down, cx)
+            || self.move_icon_highlight(down, cx)
+            || self.move_block_menu_highlight(down, cx)
+        {
             return;
         }
         let choice_count = self.option_choices().len();
@@ -322,6 +350,7 @@ impl Editor {
             cell_editor.highlighted_choice = 0;
         }
         self.restart_block_menu_highlight();
+        self.restart_page_palette_highlight();
         cx.notify();
     }
 
@@ -329,9 +358,11 @@ impl Editor {
     /// Called before anything that leaves them (another page, undo, a click
     /// in the page).
     pub(super) fn close_fields(&mut self, cx: &mut Context<Self>) {
+        self.close_page_palette(cx);
+        self.finish_renaming_workspace(cx);
         self.close_block_menu(cx);
         self.close_link_editor(cx);
-        self.close_equation_editor(cx);
+        self.save_equation_field();
         self.close_date_editor(cx);
         self.close_settings(cx);
         self.close_icon_picker(cx);

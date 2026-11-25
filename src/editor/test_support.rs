@@ -190,6 +190,10 @@ impl PageStore for StoreWithOldPages {
         self.pages.borrow().load_settings()
     }
 
+    fn load_workspace_name(&self) -> Result<Option<String>, StoreError> {
+        self.pages.borrow().load_workspace_name()
+    }
+
     fn load_asset(&self, asset_id: AssetId) -> Result<Option<Vec<u8>>, StoreError> {
         self.pages.borrow().load_asset(asset_id)
     }

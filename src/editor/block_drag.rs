@@ -272,6 +272,30 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_handle_covers_its_block_like_the_selection_highlight(cx: &mut TestAppContext) {
+        let (_, cx) = open_editor(cx, PAGE, Caret::new(3, 0));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        let highlight = cx.debug_bounds("block-highlight-3").expect("b is selected");
+        let handle = cx.debug_bounds("drag-handle-3").expect("b has a handle");
+        assert_eq!(handle.top(), highlight.top());
+        assert_eq!(handle.bottom(), highlight.bottom());
+    }
+
+    #[gpui::test]
+    fn a_handles_dots_are_centered_in_it(cx: &mut TestAppContext) {
+        let (_, cx) = open_editor(cx, PAGE, Caret::new(3, 0));
+        cx.run_until_parked();
+        let handle = cx.debug_bounds("drag-handle-3").expect("b has a handle");
+        let dots = cx.debug_bounds("drag-handle-dots-3").expect("drawn");
+        assert_eq!(dots.center(), handle.center());
+        assert_eq!(
+            dots.size.height,
+            gpui::px(crate::theme::DRAG_HANDLE_DOTS_HEIGHT)
+        );
+    }
+
+    #[gpui::test]
     fn pressing_a_handle_selects_its_block(cx: &mut TestAppContext) {
         let (editor, cx) = open_editor(cx, PAGE, Caret::new(4, 0));
         let handle = handle_of_block(&editor, 1, cx);

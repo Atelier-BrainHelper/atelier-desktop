@@ -7,15 +7,27 @@
 //! Until equations are rendered, the page draws their source (see
 //! `inline_objects`). The field takes the keyboard like the link field:
 //! typing, Enter (apply; an empty source removes the equation), Escape
-//! (cancel).
+//! (cancel). Leaving it another way (a click elsewhere, Left at its start,
+//! Right at its end) keeps what was typed, and the arrows that reach an
+//! equation in the text open its field again, so writing an equation is
+//! never lost and can be picked up where it was left.
 
-use atelier_core::{Caret, EditKind};
+use atelier_core::{Caret, EditKind, previous_boundary};
 use gpui::{AnyElement, Context, Pixels, Point, anchored, deferred, div, prelude::*, px};
 
 use super::Editor;
 use super::cell_editing::menu_panel;
 use super::text_field::TextField;
 use crate::theme;
+
+/// An equation field just saved: where the equation is, how much its block's
+/// text grew (or shrank), and where the cursor goes after it.
+pub(super) struct SavedEquation {
+    block_index: usize,
+    offset: usize,
+    length_change: isize,
+    caret_after: Caret,
+}
 
 /// The equation being typed or changed.
 pub(super) struct EquationEditor {
@@ -94,11 +106,19 @@ impl Editor {
     /// clicked one (an empty source removes it). The cursor goes right
     /// after the equation.
     pub(super) fn apply_equation(&mut self, cx: &mut Context<Self>) {
-        let Some(equation_editor) = self.equation_editor.take() else {
-            return;
-        };
+        if let Some(saved) = self.save_equation_field() {
+            self.set_caret(saved.caret_after, cx);
+        }
+    }
+
+    /// Saves what the equation field holds and closes it, without moving
+    /// the cursor: what happens when it is left. `None` when it wasn't
+    /// open.
+    pub(super) fn save_equation_field(&mut self) -> Option<SavedEquation> {
+        let equation_editor = self.equation_editor.take()?;
         let (block_index, offset) = (equation_editor.block_index, equation_editor.offset);
         let source = equation_editor.field.text().to_string();
+        let length_before = self.page().blocks[block_index].text.len();
         self.start_undo_step(EditKind::Other);
         let caret = Caret::new(block_index, offset);
         let caret_after = if equation_editor.changes_existing {
@@ -106,7 +126,100 @@ impl Editor {
         } else {
             self.edit_page(|page| page.insert_equation(caret, &source))
         };
-        self.set_caret(caret_after.unwrap_or(caret), cx);
+        let length_after = self.page().blocks[block_index].text.len();
+        Some(SavedEquation {
+            block_index,
+            offset,
+            length_change: length_after as isize - length_before as isize,
+            caret_after: caret_after.unwrap_or(caret),
+        })
+    }
+
+    /// The cursor is about to go to `caret`: saves an open equation field
+    /// first, and returns `caret` moved by the text the equation added or
+    /// removed before it in the same block.
+    pub(super) fn save_equation_before_moving(&mut self, caret: Caret) -> Caret {
+        let Some(saved) = self.save_equation_field() else {
+            return caret;
+        };
+        if caret.block != saved.block_index || caret.offset <= saved.offset {
+            return caret;
+        }
+        let moved_offset = (caret.offset as isize + saved.length_change).max(0) as usize;
+        let text_length = self.page().blocks[caret.block].text.len();
+        Caret::new(caret.block, moved_offset.min(text_length))
+    }
+
+    /// Left at the start of the field, or Right at its end: saves the
+    /// equation and puts the cursor before it, or after it. Returns
+    /// `false` when the key stays in the field.
+    pub(super) fn leave_equation_field_by_arrow(
+        &mut self,
+        moving_right: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(equation_editor) = &self.equation_editor else {
+            return false;
+        };
+        let at_edge = if moving_right {
+            equation_editor.field.caret_is_at_end()
+        } else {
+            equation_editor.field.caret_is_at_start()
+        };
+        if !at_edge {
+            return false;
+        }
+        let Some(saved) = self.save_equation_field() else {
+            return false;
+        };
+        let caret = if moving_right {
+            saved.caret_after
+        } else {
+            Caret::new(saved.block_index, saved.offset)
+        };
+        self.set_caret(caret, cx);
+        true
+    }
+
+    /// Left or Right in the text, onto an equation: opens its field
+    /// instead of stepping over it, the cursor on the side it came from.
+    /// Returns `false` when there is no equation there.
+    pub(super) fn enter_equation_by_arrow(
+        &mut self,
+        moving_right: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.selected_range().is_empty() {
+            return false;
+        }
+        let block_index = self.caret.block;
+        let text = self.caret_block_text();
+        let equation_offset = if moving_right {
+            self.caret.offset
+        } else if self.caret.offset > 0 {
+            previous_boundary(text, self.caret.offset)
+        } else {
+            return false;
+        };
+        let Some((_, source)) = self.page().equation_at(block_index, equation_offset) else {
+            return false;
+        };
+        let field = if moving_right {
+            TextField::with_caret_at_start(source)
+        } else {
+            TextField::new(source)
+        };
+        self.close_fields(cx);
+        let position = self.field_position_below(block_index, equation_offset);
+        self.equation_editor = Some(EquationEditor {
+            block_index,
+            offset: equation_offset,
+            changes_existing: true,
+            field,
+            position,
+        });
+        cx.notify();
+        true
     }
 
     /// Escape, or the cursor going elsewhere: the equation field closes
@@ -236,6 +349,68 @@ mod tests {
         editor.read_with(cx, |editor, _| {
             assert!(editor.equation_editor.is_none());
             assert_eq!(editor.caret, Caret::new(1, 6));
+        });
+    }
+
+    #[gpui::test]
+    fn leaving_the_field_keeps_the_equation_typed_so_far(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 3));
+        cx.simulate_keystrokes("secondary-shift-e");
+        cx.simulate_input("a+b");
+        // The cursor goes after "x^2", past where the equation goes.
+        editor.update(cx, |editor, cx| editor.set_caret(Caret::new(1, 6), cx));
+        assert_eq!(
+            block_text_and_marks(&editor, cx),
+            (
+                format!("so {INLINE_OBJECT_CHARACTER}x^2"),
+                vec![equation(3, "a+b")]
+            )
+        );
+        editor.read_with(cx, |editor, _| {
+            assert!(editor.equation_editor.is_none());
+            let object_length = INLINE_OBJECT_CHARACTER.len_utf8();
+            assert_eq!(
+                editor.caret,
+                Caret::new(1, 6 + object_length),
+                "still after x^2"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn arrows_reach_an_equation_and_resume_editing_it(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 3));
+        cx.simulate_keystrokes("shift-right shift-right shift-right secondary-shift-e");
+        let after_equation = 3 + INLINE_OBJECT_CHARACTER.len_utf8();
+        // Back over it from the right: its field opens, cursor at its end.
+        cx.simulate_keystrokes("left");
+        editor.read_with(cx, |editor, _| {
+            let field = &editor.equation_editor.as_ref().expect("reopened").field;
+            assert_eq!(field.text(), "x^2");
+            assert!(field.caret_is_at_end());
+        });
+        cx.simulate_input("+1");
+        // Right at the end of the field leaves it, after the equation.
+        cx.simulate_keystrokes("right");
+        assert_eq!(
+            block_text_and_marks(&editor, cx).1,
+            vec![equation(3, "x^2+1")]
+        );
+        editor.read_with(cx, |editor, _| {
+            assert!(editor.equation_editor.is_none());
+            assert_eq!(editor.caret, Caret::new(1, after_equation));
+        });
+        // From the left, it opens with the cursor at its start; Left leaves.
+        editor.update(cx, |editor, cx| editor.set_caret(Caret::new(1, 3), cx));
+        cx.simulate_keystrokes("right");
+        editor.read_with(cx, |editor, _| {
+            let field = &editor.equation_editor.as_ref().expect("reopened").field;
+            assert!(field.caret_is_at_start());
+        });
+        cx.simulate_keystrokes("left");
+        editor.read_with(cx, |editor, _| {
+            assert!(editor.equation_editor.is_none());
+            assert_eq!(editor.caret, Caret::new(1, 3));
         });
     }
 

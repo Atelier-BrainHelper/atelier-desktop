@@ -39,12 +39,14 @@ pub fn medium_weight(family: &str) -> FontWeight {
 pub const SERIF_FONT_FAMILY: &str = "Lora";
 
 /// The font family of a block's text: fixed-width for code, whatever the
-/// block's font, otherwise the block's own.
+/// block's font, otherwise the block's own. "Mono" uses the code's font,
+/// Lilex.
 pub fn block_font_family(kind: BlockKind, font: BlockFont) -> &'static str {
     match (kind, font) {
         (BlockKind::Code, _) => CODE_FONT_FAMILY,
         (_, BlockFont::Serif) => SERIF_FONT_FAMILY,
         (_, BlockFont::Sans) => UI_FONT_FAMILY,
+        (_, BlockFont::Mono) => CODE_FONT_FAMILY,
     }
 }
 
@@ -147,6 +149,23 @@ pub fn menu_popover_tint() -> Hsla {
 /// The shadow under a menu.
 pub fn menu_shadow() -> Hsla {
     rgba(0x0000001a).into()
+}
+
+/// The search palette (Cmd+K) floats higher than the menus: a wide, soft
+/// shadow far below it, and a close one that sets it on the page.
+pub fn page_palette_shadow() -> Hsla {
+    rgba(0x0000002e).into()
+}
+pub fn page_palette_contact_shadow() -> Hsla {
+    rgba(0x00000014).into()
+}
+
+/// The search palette's field: a light grey, outlined in blue-grey.
+pub fn page_palette_search_background() -> Hsla {
+    rgb(0xf3f3f3).into()
+}
+pub fn page_palette_search_border() -> Hsla {
+    rgb(0x8fb1c8).into()
 }
 
 /// The lines between groups of a menu.
@@ -569,8 +588,6 @@ pub const SIDEBAR_ROW_HEIGHT: f32 = 32.;
 pub const SIDEBAR_ROW_GAP: f32 = 4.;
 /// Height of the search field.
 pub const SIDEBAR_SEARCH_HEIGHT: f32 = 42.;
-/// Height of the row of favorite pages.
-pub const SIDEBAR_FAVORITE_HEIGHT: f32 = 45.;
 /// Height of the row holding the window buttons and the navigation.
 pub const SIDEBAR_CONTROLS_HEIGHT: f32 = 28.;
 /// Height of the workspace switcher.
@@ -675,6 +692,26 @@ pub const BLOCK_MENU_TITLE_PADDING_X: f32 = 8.;
 pub const SUBMENU_GAP: f32 = 4.;
 /// Height of a menu's title (its text and padding).
 pub const MENU_TITLE_HEIGHT: f32 = MENU_LINE_HEIGHT + 2. * MENU_TITLE_PADDING_Y;
+/// Width of the search of pages (Cmd+K), and how far below the window's
+/// top it opens.
+pub const PAGE_PALETTE_WIDTH: f32 = 480.;
+pub const PAGE_PALETTE_TOP: f32 = 96.;
+/// The search palette's shadows: how far each falls, and how soft it is.
+pub const PAGE_PALETTE_SHADOW_OFFSET: f32 = 24.;
+pub const PAGE_PALETTE_SHADOW_BLUR: f32 = 64.;
+pub const PAGE_PALETTE_CONTACT_SHADOW_OFFSET: f32 = 2.;
+pub const PAGE_PALETTE_CONTACT_SHADOW_BLUR: f32 = 8.;
+/// The search palette's field (Figma mock-up of 2026-11-25).
+pub const PAGE_PALETTE_SEARCH_HEIGHT: f32 = 44.;
+pub const PAGE_PALETTE_SEARCH_PADDING_X: f32 = 14.;
+pub const PAGE_PALETTE_SEARCH_RADIUS: f32 = 12.;
+pub const PAGE_PALETTE_SEARCH_BORDER: f32 = 1.5;
+pub const PAGE_PALETTE_SEARCH_TEXT_SIZE: f32 = 18.;
+pub const PAGE_PALETTE_SEARCH_LINE_HEIGHT: f32 = 22.;
+/// Space around the search palette's content.
+pub const PAGE_PALETTE_PADDING: f32 = 10.;
+/// Width of "Move to", opened from the page menu.
+pub const MOVE_PALETTE_WIDTH: f32 = 300.;
 /// The text menu (Figma "Text Edit Menu"), over selected text.
 pub const TEXT_MENU_WIDTH: f32 = 190.;
 pub const TEXT_MENU_PADDING: f32 = 12.;
@@ -728,9 +765,26 @@ pub const DRAG_HANDLE_RADIUS: f32 = 4.;
 pub const DRAG_HANDLE_SHADOW_OFFSET: f32 = 1.;
 pub const DRAG_HANDLE_SHADOW_BLUR: f32 = 4.;
 
-/// Size of the ⋮⋮ handle that drags a block, in the margin left of it.
+/// Width of the text cursor, and inside inline code (drawn in the code's
+/// color there, a little wider, to show typing adds code).
+pub const CARET_WIDTH: f32 = 2.;
+pub const CARET_IN_CODE_WIDTH: f32 = 2.5;
+/// The cursor's blink: solid this long after it moves or text is typed,
+/// then on, a fade out, off, a fade in, again and again.
+pub const CARET_SOLID_AFTER_ACTIVITY_MS: u64 = 500;
+pub const CARET_BLINK_ON_MS: u64 = 450;
+pub const CARET_BLINK_FADE_MS: u64 = 180;
+pub const CARET_BLINK_OFF_MS: u64 = 300;
+/// How long the cursor takes to glide to another block.
+pub const CARET_GLIDE_MS: u64 = 110;
+
+/// Width of the ⋮⋮ handle that drags a block, in the margin left of it;
+/// its height is the block's area.
 pub const DRAG_HANDLE_WIDTH: f32 = 20.;
-pub const DRAG_HANDLE_HEIGHT: f32 = 28.;
+/// Size of the handle's six dots (`icons/drag-handle.svg`, cropped to
+/// them), drawn centered in it.
+pub const DRAG_HANDLE_DOTS_WIDTH: f32 = 11.25;
+pub const DRAG_HANDLE_DOTS_HEIGHT: f32 = 19.;
 /// Space between the ⋮⋮ handle and its block's text: more than the
 /// selected block's highlight reaches (`BLOCK_SELECTION_PADDING_LEFT`), so
 /// the handle never covers it.

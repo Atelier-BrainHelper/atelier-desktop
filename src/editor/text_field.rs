@@ -71,6 +71,26 @@ impl TextField {
         field
     }
 
+    /// A field holding `text`, with the cursor at its start.
+    pub(super) fn with_caret_at_start(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            ..Self::default()
+        }
+    }
+
+    /// Whether the cursor is at the start, with nothing selected: Left
+    /// can't move it any further.
+    pub(super) fn caret_is_at_start(&self) -> bool {
+        self.caret == 0 && self.anchor == 0
+    }
+
+    /// Whether the cursor is at the end, with nothing selected: Right
+    /// can't move it any further.
+    pub(super) fn caret_is_at_end(&self) -> bool {
+        self.caret == self.text.len() && self.anchor == self.caret
+    }
+
     /// The text typed so far.
     pub(super) fn text(&self) -> &str {
         &self.text

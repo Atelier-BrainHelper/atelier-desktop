@@ -7,8 +7,8 @@
 //!   the block types of "Turn into" and the fonts included.
 //! - "Turn into" and "Font" open a sub-menu beside the menu, on the side
 //!   where it fits, when the mouse rests on them (or with Right). "Font"
-//!   offers Sans serif, Serif and Mono (Mono, like "Color", is shown faded
-//!   until the saved format can hold it).
+//!   offers Sans serif, Serif and Mono (Lilex, the code's font: the text
+//!   keeps its styles, unlike a code block).
 //! - "Copy", "Paste", "Duplicate" and "Delete" act at once. On a single
 //!   sub-page, "Change icon" comes first and opens the app's icon picker.
 //!
@@ -72,7 +72,6 @@ impl BlockSubmenu {
             BlockSubmenu::Font => BlockFont::ALL
                 .into_iter()
                 .map(BlockMenuEntry::FontChoice)
-                .chain([BlockMenuEntry::MonoFont])
                 .collect(),
         }
     }
@@ -95,8 +94,6 @@ pub(super) enum BlockMenuEntry {
     Kind(BlockKind),
     /// A font of "Font".
     FontChoice(BlockFont),
-    /// Not available yet: blocks can't be saved in a fixed-width font.
-    MonoFont,
 }
 
 impl BlockMenuEntry {
@@ -125,9 +122,7 @@ impl BlockMenuEntry {
             BlockMenuEntry::Duplicate => "Duplicate",
             BlockMenuEntry::Delete => "Delete",
             BlockMenuEntry::Kind(kind) => kind.label(),
-            BlockMenuEntry::FontChoice(BlockFont::Sans) => "Sans serif",
-            BlockMenuEntry::FontChoice(BlockFont::Serif) => "Serif",
-            BlockMenuEntry::MonoFont => "Mono",
+            BlockMenuEntry::FontChoice(font) => font.label(),
         }
     }
 
@@ -136,9 +131,7 @@ impl BlockMenuEntry {
             BlockMenuEntry::ChangeIcon => "icons/file-text.svg",
             BlockMenuEntry::TurnInto => "icons/repeat-2.svg",
             BlockMenuEntry::Color => "icons/palette.svg",
-            BlockMenuEntry::Font | BlockMenuEntry::FontChoice(_) | BlockMenuEntry::MonoFont => {
-                "icons/type.svg"
-            }
+            BlockMenuEntry::Font | BlockMenuEntry::FontChoice(_) => "icons/type.svg",
             BlockMenuEntry::Copy => "icons/copy.svg",
             BlockMenuEntry::Paste => "icons/clipboard-paste.svg",
             BlockMenuEntry::Duplicate => "icons/copy-plus.svg",
@@ -161,9 +154,9 @@ impl BlockMenuEntry {
         }
     }
 
-    /// Whether it can be picked: "Color" and "Mono" come later.
+    /// Whether it can be picked: "Color" comes later.
     fn is_enabled(self) -> bool {
-        !matches!(self, BlockMenuEntry::Color | BlockMenuEntry::MonoFont)
+        self != BlockMenuEntry::Color
     }
 
     /// The sub-menu it opens, for "Turn into" and "Font".
@@ -180,9 +173,7 @@ impl BlockMenuEntry {
     fn search_text(self) -> String {
         match self {
             BlockMenuEntry::Kind(_) => format!("turn into {}", self.label()),
-            BlockMenuEntry::FontChoice(_) | BlockMenuEntry::MonoFont => {
-                format!("font {}", self.label())
-            }
+            BlockMenuEntry::FontChoice(_) => format!("font {}", self.label()),
             _ => self.label().to_string(),
         }
         .to_lowercase()
@@ -207,7 +198,6 @@ impl BlockMenuEntry {
                 let index = BlockFont::ALL.iter().position(|&each| each == font);
                 format!("block-menu-font-{}", index.unwrap_or_default())
             }
-            BlockMenuEntry::MonoFont => "block-menu-font-mono".to_string(),
         }
     }
 }
@@ -282,12 +272,13 @@ fn block_menu_origin(
         BlockMenuAnchor::Pointer(position) => position,
         BlockMenuAnchor::Handle(handle) => {
             let handle_left = handle.x - px(theme::DRAG_HANDLE_WIDTH / 2.);
-            let handle_top = handle.y - px(theme::DRAG_HANDLE_HEIGHT / 2.);
+            let handle_top = handle.y - px(theme::DRAG_HANDLE_DOTS_HEIGHT / 2.);
             let left_of_block = handle_left - px(theme::SUBMENU_GAP) - width;
             if left_of_block >= margin {
                 point(left_of_block, handle_top)
             } else {
-                let below = block_bottom.unwrap_or(handle.y + px(theme::DRAG_HANDLE_HEIGHT / 2.));
+                let below =
+                    block_bottom.unwrap_or(handle.y + px(theme::DRAG_HANDLE_DOTS_HEIGHT / 2.));
                 point(handle_left, below + px(theme::SUBMENU_GAP))
             }
         }
@@ -391,11 +382,15 @@ impl Editor {
     }
 
     /// The main list: "Change icon" on a single sub-page, then both groups.
+    /// A single sub-page has no "Font": its block shows only a title, in
+    /// the app's font.
     fn main_block_menu_entries(&self) -> Vec<BlockMenuEntry> {
-        self.selected_sub_page()
-            .map(|_| BlockMenuEntry::ChangeIcon)
+        let is_one_sub_page = self.selected_sub_page().is_some();
+        is_one_sub_page
+            .then_some(BlockMenuEntry::ChangeIcon)
             .into_iter()
             .chain(BlockMenuEntry::FIRST_GROUP)
+            .filter(|&entry| !(is_one_sub_page && entry == BlockMenuEntry::Font))
             .chain(BlockMenuEntry::SECOND_GROUP)
             .collect()
     }
@@ -415,12 +410,18 @@ impl Editor {
         if query.is_empty() {
             return self.main_block_menu_entries();
         }
-        self.selected_sub_page()
-            .map(|_| BlockMenuEntry::ChangeIcon)
+        let is_one_sub_page = self.selected_sub_page().is_some();
+        let fonts = if is_one_sub_page {
+            Vec::new()
+        } else {
+            BlockSubmenu::Font.entries()
+        };
+        is_one_sub_page
+            .then_some(BlockMenuEntry::ChangeIcon)
             .into_iter()
             .chain(BlockMenuEntry::SECOND_GROUP)
             .chain(BlockSubmenu::TurnInto.entries())
-            .chain(BlockSubmenu::Font.entries())
+            .chain(fonts)
             .filter(|entry| entry.is_enabled() && entry.search_text().contains(&query))
             .collect()
     }
@@ -610,10 +611,7 @@ impl Editor {
             }
             BlockMenuEntry::Kind(kind) => self.turn_selection_into(kind, cx),
             BlockMenuEntry::FontChoice(font) => self.set_selection_font(font, cx),
-            BlockMenuEntry::TurnInto
-            | BlockMenuEntry::Font
-            | BlockMenuEntry::Color
-            | BlockMenuEntry::MonoFont => {}
+            BlockMenuEntry::TurnInto | BlockMenuEntry::Font | BlockMenuEntry::Color => {}
         }
     }
 
@@ -858,7 +856,6 @@ impl Editor {
             BlockMenuEntry::FontChoice(font) => {
                 Some(theme::block_font_family(BlockKind::Paragraph, font))
             }
-            BlockMenuEntry::MonoFont => Some(theme::CODE_FONT_FAMILY),
             _ => None,
         };
         if !entry.is_enabled() {
@@ -867,21 +864,23 @@ impl Editor {
                 .into_any_element());
         }
         let selector = entry.selector();
-        Ok(menu::button(
-            SharedString::from(selector.clone()),
-            entry.icon(),
-            entry.label(),
-            shortcut,
-        )
-        .debug_selector(move || selector.clone())
-        .when_some(font_family, |line, family| line.font_family(family))
-        .when(hover_amount > 0., |line| {
-            line.bg(theme::hover().opacity(hover_amount))
-        })
-        .when(highlighted, |line| line.bg(theme::hover()))
-        .on_click(cx.listener(move |editor, _, _, cx| {
-            editor.run_block_menu_entry(entry, cx);
-        })))
+        let id = SharedString::from(selector.clone());
+        let line = if entry == BlockMenuEntry::Delete {
+            let is_lit = highlighted || hover_amount >= 1.;
+            menu::destructive_button(id, entry.icon(), entry.label(), shortcut, is_lit)
+        } else {
+            menu::button(id, entry.icon(), entry.label(), shortcut)
+        };
+        Ok(line
+            .debug_selector(move || selector.clone())
+            .when_some(font_family, |line, family| line.font_family(family))
+            .when(hover_amount > 0., |line| {
+                line.bg(theme::hover().opacity(hover_amount))
+            })
+            .when(highlighted, |line| line.bg(theme::hover()))
+            .on_click(cx.listener(move |editor, _, _, cx| {
+                editor.run_block_menu_entry(entry, cx);
+            })))
     }
 }
 
@@ -949,7 +948,7 @@ mod placement_tests {
     fn the_search_skips_faded_lines_and_finds_block_types() {
         let heading = BlockMenuEntry::Kind(BlockKind::Heading1);
         assert!(heading.search_text().contains("turn into"));
-        assert!(!BlockMenuEntry::MonoFont.is_enabled());
+        assert!(!BlockMenuEntry::Color.is_enabled());
         let entries = [
             BlockMenuEntry::TurnInto,
             BlockMenuEntry::Color,
@@ -1042,9 +1041,11 @@ mod tests {
             editor.open_block_menu_on(child_block, gpui::point(px(40.), px(40.)), window, cx);
         });
         editor.read_with(cx, |editor, _| {
-            assert_eq!(
-                editor.main_block_menu_entries()[0],
-                BlockMenuEntry::ChangeIcon
+            let entries = editor.main_block_menu_entries();
+            assert_eq!(entries[0], BlockMenuEntry::ChangeIcon);
+            assert!(
+                !entries.contains(&BlockMenuEntry::Font),
+                "a sub-page's block has no font to choose"
             );
         });
         cx.simulate_keystrokes("enter");
@@ -1295,6 +1296,15 @@ mod tests {
         assert_eq!(fonts(&editor, cx)[3], BlockFont::Serif);
     }
 
+    #[gpui::test]
+    fn mono_can_be_chosen_like_the_other_fonts(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(4, 0));
+        click_handle(&editor, 3, cx);
+        // The third font of the page "Font", the last one.
+        cx.simulate_keystrokes("down right down down enter");
+        assert_eq!(fonts(&editor, cx)[3], BlockFont::Mono);
+    }
+
     #[test]
     fn code_keeps_its_fixed_width_font_whatever_the_block_font() {
         use crate::theme::{
@@ -1307,6 +1317,11 @@ mod tests {
         assert_eq!(
             block_font_family(BlockKind::Heading1, BlockFont::Sans),
             UI_FONT_FAMILY
+        );
+        assert_eq!(
+            block_font_family(BlockKind::Paragraph, BlockFont::Mono),
+            CODE_FONT_FAMILY,
+            "Mono is drawn in Lilex"
         );
         assert_eq!(
             block_font_family(BlockKind::Code, BlockFont::Serif),

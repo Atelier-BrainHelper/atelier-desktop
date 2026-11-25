@@ -35,21 +35,22 @@ pub(super) struct LinkEditor {
 
 impl Editor {
     /// Cmd+K: opens the link field for the selected text, or for the link
-    /// around the cursor. Does nothing elsewhere (no text selected, or a
-    /// block whose text can't have styles).
-    pub(super) fn open_link_editor(&mut self, cx: &mut Context<Self>) {
+    /// around the cursor. Returns `false`, and does nothing, elsewhere (no
+    /// text selected, or a block whose text can't have styles): Cmd+K then
+    /// opens the search (see `page_palette`).
+    pub(super) fn open_link_editor(&mut self, cx: &mut Context<Self>) -> bool {
         if self.has_focused_field() || self.block_selection.is_some() {
-            return;
+            return false;
         }
         let block_index = self.caret.block;
         if !self.page().blocks[block_index].kind.holds_styles() {
-            return;
+            return false;
         }
         let selected_range = self.selected_range();
         let (range, current_address) = if selected_range.is_empty() {
             match self.page().link_at(block_index, self.caret.offset) {
                 Some((range, url)) => (range, url),
-                None => return,
+                None => return false,
             }
         } else {
             let address = self
@@ -67,6 +68,7 @@ impl Editor {
             position,
         });
         cx.notify();
+        true
     }
 
     /// Enter in the link field: the text becomes a link to the typed
@@ -288,10 +290,13 @@ mod tests {
     }
 
     #[gpui::test]
-    fn cmd_k_without_selected_text_does_nothing(cx: &mut TestAppContext) {
+    fn cmd_k_without_selected_text_opens_the_search_instead(cx: &mut TestAppContext) {
         let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 2));
         cx.simulate_keystrokes("secondary-k");
-        editor.read_with(cx, |editor, _| assert!(editor.link_editor.is_none()));
+        editor.read_with(cx, |editor, _| {
+            assert!(editor.link_editor.is_none());
+            assert!(editor.page_palette.is_some());
+        });
     }
 
     #[gpui::test]

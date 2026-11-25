@@ -140,6 +140,19 @@ impl SidebarMotion {
         }
     }
 
+    /// A sidebar floating over the page and at rest, the pointer on it: what
+    /// the UI tests start from (the animation follows the real clock).
+    #[cfg(test)]
+    pub(super) fn floating_at_rest() -> Self {
+        Self {
+            mode: SidebarMode::Peek,
+            window_buttons_owner: WindowButtonsOwner::Sidebar,
+            pin: Spring::at(0.),
+            pointer_x: 0.,
+            ..Self::new()
+        }
+    }
+
     /// Whether the pointer is over the sidebar, as it shows now.
     pub(super) fn pointer_is_over(&self) -> bool {
         let layout = self.layout();

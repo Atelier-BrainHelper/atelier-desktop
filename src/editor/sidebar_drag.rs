@@ -165,7 +165,12 @@ impl Editor {
     }
 
     /// Moves a page as one undo step, and unfolds a new parent.
-    fn move_page_in_tree(&mut self, page: DocumentId, place: PagePlace, cx: &mut Context<Self>) {
+    pub(super) fn move_page_in_tree(
+        &mut self,
+        page: DocumentId,
+        place: PagePlace,
+        cx: &mut Context<Self>,
+    ) {
         let moved = self.change_page_tree(|workspace| workspace.move_page(page, place), cx);
         if moved
             && let PagePlace::Inside(new_parent) = place
@@ -432,6 +437,18 @@ mod tests {
     #[gpui::test]
     fn the_top_of_a_row_puts_the_page_before_it(cx: &mut TestAppContext) {
         let (editor, cx, [a, b, c, ..]) = tree(cx);
+        drag_and_drop(&editor, c, a, IN_THE_TOP, cx);
+        assert_eq!(roots(&editor, cx), [c, a, b]);
+    }
+
+    #[gpui::test]
+    fn pages_are_reordered_in_the_floating_sidebar_too(cx: &mut TestAppContext) {
+        let (editor, cx, [a, b, c, ..]) = tree(cx);
+        editor.update(cx, |editor, cx| {
+            editor.sidebar_motion = super::super::sidebar_motion::SidebarMotion::floating_at_rest();
+            cx.notify();
+        });
+        cx.run_until_parked();
         drag_and_drop(&editor, c, a, IN_THE_TOP, cx);
         assert_eq!(roots(&editor, cx), [c, a, b]);
     }
