@@ -2529,14 +2529,16 @@ impl Editor {
     /// over the row; pressing it selects the block and starts a drag (see
     /// `block_drag`).
     fn render_drag_handle(&self, block_index: usize, cx: &mut Context<Self>) -> impl IntoElement {
-        let area_top = block_area_top(self.page().blocks[block_index].kind);
+        let metrics = theme::metrics(self.page().blocks[block_index].kind);
+        // Always the same size, centered on the block's first line: a long
+        // block keeps a small handle at its top.
+        let top = metrics.space_above + (metrics.line_height - px(theme::DRAG_HANDLE_HEIGHT)) / 2.;
         div()
             .id(("drag-handle", block_index))
             .debug_selector(move || format!("drag-handle-{block_index}"))
             .absolute()
-            // The block's whole area, as its selection highlight.
-            .top(area_top)
-            .bottom_0()
+            .top(top)
+            .h(px(theme::DRAG_HANDLE_HEIGHT))
             .left(px(-theme::DRAG_HANDLE_WIDTH - theme::DRAG_HANDLE_GAP))
             .w(px(theme::DRAG_HANDLE_WIDTH))
             .flex()

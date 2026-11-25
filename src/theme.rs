@@ -778,9 +778,11 @@ pub const CARET_BLINK_OFF_MS: u64 = 300;
 /// How long the cursor takes to glide to another block.
 pub const CARET_GLIDE_MS: u64 = 110;
 
-/// Width of the ⋮⋮ handle that drags a block, in the margin left of it;
-/// its height is the block's area.
+/// Size of the ⋮⋮ handle that drags a block, in the margin left of it,
+/// centered on the block's first line whatever the block's length: as tall
+/// as a line of text.
 pub const DRAG_HANDLE_WIDTH: f32 = 20.;
+pub const DRAG_HANDLE_HEIGHT: f32 = 24.;
 /// Size of the handle's six dots (`icons/drag-handle.svg`, cropped to
 /// them), drawn centered in it.
 pub const DRAG_HANDLE_DOTS_WIDTH: f32 = 11.25;

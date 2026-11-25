@@ -272,14 +272,23 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_handle_covers_its_block_like_the_selection_highlight(cx: &mut TestAppContext) {
-        let (_, cx) = open_editor(cx, PAGE, Caret::new(3, 0));
+    fn a_handle_keeps_its_size_at_the_top_of_a_long_block(cx: &mut TestAppContext) {
+        let page = [
+            (TITLE, "T", 0),
+            (TEXT, "one line", 0),
+            (TEXT, "first\nsecond\nthird\nfourth", 0),
+        ];
+        let (_, cx) = open_editor(cx, &page, Caret::new(2, 0));
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
-        let highlight = cx.debug_bounds("block-highlight-3").expect("b is selected");
-        let handle = cx.debug_bounds("drag-handle-3").expect("b has a handle");
-        assert_eq!(handle.top(), highlight.top());
-        assert_eq!(handle.bottom(), highlight.bottom());
+        let short = cx.debug_bounds("drag-handle-1").expect("drawn");
+        let long = cx.debug_bounds("drag-handle-2").expect("drawn");
+        let highlight = cx.debug_bounds("block-highlight-2").expect("selected");
+        let height = gpui::px(crate::theme::DRAG_HANDLE_HEIGHT);
+        assert_eq!(short.size.height, height);
+        assert_eq!(long.size.height, height, "the same size");
+        assert_eq!(long.top(), highlight.top(), "at the top of the block");
+        assert!(long.bottom() < highlight.bottom());
     }
 
     #[gpui::test]

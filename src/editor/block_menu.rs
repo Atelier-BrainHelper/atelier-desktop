@@ -272,13 +272,12 @@ fn block_menu_origin(
         BlockMenuAnchor::Pointer(position) => position,
         BlockMenuAnchor::Handle(handle) => {
             let handle_left = handle.x - px(theme::DRAG_HANDLE_WIDTH / 2.);
-            let handle_top = handle.y - px(theme::DRAG_HANDLE_DOTS_HEIGHT / 2.);
+            let handle_top = handle.y - px(theme::DRAG_HANDLE_HEIGHT / 2.);
             let left_of_block = handle_left - px(theme::SUBMENU_GAP) - width;
             if left_of_block >= margin {
                 point(left_of_block, handle_top)
             } else {
-                let below =
-                    block_bottom.unwrap_or(handle.y + px(theme::DRAG_HANDLE_DOTS_HEIGHT / 2.));
+                let below = block_bottom.unwrap_or(handle.y + px(theme::DRAG_HANDLE_HEIGHT / 2.));
                 point(handle_left, below + px(theme::SUBMENU_GAP))
             }
         }
