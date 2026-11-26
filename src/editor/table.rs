@@ -601,7 +601,9 @@ impl Editor {
         if is_edited && property.is_edited_as_text() {
             return self.render_cell_text_field(cell, cx);
         }
-        let cell = cell.id(("cell", cell_number));
+        let cell = cell
+            .id(("cell", cell_number))
+            .debug_selector(move || format!("cell-{cell_number}"));
         let cell = match (&property.kind, value) {
             (PropertyType::Title, _) => {
                 let row_info = self.workspace.info(row_id);
@@ -696,13 +698,18 @@ impl Editor {
                 editor.start_cell_edit(row_id, property_id, cx);
             }))
             .when(is_edited, |cell| {
-                cell.bg(theme::hover()).child(
-                    deferred(
-                        anchored()
-                            .snap_to_window_with_margin(px(8.))
-                            .child(div().pt(px(ROW_HEIGHT)).child(self.render_options_menu(cx))),
-                    )
-                    .with_priority(1),
+                // Anchored at the cell's bottom-left through an absolute
+                // box: the cell centers its content vertically, and the
+                // anchor would follow (see `render_menu_below`).
+                cell.relative().bg(theme::hover()).child(
+                    div().absolute().top(px(ROW_HEIGHT)).left_0().child(
+                        deferred(
+                            anchored()
+                                .snap_to_window_with_margin(px(8.))
+                                .child(self.render_options_menu(cx)),
+                        )
+                        .with_priority(1),
+                    ),
                 )
             })
             .into_any_element()
@@ -996,5 +1003,23 @@ mod tests {
             assert_eq!(rows.len(), 2);
             assert_eq!(editor.history.current_page(), rows[1]);
         });
+    }
+
+    #[gpui::test]
+    fn the_options_menu_opens_under_its_cell(cx: &mut TestAppContext) {
+        let mut workspace = Workspace::new();
+        let books = workspace.create_database("Books");
+        workspace
+            .add_property(books, "Status", PropertyType::status_with_default_options())
+            .unwrap();
+        workspace.add_database_row(books, "Dune").unwrap();
+        let (_, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        cx.simulate_resize(gpui::size(px(1200.), px(900.)));
+        // Row 0, column 1: the status cell of "Dune".
+        click("cell-1", cx);
+        cx.run_until_parked();
+        let cell = cx.debug_bounds("cell-1").unwrap();
+        let menu = cx.debug_bounds("options-menu").unwrap();
+        assert!(menu.top() >= cell.bottom(), "{menu:?} is under {cell:?}");
     }
 }

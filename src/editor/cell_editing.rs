@@ -727,6 +727,7 @@ impl Editor {
             .collect();
 
         menu_panel("options-menu")
+            .debug_selector(|| "options-menu".to_string())
             .child(filter_line)
             .child(div().pt(px(4.)).children(choices))
             .on_mouse_down_out(cx.listener(|editor, _, _, cx| {
