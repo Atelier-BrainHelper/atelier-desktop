@@ -11,8 +11,16 @@ use crate::page_icons::PAGE_SYMBOLS;
 /// Every icon, with the path the interface asks for.
 const ICONS: &[(&str, &[u8])] = &[
     (
+        "icons/align-left.svg",
+        include_bytes!("../assets/icons/align-left.svg"),
+    ),
+    (
         "icons/app-window.svg",
         include_bytes!("../assets/icons/app-window.svg"),
+    ),
+    (
+        "icons/at-sign.svg",
+        include_bytes!("../assets/icons/at-sign.svg"),
     ),
     (
         "icons/baseline.svg",
@@ -41,8 +49,20 @@ const ICONS: &[(&str, &[u8])] = &[
         include_bytes!("../assets/icons/check.svg"),
     ),
     (
+        "icons/circle-chevron-down.svg",
+        include_bytes!("../assets/icons/circle-chevron-down.svg"),
+    ),
+    (
+        "icons/circle-dot.svg",
+        include_bytes!("../assets/icons/circle-dot.svg"),
+    ),
+    (
         "icons/clipboard-paste.svg",
         include_bytes!("../assets/icons/clipboard-paste.svg"),
+    ),
+    (
+        "icons/clock.svg",
+        include_bytes!("../assets/icons/clock.svg"),
     ),
     ("icons/code.svg", include_bytes!("../assets/icons/code.svg")),
     (
@@ -70,6 +90,7 @@ const ICONS: &[(&str, &[u8])] = &[
         "icons/folder-input.svg",
         include_bytes!("../assets/icons/folder-input.svg"),
     ),
+    ("icons/hash.svg", include_bytes!("../assets/icons/hash.svg")),
     (
         "icons/heading-1.svg",
         include_bytes!("../assets/icons/heading-1.svg"),
@@ -85,6 +106,10 @@ const ICONS: &[(&str, &[u8])] = &[
     (
         "icons/heading-4.svg",
         include_bytes!("../assets/icons/heading-4.svg"),
+    ),
+    (
+        "icons/history.svg",
+        include_bytes!("../assets/icons/history.svg"),
     ),
     (
         "icons/italic.svg",
@@ -125,6 +150,11 @@ const ICONS: &[(&str, &[u8])] = &[
         include_bytes!("../assets/icons/pencil-line.svg"),
     ),
     (
+        "icons/phone.svg",
+        include_bytes!("../assets/icons/phone.svg"),
+    ),
+    ("icons/plus.svg", include_bytes!("../assets/icons/plus.svg")),
+    (
         "icons/pointer.svg",
         include_bytes!("../assets/icons/pointer.svg"),
     ),
@@ -153,6 +183,10 @@ const ICONS: &[(&str, &[u8])] = &[
         include_bytes!("../assets/icons/square-arrow-out-up-right.svg"),
     ),
     (
+        "icons/square-check.svg",
+        include_bytes!("../assets/icons/square-check.svg"),
+    ),
+    (
         "icons/square-pen.svg",
         include_bytes!("../assets/icons/square-pen.svg"),
     ),
@@ -160,6 +194,10 @@ const ICONS: &[(&str, &[u8])] = &[
     (
         "icons/strikethrough.svg",
         include_bytes!("../assets/icons/strikethrough.svg"),
+    ),
+    (
+        "icons/table.svg",
+        include_bytes!("../assets/icons/table.svg"),
     ),
     (
         "icons/trash-2.svg",

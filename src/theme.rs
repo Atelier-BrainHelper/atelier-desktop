@@ -125,6 +125,16 @@ pub fn accent() -> Hsla {
     rgb(0x2383e2).into()
 }
 
+/// Background of a database's "New" button, the soft blue of the design.
+pub fn new_row_button() -> Hsla {
+    rgb(0x76a5c8).into()
+}
+
+/// Text and icon of a database's "New" button.
+pub fn new_row_button_text() -> Hsla {
+    rgb(0xffffff).into()
+}
+
 /// Thin separators and menu outlines.
 pub fn border() -> Hsla {
     rgba(0x37352f1f).into()

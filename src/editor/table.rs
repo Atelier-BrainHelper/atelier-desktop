@@ -1,8 +1,12 @@
-//! The table of a database page (ADR 0008): a header with the properties,
-//! one line per row, and "+ New page" under them, drawn under the
-//! database's title like Notion's table view.
+//! The table of a database page (ADR 0008): the tabs of its views, a
+//! header with the properties, one line per row, and "+ New page" under
+//! them, drawn under the database's title.
 //!
-//! The header, each row and "+ New page" are items of the editor's
+//! Each view shows the properties it doesn't hide. The editor remembers
+//! which view is shown for each database (`Editor::shown_views`); "+" after
+//! the tabs adds a view, "New" at the right adds a row.
+//!
+//! The view tabs, the header, each row and "+ New page" are items of the editor's
 //! scrolling list (see `ListItem`), right after the title block: only the
 //! rows on screen are built, so a database of thousands of rows scrolls as
 //! smoothly as a short one.
@@ -17,11 +21,12 @@
 //! window (`Editor::table_scroll_x`).
 
 use atelier_core::{
-    DocumentId, EditKind, OptionColor, Property, PropertyId, PropertyType, PropertyValue,
-    SelectOptionId,
+    Database, DocumentId, EditKind, OptionColor, Property, PropertyId, PropertyType, PropertyValue,
+    SelectOptionId, View, ViewId, ViewLayout,
 };
 use gpui::{
-    AnyElement, Context, CursorStyle, Div, Pixels, anchored, deferred, div, prelude::*, px,
+    AnyElement, Context, CursorStyle, Div, FontWeight, Pixels, SharedString, anchored, deferred,
+    div, prelude::*, px, svg,
 };
 
 use super::{Editor, displayed_icon, displayed_title};
@@ -43,35 +48,65 @@ const PAGE_PROPERTY_IDS: usize = usize::MAX / 2;
 /// Width of the property names at the top of a row's page.
 const PAGE_PROPERTY_NAME_WIDTH: f32 = 160.;
 
-/// The icon shown before a property's name, by type: emoji for now, until
-/// the app has its own icons. The `match` lists every type, with no `_`: a
-/// new type won't compile until it gets its icon.
-pub(super) fn property_icon(kind: &PropertyType) -> &'static str {
+/// The icon shown before a property's name, by type (a Lucide icon of
+/// `assets/icons/`). The `match` lists every type, with no `_`: a new type
+/// won't compile until it gets its icon.
+pub(super) fn property_icon_path(kind: &PropertyType) -> &'static str {
     match kind {
-        PropertyType::Title => "🔤",
-        PropertyType::Text => "📝",
-        PropertyType::Number { .. } => "🔢",
-        PropertyType::Select { .. } => "🔽",
-        PropertyType::MultiSelect { .. } => "🏷️",
-        PropertyType::Status { .. } => "🚦",
-        PropertyType::Checkbox => "☑️",
-        PropertyType::Url => "🔗",
-        PropertyType::Email => "✉️",
-        PropertyType::Phone => "📞",
-        PropertyType::CreatedTime => "🕒",
-        PropertyType::LastEditedTime => "🕘",
+        PropertyType::Title => "icons/type.svg",
+        PropertyType::Text => "icons/align-left.svg",
+        PropertyType::Number { .. } => "icons/hash.svg",
+        PropertyType::Select { .. } => "icons/circle-chevron-down.svg",
+        PropertyType::MultiSelect { .. } => "icons/list.svg",
+        PropertyType::Status { .. } => "icons/circle-dot.svg",
+        PropertyType::Checkbox => "icons/square-check.svg",
+        PropertyType::Url => "icons/link.svg",
+        PropertyType::Email => "icons/at-sign.svg",
+        PropertyType::Phone => "icons/phone.svg",
+        PropertyType::CreatedTime => "icons/clock.svg",
+        PropertyType::LastEditedTime => "icons/history.svg",
     }
 }
+
+/// A property type's icon, in the muted color of the header.
+pub(super) fn property_icon(kind: &PropertyType) -> AnyElement {
+    ui_icon(property_icon_path(kind), PROPERTY_ICON_SIZE)
+        .text_color(theme::text_muted())
+        .into_any_element()
+}
+
+/// Size of a property's icon, in the header and at the top of a row's page.
+const PROPERTY_ICON_SIZE: f32 = 15.;
+
+/// An icon of `assets/icons/`, at `size`, colored by `text_color` later.
+fn ui_icon(icon_path: &'static str, size: f32) -> gpui::Svg {
+    svg().path(icon_path).size(px(size)).flex_none()
+}
+
+/// The icon of a view's tab, by layout.
+fn layout_icon_path(layout: ViewLayout) -> &'static str {
+    match layout {
+        ViewLayout::Table => "icons/table.svg",
+    }
+}
+
+/// Height of the view tabs and of the buttons on their right.
+const VIEW_TAB_HEIGHT: f32 = 30.;
+
+/// Name of a view added with "+" after the tabs.
+const NEW_VIEW_NAME: &str = "Table";
 
 /// Width of the "+" column at the end of the header, which adds a property.
 const ADD_COLUMN_WIDTH: f32 = 40.;
 
-/// The full width of the table: its gutter, its columns and the "+"
+/// The full width of the table: its gutter, its shown columns and the "+"
 /// column. The editor uses it to stop the sideways scroll at the last
 /// column.
-pub(super) fn table_width(properties: &[Property]) -> Pixels {
-    properties
-        .iter()
+pub(super) fn table_width<'database>(
+    shown_properties: impl IntoIterator<Item = &'database Property>,
+) -> Pixels {
+    shown_properties
+        .into_iter()
         .map(|property| column_width(&property.kind))
         .fold(px(GUTTER_WIDTH + ADD_COLUMN_WIDTH), |width, column| {
             width + column
@@ -111,7 +146,46 @@ impl Editor {
         self.workspace.database(page_id).map(|_| page_id)
     }
 
+    /// The view shown for a database: the one chosen last, or its first
+    /// view if none was chosen or the chosen one was removed.
+    pub(super) fn shown_view<'database>(
+        &self,
+        database_id: DocumentId,
+        database: &'database Database,
+    ) -> &'database View {
+        self.shown_views
+            .get(&database_id)
+            .and_then(|&view_id| database.view(view_id))
+            .unwrap_or(&database.views()[0])
+    }
+
     // --- Actions --------------------------------------------------------------
+
+    /// Shows another view of the open database, from its first column.
+    fn show_view(&mut self, view_id: ViewId, cx: &mut Context<Self>) {
+        let Some(database_id) = self.open_database_id() else {
+            return;
+        };
+        self.close_fields(cx);
+        self.shown_views.insert(database_id, view_id);
+        self.table_scroll_x = px(0.);
+        cx.notify();
+    }
+
+    /// "+" after the tabs: adds a table view showing every property, and
+    /// shows it.
+    fn add_view(&mut self, cx: &mut Context<Self>) {
+        let Some(database_id) = self.open_database_id() else {
+            return;
+        };
+        self.start_undo_step(EditKind::Other);
+        match self.workspace.edit_database(database_id, |database, _| {
+            Ok(database.add_view(NEW_VIEW_NAME, ViewLayout::Table))
+        }) {
+            Ok(view_id) => self.show_view(view_id, cx),
+            Err(error) => self.show_notice(error.to_string()),
+        }
+    }
 
     /// "+ New page": adds an empty row at the end and opens it, ready for
     /// its title.
@@ -156,8 +230,98 @@ impl Editor {
 
     // --- Drawing --------------------------------------------------------------
 
-    /// The header: one cell per property, its icon and its name (a click
-    /// opens the property's menu), then "+" to add a property.
+    /// The tabs of the open database's views (the shown one highlighted),
+    /// "+" to add a view, then, at the right, the settings button and
+    /// "New", which adds a row.
+    pub(super) fn render_view_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(database_id) = self.open_database_id() else {
+            return div().into_any_element();
+        };
+        let Some(database) = self.workspace.database(database_id) else {
+            return div().into_any_element();
+        };
+        let shown_view_id = self.shown_view(database_id, database).id;
+        let tabs: Vec<AnyElement> = database
+            .views()
+            .iter()
+            .enumerate()
+            .map(|(tab_index, view)| {
+                let view_id = view.id;
+                let is_shown = view_id == shown_view_id;
+                div()
+                    .id(("view-tab", tab_index))
+                    .debug_selector(move || format!("view-tab-{tab_index}"))
+                    .h(px(VIEW_TAB_HEIGHT))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(10.))
+                    .rounded(px(8.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme::text())
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(|style| style.bg(theme::hover()))
+                    .when(is_shown, |tab| tab.bg(theme::hover()))
+                    .child(ui_icon(layout_icon_path(view.layout), 16.).text_color(theme::text()))
+                    .child(
+                        div()
+                            .whitespace_nowrap()
+                            .child(SharedString::from(view.name.clone())),
+                    )
+                    .on_click(cx.listener(move |editor, _, window, cx| {
+                        window.focus(&editor.focus_handle, cx);
+                        editor.show_view(view_id, cx);
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+        let add_view_button = square_button("add-view", "icons/plus.svg", 16.)
+            .debug_selector(|| "add-view".into())
+            .on_click(cx.listener(|editor, _, window, cx| {
+                window.focus(&editor.focus_handle, cx);
+                editor.add_view(cx);
+            }));
+        // Opens the view's settings menu, which isn't built yet.
+        let settings_button = square_button("view-settings", "icons/sliders-horizontal.svg", 18.);
+        let new_row_button = div()
+            .id("new-row-button")
+            .debug_selector(|| "new-row-button".into())
+            .h(px(VIEW_TAB_HEIGHT))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .pl(px(10.))
+            .pr(px(12.))
+            .rounded(px(8.))
+            .bg(theme::new_row_button())
+            .text_color(theme::new_row_button_text())
+            .font_weight(FontWeight::SEMIBOLD)
+            .cursor(CursorStyle::PointingHand)
+            .hover(|style| style.opacity(0.9))
+            .child(ui_icon("icons/plus.svg", 16.).text_color(theme::new_row_button_text()))
+            .child("New")
+            .on_click(cx.listener(|editor, _, window, cx| {
+                window.focus(&editor.focus_handle, cx);
+                editor.add_table_row(cx);
+            }));
+        div()
+            .mt(px(24.))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.))
+            .text_size(px(14.))
+            .children(tabs)
+            .child(add_view_button)
+            .child(div().flex_1())
+            .child(settings_button)
+            .child(div().w(px(8.)))
+            .child(new_row_button)
+            .into_any_element()
+    }
+
+    /// The header: one cell per shown property, its icon and its name (a
+    /// click opens the property's menu), then "+" to add a property.
     pub(super) fn render_table_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(database_id) = self.open_database_id() else {
             return div().into_any_element();
@@ -170,25 +334,20 @@ impl Editor {
             menu.is_some_and(|menu| menu.database == database_id && menu.property == property)
         };
         let cells: Vec<AnyElement> = database
-            .properties()
-            .iter()
+            .shown_properties(self.shown_view(database_id, database))
             .enumerate()
             .map(|(column_index, property)| {
                 let property_id = property.id;
                 let has_menu = menu_on(Some(property_id));
                 table_cell(&property.kind)
                     .id(("header-cell", column_index))
+                    .debug_selector(move || format!("header-cell-{column_index}"))
                     .gap(px(6.))
                     .text_color(theme::text_muted())
                     .cursor(CursorStyle::PointingHand)
                     .hover(|style| style.bg(theme::hover()))
                     .when(has_menu, |cell| cell.bg(theme::hover()))
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(px(12.))
-                            .child(property_icon(&property.kind)),
-                    )
+                    .child(property_icon(&property.kind))
                     .child(
                         div()
                             .min_w_0()
@@ -214,11 +373,9 @@ impl Editor {
             .flex()
             .items_center()
             .justify_center()
-            .text_size(px(18.))
-            .text_color(theme::text_muted())
             .cursor(CursorStyle::PointingHand)
             .hover(|style| style.bg(theme::hover()))
-            .child("+")
+            .child(ui_icon("icons/plus.svg", 18.).text_color(theme::text_muted()))
             .on_click(cx.listener(move |editor, _, window, cx| {
                 window.focus(&editor.focus_handle, cx);
                 editor.open_new_property_menu(database_id, cx);
@@ -227,17 +384,20 @@ impl Editor {
                 cell.child(self.render_menu_below(cx))
             });
         div()
-            .mt(px(24.))
+            .mt(px(8.))
             .ml(px(-GUTTER_WIDTH))
             .flex()
             .flex_row()
             .text_size(px(14.))
+            .font_weight(theme::UI_MEDIUM_WEIGHT)
             .child(div().w(px(GUTTER_WIDTH)).flex_none())
             .child(
+                // Grows to the window's right edge, so its line runs under
+                // the whole width, as the rows' do.
                 div()
+                    .flex_1()
                     .flex()
                     .flex_row()
-                    .border_t_1()
                     .border_b_1()
                     .border_color(theme::border())
                     .children(cells)
@@ -267,16 +427,15 @@ impl Editor {
         row_id: DocumentId,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(database) = self
-            .open_database_id()
-            .and_then(|database_id| self.workspace.database(database_id))
-        else {
+        let Some(database_id) = self.open_database_id() else {
+            return div().into_any_element();
+        };
+        let Some(database) = self.workspace.database(database_id) else {
             return div().into_any_element();
         };
         let row_values = self.workspace.property_values(row_id);
         let cells: Vec<AnyElement> = database
-            .properties()
-            .iter()
+            .shown_properties(self.shown_view(database_id, database))
             .enumerate()
             .map(|(column_index, property)| {
                 let value =
@@ -327,6 +486,7 @@ impl Editor {
             )
             .child(
                 div()
+                    .flex_1()
                     .flex()
                     .flex_row()
                     .border_b_1()
@@ -363,7 +523,7 @@ impl Editor {
                     displayed_title(row_info.map_or("", |info| info.title.as_str())).to_string();
                 return cell
                     .gap(px(6.))
-                    .font_weight(theme::UI_MEDIUM_WEIGHT)
+                    .font_weight(FontWeight::SEMIBOLD)
                     .cursor(CursorStyle::PointingHand)
                     .hover(|style| style.bg(theme::hover()))
                     .child(div().flex_none().child(displayed_icon(row_info)))
@@ -416,11 +576,19 @@ impl Editor {
                             .map(|(name, color)| option_pill(name, color, false))
                     }))
             }
+            (_, Some(PropertyValue::Url(address))) => cell.child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .underline()
+                    .child(address.clone()),
+            ),
             (
                 _,
                 Some(
                     PropertyValue::Text(text)
-                    | PropertyValue::Url(text)
                     | PropertyValue::Email(text)
                     | PropertyValue::Phone(text),
                 ),
@@ -494,11 +662,7 @@ impl Editor {
                             .items_center()
                             .gap(px(6.))
                             .text_color(theme::text_muted())
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .child(property_icon(&property.kind)),
-                            )
+                            .child(property_icon(&property.kind))
                             .child(
                                 div()
                                     .overflow_hidden()
@@ -548,7 +712,7 @@ impl Editor {
             .text_color(theme::text_muted())
             .cursor(CursorStyle::PointingHand)
             .hover(|style| style.bg(theme::hover()))
-            .child("+")
+            .child(ui_icon("icons/plus.svg", 16.).text_color(theme::text_muted()))
             .child("New page")
             .on_click(cx.listener(|editor, _, window, cx| {
                 window.focus(&editor.focus_handle, cx);
@@ -582,12 +746,12 @@ pub(super) fn option_pill(name: &str, color: OptionColor, is_status: bool) -> An
         .flex()
         .items_center()
         .gap(px(5.))
-        .px(px(6.))
-        .rounded(px(if is_status { 10. } else { 3. }))
+        .px(px(8.))
+        .rounded(px(6.))
         .bg(background)
         .text_color(text_color)
-        .text_size(px(13.))
-        .line_height(px(20.))
+        .text_size(px(14.))
+        .line_height(px(24.))
         .whitespace_nowrap()
         .when(is_status, |pill| {
             pill.child(
@@ -620,4 +784,131 @@ fn checkbox(is_checked: bool) -> AnyElement {
             checkbox.border_1().border_color(theme::text_muted())
         })
         .into_any_element()
+}
+
+/// A square button holding an icon, muted until hovered: "+" after the view
+/// tabs, the view settings.
+fn square_button(
+    element_id: &'static str,
+    icon_path: &'static str,
+    icon_size: f32,
+) -> gpui::Stateful<Div> {
+    div()
+        .id(element_id)
+        .size(px(VIEW_TAB_HEIGHT))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded(px(8.))
+        .cursor(CursorStyle::PointingHand)
+        .hover(|style| style.bg(theme::hover()))
+        .child(ui_icon(icon_path, icon_size).text_color(theme::text_muted()))
+}
+
+#[cfg(test)]
+mod tests {
+    use atelier_core::{Caret, PropertyType, ViewLayout, Workspace};
+    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+
+    use super::*;
+    use crate::editor::test_support::open_editor_on;
+
+    /// A "Books" database with an "Author" column and one row, and a second
+    /// view, "Short", that hides "Author".
+    fn books() -> (Workspace, DocumentId, ViewId, ViewId) {
+        let mut workspace = Workspace::new();
+        let books = workspace.create_database("Books");
+        let author = workspace
+            .add_property(books, "Author", PropertyType::Text)
+            .unwrap();
+        workspace.add_database_row(books, "Dune").unwrap();
+        let first_view = workspace.database(books).unwrap().views()[0].id;
+        let short_view = workspace
+            .edit_database(books, |database, _| {
+                let short_view = database.add_view("Short", ViewLayout::Table);
+                database.set_property_hidden(short_view, author, true)?;
+                Ok(short_view)
+            })
+            .unwrap();
+        (workspace, books, first_view, short_view)
+    }
+
+    fn click(selector: &'static str, cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is drawn"));
+        cx.simulate_click(bounds.center(), Modifiers::none());
+    }
+
+    fn is_drawn(selector: &'static str, cx: &mut VisualTestContext) -> bool {
+        cx.run_until_parked();
+        cx.debug_bounds(selector).is_some()
+    }
+
+    #[gpui::test]
+    fn a_database_shows_its_first_view_with_every_column(cx: &mut TestAppContext) {
+        let (workspace, books, first_view, _) = books();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        assert!(is_drawn("view-tab-0", cx) && is_drawn("view-tab-1", cx));
+        assert!(is_drawn("header-cell-1", cx), "the author column");
+        editor.read_with(cx, |editor, _| {
+            let database = editor.workspace.database(books).unwrap();
+            assert_eq!(editor.shown_view(books, database).id, first_view);
+        });
+    }
+
+    #[gpui::test]
+    fn clicking_a_tab_shows_that_view_without_its_hidden_columns(cx: &mut TestAppContext) {
+        let (workspace, books, _, short_view) = books();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        click("view-tab-1", cx);
+        editor.read_with(cx, |editor, _| {
+            let database = editor.workspace.database(books).unwrap();
+            assert_eq!(editor.shown_view(books, database).id, short_view);
+        });
+        assert!(is_drawn("header-cell-0", cx), "the title column");
+        assert!(
+            !is_drawn("header-cell-1", cx),
+            "author is hidden in this view"
+        );
+    }
+
+    #[gpui::test]
+    fn plus_after_the_tabs_adds_a_view_and_undo_removes_it(cx: &mut TestAppContext) {
+        let (workspace, books, first_view, _) = books();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        click("add-view", cx);
+        editor.read_with(cx, |editor, _| {
+            let database = editor.workspace.database(books).unwrap();
+            assert_eq!(database.views().len(), 3);
+            assert_eq!(
+                editor.shown_view(books, database).id,
+                database.views()[2].id
+            );
+        });
+        cx.simulate_keystrokes("secondary-z");
+        editor.read_with(cx, |editor, _| {
+            let database = editor.workspace.database(books).unwrap();
+            assert_eq!(database.views().len(), 2);
+            assert_eq!(
+                editor.shown_view(books, database).id,
+                first_view,
+                "the removed view falls back to the first one"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn the_new_button_adds_a_row_and_opens_it(cx: &mut TestAppContext) {
+        let (workspace, books, _, _) = books();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        click("new-row-button", cx);
+        editor.read_with(cx, |editor, _| {
+            let rows = editor.workspace.database(books).unwrap().rows().to_vec();
+            assert_eq!(rows.len(), 2);
+            assert_eq!(editor.history.current_page(), rows[1]);
+        });
+    }
 }

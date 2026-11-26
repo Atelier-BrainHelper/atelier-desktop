@@ -102,7 +102,7 @@ use std::{
 
 use atelier_core::{
     AssetId, Block, BlockId, BlockKind, CalendarDate, Caret, DocumentId, DocumentKind, EditKind,
-    Page, PageCaret, PageCover, PageDeletion, PageIcon, TextMark, TextStyle, Workspace,
+    Page, PageCaret, PageCover, PageDeletion, PageIcon, TextMark, TextStyle, ViewId, Workspace,
     blocks_from_markdown, decode_blocks, next_boundary, next_word_end, previous_boundary,
     previous_word_start,
 };
@@ -420,13 +420,15 @@ impl SlashMenuItem {
 }
 
 /// What one item of the scrolling list shows. The list holds the open
-/// page's blocks, then, for a database, its table (header, rows, "+ New
-/// page"), then the empty area under everything (the "tail"). Each item is
+/// page's blocks, then, for a database, its view tabs and its table
+/// (header, rows, "+ New page"), then the empty area under everything (the "tail"). Each item is
 /// known by what it shows, so the list can tell which items changed between
 /// two frames.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ListItem {
     Block(BlockId),
+    /// The tabs of a database's views, with its settings and "New" buttons.
+    ViewTabs,
     TableHeader,
     TableRow(DocumentId),
     NewTableRow,
@@ -555,6 +557,10 @@ pub struct Editor {
     /// How far the open database's table is scrolled sideways (the page
     /// itself scrolls up and down).
     table_scroll_x: Pixels,
+    /// The view shown for each database opened since the app started. A
+    /// database missing here, or whose view was removed, shows its first
+    /// view (see `Editor::shown_view`).
+    shown_views: HashMap<DocumentId, ViewId>,
     /// For each block of the open page, whether it is hidden in a closed
     /// toggle: computed once per frame, read while drawing the list.
     hidden_blocks: Vec<bool>,
@@ -740,6 +746,7 @@ impl Editor {
             cell_editor: None,
             property_menu: None,
             table_scroll_x: px(0.),
+            shown_views: HashMap::new(),
             hidden_blocks: Vec::new(),
             page_menu: None,
             page_palette: None,
@@ -2259,10 +2266,10 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(database) = self
-            .open_database_id()
-            .and_then(|database_id| self.workspace.database(database_id))
-        else {
+        let Some(database_id) = self.open_database_id() else {
+            return;
+        };
+        let Some(database) = self.workspace.database(database_id) else {
             return;
         };
         let sideways = event.delta.pixel_delta(px(20.)).x;
@@ -2272,7 +2279,8 @@ impl Editor {
         let visible_width = window.viewport_size().width
             - px(self.sidebar_motion.layout().page_left + theme::PAGE_INSET)
             - px(2. * theme::DATABASE_SIDE_PADDING);
-        let hidden_width = (table::table_width(database.properties()) - visible_width).max(px(0.));
+        let shown_columns = database.shown_properties(self.shown_view(database_id, database));
+        let hidden_width = (table::table_width(shown_columns) - visible_width).max(px(0.));
         self.table_scroll_x = (self.table_scroll_x - sideways).clamp(px(0.), hidden_width);
         cx.notify();
     }
@@ -2286,6 +2294,7 @@ impl Editor {
             .map(|block| ListItem::Block(block.id))
             .collect();
         if let Some(database) = &page.database {
+            items.push(ListItem::ViewTabs);
             items.push(ListItem::TableHeader);
             items.extend(
                 database
@@ -2452,9 +2461,11 @@ impl Editor {
             }
         } else {
             match self.listed_items.get(item_index) {
+                Some(ListItem::ViewTabs) => self.render_view_tabs(cx),
                 Some(ListItem::TableHeader) => self.render_table_header(cx),
                 Some(&ListItem::TableRow(row_id)) => {
-                    let row_index = item_index - block_count - 1;
+                    // After the view tabs and the header.
+                    let row_index = item_index - block_count - 2;
                     self.render_table_row(row_index, row_id, cx)
                 }
                 Some(ListItem::NewTableRow) => self.render_new_table_row(cx),
@@ -2472,8 +2483,9 @@ impl Editor {
         // A database's table is wider than a page: it takes the window's
         // width, with a margin on each side.
         if self.page().is_database() {
-            // The table (everything after the title) scrolls sideways as one.
-            let is_table_item = item_index >= block_count;
+            // The table (everything after the title and the view tabs)
+            // scrolls sideways as one.
+            let is_table_item = item_index > block_count;
             return div()
                 .w_full()
                 .px(px(theme::DATABASE_SIDE_PADDING))
