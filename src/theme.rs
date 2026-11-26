@@ -496,6 +496,86 @@ pub const ICON_PICKER_GLYPH: f32 = 20.;
 pub const ICON_PICKER_LIST_HEIGHT: f32 = 272.;
 /// Height of a page's cover image.
 pub const PAGE_COVER_HEIGHT: f32 = 220.;
+
+// --- Cover patterns and the cover picker (ADR 0017) ---------------------------
+
+/// The paper under a pattern cover.
+pub fn cover_pattern_background() -> Hsla {
+    rgb(0xf7f8f9).into()
+}
+
+/// The dots of the "Dot grid" cover.
+pub fn cover_pattern_dot() -> Hsla {
+    rgba(0x8c99a180).into()
+}
+
+/// The lines of the "Graph Paper" cover.
+pub fn cover_pattern_line() -> Hsla {
+    rgba(0x8c99a138).into()
+}
+
+/// Distance between two dots, or two lines, of a pattern cover. Fixed in
+/// pixels: a wider window shows more of the pattern, never a stretched one.
+pub const COVER_PATTERN_PITCH: f32 = 18.;
+/// Diameter of a dot of the "Dot grid" cover.
+pub const COVER_PATTERN_DOT_DIAMETER: f32 = 2.;
+/// Thickness of a line of the "Graph Paper" cover.
+pub const COVER_PATTERN_LINE_WIDTH: f32 = 1.;
+/// The pitch of a pattern in the cover picker's small previews.
+pub const COVER_PREVIEW_PITCH: f32 = 7.;
+
+/// The cover picker's panel (Figma "Cover picker").
+pub const COVER_PICKER_WIDTH: f32 = 322.;
+/// Inner margin of the cover picker.
+pub const COVER_PICKER_PADDING: f32 = 20.;
+/// The tallest the cover picker grows.
+pub const COVER_PICKER_MAX_HEIGHT: f32 = 400.;
+/// Corner radius of the cover picker.
+pub const COVER_PICKER_RADIUS: f32 = 14.;
+/// Background of the cover picker.
+pub fn cover_picker_background() -> Hsla {
+    rgb(0xfafafa).into()
+}
+
+/// A pattern card of the cover picker (Figma "Pattern Selector").
+pub const COVER_CARD_WIDTH: f32 = 135.;
+/// Height of a pattern card.
+pub const COVER_CARD_HEIGHT: f32 = 90.;
+/// Inner margin of a pattern card.
+pub const COVER_CARD_PADDING: f32 = 8.;
+/// Space between a card's title and its preview.
+pub const COVER_CARD_GAP: f32 = 10.;
+/// Corner radius of a pattern card.
+pub const COVER_CARD_RADIUS: f32 = 7.2;
+/// Space between two pattern cards.
+pub const COVER_CARD_SPACING: f32 = 12.;
+/// A pattern card's own color: white at 80 %.
+pub fn cover_card_background() -> Hsla {
+    rgba(0xffffffcc).into()
+}
+
+/// The shadow under a pattern card (0, 0.9, blur 1.8).
+pub fn cover_card_shadow() -> Hsla {
+    rgba(0x00000026).into()
+}
+
+/// The outline and check mark of the chosen pattern card.
+pub fn cover_card_selected() -> Hsla {
+    rgb(0x9dbbd0).into()
+}
+
+/// The page lines sketched in a pattern card's preview.
+pub fn cover_preview_sketch() -> Hsla {
+    rgba(0x8c99a14d).into()
+}
+
+/// The dashed outline of the "Drag files in" area.
+pub fn cover_drop_outline() -> Hsla {
+    rgba(0x37352f33).into()
+}
+
+/// Height of the "Drag files in" area.
+pub const COVER_DROP_AREA_HEIGHT: f32 = 90.;
 /// Size of the icon above a page's title.
 pub const PAGE_ICON_SIZE: f32 = 64.;
 /// Height of the line holding the icon above a page's title.

@@ -36,7 +36,9 @@
 //! - `sidebar_keyboard`: the keyboard in the tree (arrows, copy, paste,
 //!   duplicate);
 //! - `sidebar_drag`: reorganizing the tree of pages by dragging them;
-//! - `page_cover`: a page's cover image;
+//! - `page_cover`: a page's cover (an image or a pattern);
+//! - `cover_picker`: the panel choosing a cover (pattern, local file);
+//! - `cover_pattern`: drawing the dot grid and graph paper covers;
 //! - `settings`: the Settings panel (Cmd+,), the workspace's settings;
 //! - `trash`: the trash panel, the bar of a trashed page, and the
 //!   confirmation before deleting for good;
@@ -58,6 +60,8 @@ mod block_selection;
 mod caret_motion;
 mod cell_editing;
 mod code_edges;
+mod cover_pattern;
+mod cover_picker;
 mod date_editor;
 mod emoji_colors;
 mod equation_editor;
@@ -510,6 +514,8 @@ pub struct Editor {
     cover_images: HashMap<AssetId, page_cover::CoverImage>,
     /// The open page's cover being repositioned, if any.
     cover_reposition: Option<page_cover::CoverReposition>,
+    /// The open cover picker, if any.
+    cover_picker: Option<cover_picker::CoverPicker>,
     /// The width of the cover's frame at the last frame.
     cover_frame_width: Rc<Cell<Pixels>>,
     /// Where the open page's cover image is on screen in this frame, for
@@ -717,6 +723,7 @@ impl Editor {
             menu_hover_trail: hover_trail::HoverTrail::default(),
             cover_images: HashMap::new(),
             cover_reposition: None,
+            cover_picker: None,
             cover_frame_width: Rc::default(),
             cover_image_bounds: Rc::default(),
             cover_frame_bounds: Rc::default(),
@@ -1465,6 +1472,7 @@ impl Editor {
             return self.field_escape(cx);
         }
         if self.cancel_sidebar_drag(cx)
+            || self.close_cover_picker(cx)
             || self.cancel_cover_reposition(cx)
             || self.leave_sidebar_keyboard(cx)
             || self.cancel_block_drag(cx)
@@ -3672,6 +3680,7 @@ impl Render for Editor {
             .children(self.render_equation_editor(cx))
             .children(self.render_date_editor(cx))
             .children(self.render_icon_picker(cx))
+            .children(self.render_cover_picker(cx))
             .children(self.render_sidebar_drag_label())
             .children(self.render_confirmation(window_corners, cx));
         window_frame::frame(content, window)

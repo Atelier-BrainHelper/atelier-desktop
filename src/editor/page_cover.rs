@@ -1,12 +1,14 @@
-//! A page's cover (ADR 0017): an image across the top of the page, as in
-//! Notion.
+//! A page's cover (ADR 0017): an image or a pattern across the top of the
+//! page, as in Notion.
 //!
 //! - "Add cover", next to "Add icon" while the mouse is over the title,
-//!   opens the system's file dialog. An image file can also be dropped on
-//!   the title area or on the cover. The core checks the image and keeps it
+//!   opens the cover picker (`cover_picker`): a pattern (`cover_pattern`)
+//!   or a local image file. An image file can also be dropped on the title
+//!   area or on the cover. The core checks the image and keeps it
 //!   as given, inside the encrypted workspace (`Workspace::add_image`). A
 //!   HEIC photo (iPhone) is first turned into a JPEG by macOS's own `sips`.
-//! - Over the cover: "Change cover", "Reposition" and "Remove". The image is
+//! - Over the cover: "Change cover", "Reposition" (images only) and
+//!   "Remove". The image is
 //!   never cropped: the cover's frame shows a band of it, and "Reposition"
 //!   lets the user drag the image up or down in the frame, then "Save
 //!   position" (or Escape to cancel).
@@ -16,13 +18,14 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use atelier_core::{AssetId, COVER_POSITION_MAX, DocumentId, EditKind, ImageKind, PageCover};
+use atelier_core::{COVER_POSITION_MAX, DocumentId, EditKind, ImageKind, PageCover};
 use gpui::{
     AnyElement, Context, CursorStyle, ExternalPaths, Image, ImageFormat, MouseButton,
     MouseDownEvent, ObjectFit, PathPromptOptions, Pixels, canvas, div, img, prelude::*, px,
 };
 
 use super::Editor;
+use super::cover_pattern::pattern_canvas;
 use super::icon_picker::PAGE_HEADER_GROUP;
 use super::material::CoverOnScreen;
 use crate::theme;
@@ -187,8 +190,8 @@ fn convert_heic_to_jpeg(_: &Path) -> Result<Vec<u8>, String> {
 }
 
 impl Editor {
-    /// "Add cover" or "Change cover": asks for an image file, then puts it
-    /// on `page`.
+    /// "Choose a file" in the cover picker: asks for an image file, then
+    /// puts it on `page`.
     pub(super) fn choose_cover(&mut self, page: DocumentId, cx: &mut Context<Self>) {
         let chosen_paths = cx.prompt_for_paths(PathPromptOptions {
             files: true,
@@ -211,7 +214,7 @@ impl Editor {
 
     /// Image files dropped on the title area or the cover: the first one
     /// becomes the cover.
-    fn drop_cover_files(
+    pub(super) fn drop_cover_files(
         &mut self,
         page: DocumentId,
         paths: &ExternalPaths,
@@ -280,12 +283,17 @@ impl Editor {
 
     /// "Reposition": the image can now be dragged up or down.
     fn start_cover_reposition(&mut self, page: DocumentId, cx: &mut Context<Self>) {
-        let Some(cover) = self.workspace.page(page).and_then(|page| page.cover) else {
+        let Some(vertical_position) = self
+            .workspace
+            .page(page)
+            .and_then(|page| page.cover)
+            .and_then(PageCover::vertical_position)
+        else {
             return;
         };
         self.cover_reposition = Some(CoverReposition {
             page,
-            position: f32::from(cover.vertical_position),
+            position: f32::from(vertical_position),
             drag_start: None,
         });
         cx.notify();
@@ -332,11 +340,14 @@ impl Editor {
         let Some(reposition) = self.cover_reposition.take() else {
             return;
         };
-        let vertical_position = reposition.position.round() as u8;
+        let new_position = reposition.position.round() as u8;
         self.start_undo_step(EditKind::Other);
         self.workspace.edit_page(reposition.page, |page| {
-            if let Some(cover) = &mut page.cover {
-                cover.vertical_position = vertical_position;
+            if let Some(PageCover::Image {
+                vertical_position, ..
+            }) = &mut page.cover
+            {
+                *vertical_position = new_position;
             }
         });
         cx.notify();
@@ -359,7 +370,8 @@ impl Editor {
         let size = self
             .page()
             .cover
-            .and_then(|cover| self.cover_images.get(&cover.image))
+            .and_then(PageCover::image)
+            .and_then(|image_id| self.cover_images.get(&image_id))
             .and_then(|image| image.size);
         match size {
             Some(size) if frame_width > 0. => {
@@ -375,9 +387,11 @@ impl Editor {
     /// The open page's cover image, decoded once: drawing it at each frame
     /// must not copy it.
     fn cover_image(&mut self, cx: &mut Context<Self>) -> Option<CoverImage> {
-        let image_id: AssetId = self.page().cover?.image;
+        let image_id = self.page().cover.and_then(PageCover::image);
         // Only the open page's cover stays decoded: images are large.
-        self.cover_images.retain(|kept_id, _| *kept_id == image_id);
+        self.cover_images
+            .retain(|kept_id, _| Some(*kept_id) == image_id);
+        let image_id = image_id?;
         if let Some(image) = self.cover_images.get(&image_id) {
             return Some(image.clone());
         }
@@ -414,7 +428,7 @@ impl Editor {
     /// The open page's cover, for the paper over it. `None` without a
     /// cover, or before its tiny copy is made.
     pub(super) fn cover_under_paper(&self) -> Option<CoverOnScreen> {
-        let image_id = self.page().cover?.image;
+        let image_id = self.page().cover?.image()?;
         let blurred_image = self.cover_images.get(&image_id)?.blurred.clone()?;
         Some(CoverOnScreen {
             blurred_image,
@@ -424,14 +438,16 @@ impl Editor {
         })
     }
 
-    /// The cover across the top of the open page, with its buttons.
-    pub(super) fn render_page_cover(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The cover's image, framed at `saved_position` or where it is being
+    /// dragged; `None` while it can't be read.
+    fn render_cover_image(
+        &mut self,
+        saved_position: u8,
+        reposition: Option<CoverReposition>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let cover_image = self.cover_image(cx)?;
-        let page = self.history.current_page();
-        let saved_position = f32::from(self.page().cover?.vertical_position);
-        let reposition = self
-            .cover_reposition
-            .filter(|reposition| reposition.page == page);
+        let saved_position = f32::from(saved_position);
         let position = reposition.map_or(saved_position, |reposition| reposition.position);
         let frame_width = f32::from(self.cover_frame_width.get());
         let placed = div().absolute();
@@ -462,6 +478,25 @@ impl Editor {
                 .left_0()
                 .size_full(),
             );
+        Some(image.into_any_element())
+    }
+
+    /// The cover across the top of the open page, with its buttons.
+    pub(super) fn render_page_cover(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let cover = self.page().cover?;
+        let page = self.history.current_page();
+        let reposition = self
+            .cover_reposition
+            .filter(|reposition| reposition.page == page);
+        let content = match cover {
+            PageCover::Image {
+                vertical_position, ..
+            } => self.render_cover_image(vertical_position, reposition, cx)?,
+            PageCover::Pattern(pattern) => {
+                pattern_canvas(pattern, theme::COVER_PATTERN_PITCH).into_any_element()
+            }
+        };
+        let can_reposition = cover.image().is_some();
         let frame_width_cell = self.cover_frame_width.clone();
         let frame_bounds = self.cover_frame_bounds.clone();
         let cover_button = |id: &'static str, label: &'static str| {
@@ -485,39 +520,43 @@ impl Editor {
             .bottom(px(10.))
             .flex()
             .gap(px(6.));
-        let buttons =
-            if reposition.is_some() {
-                buttons
-                    .child(
-                        cover_button("save-cover-position", "Save position").on_click(
-                            cx.listener(|editor, _, _, cx| editor.save_cover_position(cx)),
-                        ),
-                    )
-                    .child(
-                        cover_button("cancel-cover-position", "Cancel").on_click(cx.listener(
-                            |editor, _, _, cx| {
-                                editor.cancel_cover_reposition(cx);
-                            },
-                        )),
-                    )
-            } else {
-                buttons
-                    .opacity(0.)
-                    .group_hover(COVER_GROUP, |style| style.opacity(1.))
-                    .child(cover_button("change-cover", "Change cover").on_click(
-                        cx.listener(move |editor, _, _, cx| editor.choose_cover(page, cx)),
+        let buttons = if reposition.is_some() {
+            buttons
+                .child(
+                    cover_button("save-cover-position", "Save position")
+                        .on_click(cx.listener(|editor, _, _, cx| editor.save_cover_position(cx))),
+                )
+                .child(
+                    cover_button("cancel-cover-position", "Cancel").on_click(cx.listener(
+                        |editor, _, _, cx| {
+                            editor.cancel_cover_reposition(cx);
+                        },
+                    )),
+                )
+        } else {
+            buttons
+                .opacity(0.)
+                .group_hover(COVER_GROUP, |style| style.opacity(1.))
+                .child(
+                    cover_button("change-cover", "Change cover").on_click(cx.listener(
+                        move |editor, _, window, cx| {
+                            editor.open_cover_picker(page, window.mouse_position(), cx);
+                        },
+                    )),
+                )
+                .when(can_reposition, |buttons| {
+                    buttons.child(cover_button("reposition-cover", "Reposition").on_click(
+                        cx.listener(move |editor, _, _, cx| {
+                            editor.start_cover_reposition(page, cx);
+                        }),
                     ))
-                    .child(
-                        cover_button("reposition-cover", "Reposition").on_click(cx.listener(
-                            move |editor, _, _, cx| {
-                                editor.start_cover_reposition(page, cx);
-                            },
-                        )),
-                    )
-                    .child(cover_button("remove-cover", "Remove").on_click(
+                })
+                .child(
+                    cover_button("remove-cover", "Remove").on_click(
                         cx.listener(move |editor, _, _, cx| editor.remove_cover(page, cx)),
-                    ))
-            };
+                    ),
+                )
+        };
         Some(
             div()
                 .id("page-cover")
@@ -540,7 +579,7 @@ impl Editor {
                 .on_drop(cx.listener(move |editor, paths: &ExternalPaths, _, cx| {
                     editor.drop_cover_files(page, paths, cx);
                 }))
-                .child(image)
+                .child(content)
                 // Measures the frame: the image's place depends on its width.
                 .child(
                     canvas(
@@ -639,8 +678,8 @@ impl Editor {
                             .drag_over::<ExternalPaths>(|style, _, _, _| {
                                 style.bg(theme::sidebar_drop_target())
                             })
-                            .on_click(cx.listener(move |editor, _, _, cx| {
-                                editor.choose_cover(page, cx);
+                            .on_click(cx.listener(move |editor, _, window, cx| {
+                                editor.open_cover_picker(page, window.mouse_position(), cx);
                             })),
                     )
                 })
@@ -712,7 +751,7 @@ mod tests {
     fn an_image_becomes_the_cover_and_undo_takes_it_away(cx: &mut TestAppContext) {
         let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
         set_cover(&editor, &square_png(), cx);
-        let image = cover(&editor, cx).unwrap().image;
+        let image = cover(&editor, cx).unwrap().image().unwrap();
         editor.update(cx, |editor, _| {
             assert_eq!(
                 editor.workspace.asset(image).as_deref(),
@@ -759,16 +798,16 @@ mod tests {
         cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
         assert_eq!(
-            cover(&editor, cx).unwrap().vertical_position,
+            cover(&editor, cx).unwrap().vertical_position().unwrap(),
             50,
             "not saved yet"
         );
         editor.update(cx, |editor, cx| editor.save_cover_position(cx));
-        let saved = cover(&editor, cx).unwrap().vertical_position;
+        let saved = cover(&editor, cx).unwrap().vertical_position().unwrap();
         assert!(saved < 50, "{saved}");
         cx.simulate_keystrokes("secondary-z");
         assert_eq!(
-            cover(&editor, cx).unwrap().vertical_position,
+            cover(&editor, cx).unwrap().vertical_position().unwrap(),
             50,
             "one undo step"
         );
@@ -843,5 +882,29 @@ mod tests {
             cx.debug_bounds("add-page-icon").is_some(),
             "the icon is still missing"
         );
+    }
+
+    #[gpui::test]
+    fn a_pattern_cover_is_drawn_without_reposition(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
+        editor.update(cx, |editor, cx| {
+            let page = editor.history.current_page();
+            editor.workspace.edit_page(page, |page| {
+                page.cover = Some(PageCover::Pattern(atelier_core::CoverPattern::DotGrid));
+            });
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("page-cover").is_some());
+        assert!(cx.debug_bounds("change-cover").is_some());
+        assert!(
+            cx.debug_bounds("reposition-cover").is_none(),
+            "a pattern has nothing to move"
+        );
+        editor.update(cx, |editor, cx| {
+            let page = editor.history.current_page();
+            editor.start_cover_reposition(page, cx);
+        });
+        editor.read_with(cx, |editor, _| assert!(editor.cover_reposition.is_none()));
     }
 }

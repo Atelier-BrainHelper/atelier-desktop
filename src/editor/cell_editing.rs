@@ -366,6 +366,7 @@ impl Editor {
         self.close_date_editor(cx);
         self.close_settings(cx);
         self.close_icon_picker(cx);
+        self.close_cover_picker(cx);
         self.close_property_menu(cx);
         self.finish_cell_edit(cx);
     }
