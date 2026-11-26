@@ -119,6 +119,7 @@ impl Editor {
             || self.cell_editor.is_some()
             || self.block_menu_search_is_typed()
             || self.property_menu.is_some()
+            || self.view_menu.is_some()
             || self.link_editor.is_some()
             || self.equation_editor.is_some()
             || self.date_editor.is_some()
@@ -168,6 +169,9 @@ impl Editor {
         if let Some(icon_picker) = &self.icon_picker {
             return Some(&icon_picker.search_field);
         }
+        if let Some(view_menu) = &self.view_menu {
+            return view_menu.name_field();
+        }
         match &self.property_menu {
             Some(menu) => menu.name_field(),
             None => self
@@ -201,6 +205,9 @@ impl Editor {
         }
         if let Some(icon_picker) = &mut self.icon_picker {
             return Some(&mut icon_picker.search_field);
+        }
+        if let Some(view_menu) = &mut self.view_menu {
+            return view_menu.name_field_mut();
         }
         match &mut self.property_menu {
             Some(menu) => menu.name_field_mut(),
@@ -263,6 +270,9 @@ impl Editor {
         }
         if self.property_menu.is_some() {
             return self.close_property_menu(cx);
+        }
+        if self.view_menu.is_some() {
+            return self.close_view_menu(cx);
         }
         let highlighted = self
             .cell_editor
@@ -368,6 +378,8 @@ impl Editor {
         self.close_icon_picker(cx);
         self.close_cover_picker(cx);
         self.close_property_menu(cx);
+        self.close_view_menu(cx);
+        self.close_view_tab_menu(cx);
         self.finish_cell_edit(cx);
     }
 

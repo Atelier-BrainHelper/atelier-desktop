@@ -1,8 +1,10 @@
-//! The icon picker: a panel to give a page an emoji or a symbol, with a
-//! search. There is one picker for the whole app: every place that changes
-//! a page's icon calls [`Editor::open_icon_picker`] with the page and where
-//! to open (the page's icon, "Add icon" above a title, the "…" menu of the
-//! sidebar, the right-click menu of a sub-page in a page).
+//! The icon picker: a panel to give a page, a database property or a
+//! database view an emoji or a symbol, with a search. There is one picker
+//! for the whole app: every place that changes a page's icon calls
+//! [`Editor::open_icon_picker`] with the page and where to open (the page's
+//! icon, "Add icon" above a title, the "…" menu of the sidebar, the
+//! right-click menu of a sub-page in a page); the property and view menus
+//! call [`Editor::open_icon_picker_for`] from their icon square.
 //!
 //! The emoji are listed by category, each under a titled bar. The search
 //! (see `icon_search`) replaces them with the best matches, in English or
@@ -13,7 +15,9 @@
 use std::ops::Range;
 use std::rc::Rc;
 
-use atelier_core::{DocumentId, DocumentInfo, DocumentKind, EditKind, PageIcon};
+use atelier_core::{
+    DocumentId, DocumentInfo, DocumentKind, EditKind, PageIcon, PropertyId, ViewId,
+};
 use gpui::{
     AnyElement, Context, CursorStyle, MouseButton, Pixels, Point, ScrollStrategy, SharedString,
     UniformListScrollHandle, anchored, deferred, div, prelude::*, px, uniform_list,
@@ -63,6 +67,26 @@ impl RenderOnce for DisplayedIcon {
                     .into_any_element()
             }
         }
+    }
+}
+
+/// What the picker gives an icon to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum IconTarget {
+    /// A page (or a database's page).
+    Page(DocumentId),
+    /// A property of this database.
+    Property(DocumentId, PropertyId),
+    /// A view of this database.
+    View(DocumentId, ViewId),
+}
+
+/// How a chosen icon is drawn: an emoji, or a symbol of the app's set.
+/// `None` when the symbol isn't in this version of the app.
+pub(super) fn chosen_icon(icon: &PageIcon) -> Option<DisplayedIcon> {
+    match icon {
+        PageIcon::Emoji(emoji) => Some(DisplayedIcon::Emoji(emoji.clone().into())),
+        PageIcon::Symbol(name) => page_icons::symbol_path(name).map(DisplayedIcon::Symbol),
     }
 }
 
@@ -165,8 +189,8 @@ fn icon_one_row_away(
 
 /// The icon picker, while open.
 pub(super) struct IconPicker {
-    /// The page whose icon is being chosen.
-    page: DocumentId,
+    /// What the icon is chosen for.
+    target: IconTarget,
     tab: IconPickerTab,
     /// What is typed to filter the icons.
     pub(super) search_field: TextField,
@@ -223,11 +247,36 @@ impl Editor {
         position: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
+        self.open_icon_picker_for(IconTarget::Page(page), position, cx);
+    }
+
+    /// The icon `target` has now, `None` if it shows its default one.
+    fn current_icon(&self, target: IconTarget) -> Option<&PageIcon> {
+        match target {
+            IconTarget::Page(page) => self.workspace.info(page)?.icon.as_ref(),
+            IconTarget::Property(database, property) => self
+                .workspace
+                .database(database)?
+                .property(property)?
+                .icon
+                .as_ref(),
+            IconTarget::View(database, view) => {
+                self.workspace.database(database)?.view(view)?.icon.as_ref()
+            }
+        }
+    }
+
+    /// Opens the picker for `target` at `position`, on the tab of its
+    /// current icon. Other fields and menus close.
+    pub(super) fn open_icon_picker_for(
+        &mut self,
+        target: IconTarget,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
         self.close_fields(cx);
         let has_symbol = self
-            .workspace
-            .info(page)
-            .and_then(|info| info.icon.as_ref())
+            .current_icon(target)
             .is_some_and(|icon| icon.as_symbol().is_some());
         let tab = if has_symbol {
             IconPickerTab::Symbols
@@ -236,7 +285,7 @@ impl Editor {
         };
         let results = icons_matching(tab, "");
         self.icon_picker = Some(IconPicker {
-            page,
+            target,
             tab,
             search_field: TextField::new(""),
             rows: Rc::new(picker_rows(tab, "", results.len())),
@@ -259,15 +308,30 @@ impl Editor {
         true
     }
 
-    /// Gives the picker's page `icon` (`None` removes it), as one undo step,
-    /// and closes the picker.
+    /// Gives the picker's target `icon` (`None` removes it), as one undo
+    /// step, and closes the picker.
     fn choose_icon(&mut self, icon: Option<PageIcon>, cx: &mut Context<Self>) {
         let Some(picker) = self.icon_picker.take() else {
             return;
         };
         self.start_undo_step(EditKind::Other);
-        self.workspace
-            .edit_page(picker.page, |page| page.icon = icon);
+        let result = match picker.target {
+            IconTarget::Page(page) => {
+                self.workspace.edit_page(page, |page| page.icon = icon);
+                Ok(())
+            }
+            IconTarget::Property(database, property) => {
+                self.workspace.edit_database(database, |database, _| {
+                    database.set_property_icon(property, icon)
+                })
+            }
+            IconTarget::View(database, view) => self
+                .workspace
+                .edit_database(database, |database, _| database.set_view_icon(view, icon)),
+        };
+        if let Err(error) = result {
+            self.show_notice(error.to_string());
+        }
         cx.notify();
     }
 
@@ -397,10 +461,7 @@ impl Editor {
     /// The picker, when open.
     pub(super) fn render_icon_picker(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let picker = self.icon_picker.as_ref()?;
-        let has_icon = self
-            .workspace
-            .info(picker.page)
-            .is_some_and(|info| info.icon.is_some());
+        let has_icon = self.current_icon(picker.target).is_some();
         let row_count = picker.rows.len();
         let search = picker.search_field.render(
             div()

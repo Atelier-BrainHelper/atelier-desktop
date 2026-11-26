@@ -35,6 +35,8 @@ pub(super) enum Shortcut {
     CommandClick,
     /// Any other hint: the Markdown that types a block (`#`), or a tick.
     Hint(&'static str),
+    /// The button opens a sub-menu: a chevron pointing right.
+    Submenu,
 }
 
 impl Shortcut {
@@ -52,6 +54,7 @@ impl Shortcut {
             Shortcut::Delete => "Delete".to_string(),
             Shortcut::CommandClick => command.to_string(),
             Shortcut::Hint(hint) => hint.to_string(),
+            Shortcut::Submenu => String::new(),
         }
     }
 }
@@ -139,6 +142,51 @@ pub(super) fn search_box() -> Div {
         .line_height(px(theme::MENU_SEARCH_LINE_HEIGHT))
 }
 
+/// The first line of a menu that renames what it acts on (a property, a
+/// view): its icon in a small framed square (an [`icon_square`]), then the
+/// name field. The caller draws the field's text in [`name_box`] with
+/// `TextField::render`.
+pub(super) fn name_header(icon_square: impl IntoElement, name_field: AnyElement) -> Div {
+    div()
+        .w_full()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(theme::MENU_SEARCH_GAP))
+        .pb(px(theme::MENU_SECTION_GAP * 2.))
+        .child(icon_square)
+        .child(name_field)
+}
+
+/// The framed square of a [`name_header`], holding `icon`. A click on it
+/// changes the icon: the caller adds what it does with `on_click`.
+pub(super) fn icon_square(id: impl Into<ElementId>, icon: impl IntoElement) -> Stateful<Div> {
+    div()
+        .id(id)
+        .size(px(theme::MENU_SEARCH_HEIGHT))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(theme::MENU_BUTTON_RADIUS))
+        .border_1()
+        .border_color(theme::menu_separator())
+        .text_size(px(theme::MENU_ICON_SIZE))
+        .cursor(CursorStyle::PointingHand)
+        .hover(|style| style.bg(theme::hover()))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(icon)
+}
+
+/// The box of the name field of a [`name_header`].
+pub(super) fn name_box() -> Div {
+    search_box()
+        .w_auto()
+        .flex_1()
+        .min_w_0()
+        .rounded(px(theme::MENU_BUTTON_RADIUS))
+}
+
 /// Buttons that belong together, between two [`separator`]s.
 pub(super) fn group() -> Div {
     div()
@@ -164,7 +212,7 @@ pub(super) fn separator() -> Div {
 pub(super) fn button(
     id: impl Into<ElementId>,
     icon_path: &'static str,
-    label: &'static str,
+    label: impl Into<SharedString>,
     shortcut: Shortcut,
 ) -> Stateful<Div> {
     button_content(icon_path, label, shortcut)
@@ -182,7 +230,7 @@ pub(super) fn button(
 pub(super) fn destructive_button(
     id: impl Into<ElementId>,
     icon_path: &'static str,
-    label: &'static str,
+    label: impl Into<SharedString>,
     shortcut: Shortcut,
     is_lit: bool,
 ) -> Stateful<Div> {
@@ -200,7 +248,7 @@ pub(super) fn destructive_button(
 /// A button shown faded, for an action that doesn't work yet.
 pub(super) fn disabled_button(
     icon_path: &'static str,
-    label: &'static str,
+    label: impl Into<SharedString>,
     shortcut: Shortcut,
 ) -> Div {
     button_content(icon_path, label, shortcut).opacity(theme::MENU_DISABLED_OPACITY)
@@ -208,14 +256,44 @@ pub(super) fn disabled_button(
 
 /// What every button shows: its icon and label on the left, its shortcut
 /// on the right.
-fn button_content(icon_path: &'static str, label: &'static str, shortcut: Shortcut) -> Div {
+fn button_content(
+    icon_path: &'static str,
+    label: impl Into<SharedString>,
+    shortcut: Shortcut,
+) -> Div {
     button_content_colored(icon_path, label, shortcut, theme::text())
 }
 
 /// [`button_content`], its icon and label in `content_color`.
 fn button_content_colored(
     icon_path: &'static str,
-    label: &'static str,
+    label: impl Into<SharedString>,
+    shortcut: Shortcut,
+    content_color: gpui::Hsla,
+) -> Div {
+    let icon = icon(icon_path, theme::MENU_ICON_SIZE).text_color(content_color);
+    button_row(icon, label, shortcut, content_color)
+}
+
+/// A button like [`button`] showing any icon: an emoji or a symbol chosen
+/// by the user, not only an icon of `assets/icons/`.
+pub(super) fn button_with_icon(
+    id: impl Into<ElementId>,
+    icon: impl IntoElement,
+    label: impl Into<SharedString>,
+    shortcut: Shortcut,
+) -> Stateful<Div> {
+    button_row(icon, label, shortcut, theme::text())
+        .id(id)
+        .cursor(CursorStyle::PointingHand)
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
+/// What every button is: its icon and label on the left, its shortcut on
+/// the right.
+fn button_row(
+    icon: impl IntoElement,
+    label: impl Into<SharedString>,
     shortcut: Shortcut,
     content_color: gpui::Hsla,
 ) -> Div {
@@ -235,8 +313,17 @@ fn button_content_colored(
                 .items_center()
                 .gap(px(theme::MENU_ICON_GAP))
                 .text_color(content_color)
-                .child(icon(icon_path, theme::MENU_ICON_SIZE).text_color(content_color))
-                .child(label),
+                .child(
+                    div()
+                        .size(px(theme::MENU_ICON_SIZE))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(theme::MENU_ICON_SIZE - 2.))
+                        .child(icon),
+                )
+                .child(label.into()),
         )
         .child(shortcut_element(shortcut))
 }
@@ -250,6 +337,12 @@ fn shortcut_element(shortcut: Shortcut) -> AnyElement {
         .items_center()
         .text_color(theme::menu_text_secondary())
         .child(shortcut.label())
+        .when(shortcut == Shortcut::Submenu, |shortcut| {
+            shortcut.child(
+                icon("icons/chevron-right.svg", theme::MENU_SHORTCUT_ICON_SIZE)
+                    .text_color(theme::menu_text_secondary()),
+            )
+        })
         .when(shortcut == Shortcut::CommandClick, |shortcut| {
             shortcut.child(
                 icon("icons/pointer.svg", theme::MENU_SHORTCUT_ICON_SIZE)

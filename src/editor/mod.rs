@@ -52,6 +52,7 @@
 //! - `cell_editing`: editing a database cell in place, and the keyboard
 //!   going to fields outside the page;
 //! - `property_menu`: the menu of a database property (its header);
+//! - `view_menu`: the menu of a database view (its settings button);
 //! - `text_field`: a single-line text field (cells, property names).
 
 mod block_drag;
@@ -90,6 +91,7 @@ mod text_field;
 mod text_menu;
 mod text_styles;
 mod trash;
+mod view_menu;
 mod workspace_name;
 
 use std::{
@@ -554,6 +556,11 @@ pub struct Editor {
     /// The menu of a database property, when open: it then receives the
     /// keyboard (see the `property_menu` module).
     property_menu: Option<property_menu::PropertyMenu>,
+    /// The menu of a database view, when open: it then receives the
+    /// keyboard (see the `view_menu` module).
+    view_menu: Option<view_menu::ViewMenu>,
+    /// The menu of a right click on a database view's tab, when open.
+    view_tab_menu: Option<view_menu::ViewTabMenu>,
     /// How far the open database's table is scrolled sideways (the page
     /// itself scrolls up and down).
     table_scroll_x: Pixels,
@@ -745,6 +752,8 @@ impl Editor {
             mention_menu: None,
             cell_editor: None,
             property_menu: None,
+            view_menu: None,
+            view_tab_menu: None,
             table_scroll_x: px(0.),
             shown_views: HashMap::new(),
             hidden_blocks: Vec::new(),

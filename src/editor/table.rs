@@ -25,10 +25,11 @@ use atelier_core::{
     SelectOptionId, View, ViewId, ViewLayout,
 };
 use gpui::{
-    AnyElement, Context, CursorStyle, Div, FontWeight, Pixels, SharedString, anchored, deferred,
-    div, prelude::*, px, svg,
+    Anchor, AnyElement, Context, CursorStyle, Div, FontWeight, MouseButton, MouseDownEvent, Pixels,
+    SharedString, anchored, deferred, div, prelude::*, px, svg,
 };
 
+use super::icon_picker::chosen_icon;
 use super::{Editor, displayed_icon, displayed_title};
 use crate::theme;
 
@@ -75,6 +76,34 @@ pub(super) fn property_icon(kind: &PropertyType) -> AnyElement {
         .into_any_element()
 }
 
+/// A property's icon: the one chosen for it, or else its type's icon.
+pub(super) fn property_icon_of(property: &Property, size: f32) -> AnyElement {
+    match property.icon.as_ref().and_then(chosen_icon) {
+        Some(icon) => div()
+            .flex_none()
+            .text_size(px(size))
+            .child(icon)
+            .into_any_element(),
+        None => ui_icon(property_icon_path(&property.kind), size)
+            .text_color(theme::text_muted())
+            .into_any_element(),
+    }
+}
+
+/// A view's icon: the one chosen for it, or else its layout's icon.
+pub(super) fn view_icon(view: &View, size: f32) -> AnyElement {
+    match view.icon.as_ref().and_then(chosen_icon) {
+        Some(icon) => div()
+            .flex_none()
+            .text_size(px(size))
+            .child(icon)
+            .into_any_element(),
+        None => ui_icon(layout_icon_path(view.layout), size)
+            .text_color(theme::text())
+            .into_any_element(),
+    }
+}
+
 /// Size of a property's icon, in the header and at the top of a row's page.
 const PROPERTY_ICON_SIZE: f32 = 15.;
 
@@ -84,7 +113,7 @@ fn ui_icon(icon_path: &'static str, size: f32) -> gpui::Svg {
 }
 
 /// The icon of a view's tab, by layout.
-fn layout_icon_path(layout: ViewLayout) -> &'static str {
+pub(super) fn layout_icon_path(layout: ViewLayout) -> &'static str {
     match layout {
         ViewLayout::Table => "icons/table.svg",
     }
@@ -162,7 +191,7 @@ impl Editor {
     // --- Actions --------------------------------------------------------------
 
     /// Shows another view of the open database, from its first column.
-    fn show_view(&mut self, view_id: ViewId, cx: &mut Context<Self>) {
+    pub(super) fn show_view(&mut self, view_id: ViewId, cx: &mut Context<Self>) {
         let Some(database_id) = self.open_database_id() else {
             return;
         };
@@ -262,11 +291,19 @@ impl Editor {
                     .cursor(CursorStyle::PointingHand)
                     .hover(|style| style.bg(theme::hover()))
                     .when(is_shown, |tab| tab.bg(theme::hover()))
-                    .child(ui_icon(layout_icon_path(view.layout), 16.).text_color(theme::text()))
+                    .child(view_icon(view, 16.))
                     .child(
                         div()
                             .whitespace_nowrap()
                             .child(SharedString::from(view.name.clone())),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |editor, event: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            window.focus(&editor.focus_handle, cx);
+                            editor.open_view_tab_menu(database_id, view_id, event.position, cx);
+                        }),
                     )
                     .on_click(cx.listener(move |editor, _, window, cx| {
                         window.focus(&editor.focus_handle, cx);
@@ -281,8 +318,43 @@ impl Editor {
                 window.focus(&editor.focus_handle, cx);
                 editor.add_view(cx);
             }));
-        // Opens the view's settings menu, which isn't built yet.
-        let settings_button = square_button("view-settings", "icons/sliders-horizontal.svg", 18.);
+        // Opens the view menu. The property menu opened from its "Edit
+        // properties" is drawn here too, in its place.
+        let property_menu_here = self
+            .property_menu
+            .as_ref()
+            .is_some_and(|menu| menu.database == database_id && menu.opened_from_view_menu);
+        let view_menu_here = self
+            .view_menu
+            .as_ref()
+            .is_some_and(|menu| menu.database == database_id);
+        let floating_menu = if property_menu_here {
+            Some(self.render_property_menu(cx))
+        } else if view_menu_here {
+            self.render_view_menu(cx)
+        } else {
+            None
+        };
+        let settings_button = square_button("view-settings", "icons/sliders-horizontal.svg", 18.)
+            .debug_selector(|| "view-settings".into())
+            .relative()
+            .when(floating_menu.is_some(), |button| button.bg(theme::hover()))
+            .on_click(cx.listener(move |editor, _, window, cx| {
+                window.focus(&editor.focus_handle, cx);
+                editor.toggle_view_menu(database_id, cx);
+            }))
+            .children(floating_menu.map(|floating_menu| {
+                // The menu's right edge lines up with the button's.
+                div().absolute().top(px(VIEW_TAB_HEIGHT)).right_0().child(
+                    deferred(
+                        anchored()
+                            .anchor(Anchor::TopRight)
+                            .snap_to_window_with_margin(px(8.))
+                            .child(floating_menu),
+                    )
+                    .with_priority(1),
+                )
+            }));
         let new_row_button = div()
             .id("new-row-button")
             .debug_selector(|| "new-row-button".into())
@@ -312,6 +384,7 @@ impl Editor {
             .gap(px(4.))
             .text_size(px(14.))
             .children(tabs)
+            .children(self.render_view_tab_menu(cx))
             .child(add_view_button)
             .child(div().flex_1())
             .child(settings_button)
@@ -331,7 +404,11 @@ impl Editor {
         };
         let menu = self.property_menu.as_ref();
         let menu_on = |property: Option<PropertyId>| {
-            menu.is_some_and(|menu| menu.database == database_id && menu.property == property)
+            menu.is_some_and(|menu| {
+                menu.database == database_id
+                    && menu.property == property
+                    && !menu.opened_from_view_menu
+            })
         };
         let cells: Vec<AnyElement> = database
             .shown_properties(self.shown_view(database_id, database))
@@ -341,13 +418,14 @@ impl Editor {
                 let has_menu = menu_on(Some(property_id));
                 table_cell(&property.kind)
                     .id(("header-cell", column_index))
+                    .relative()
                     .debug_selector(move || format!("header-cell-{column_index}"))
                     .gap(px(6.))
                     .text_color(theme::text_muted())
                     .cursor(CursorStyle::PointingHand)
                     .hover(|style| style.bg(theme::hover()))
                     .when(has_menu, |cell| cell.bg(theme::hover()))
-                    .child(property_icon(&property.kind))
+                    .child(property_icon_of(property, PROPERTY_ICON_SIZE))
                     .child(
                         div()
                             .min_w_0()
@@ -367,6 +445,7 @@ impl Editor {
         let has_new_property_menu = menu_on(None);
         let add_column = div()
             .id("add-property")
+            .relative()
             .w(px(ADD_COLUMN_WIDTH))
             .h(px(ROW_HEIGHT))
             .flex_none()
@@ -408,15 +487,22 @@ impl Editor {
 
     /// The property menu, floating under the header cell it belongs to.
     fn render_menu_below(&self, cx: &mut Context<Self>) -> AnyElement {
-        deferred(
-            anchored().snap_to_window_with_margin(px(8.)).child(
-                div()
-                    .pt(px(ROW_HEIGHT))
-                    .child(self.render_property_menu(cx)),
-            ),
-        )
-        .with_priority(1)
-        .into_any_element()
+        // An absolute box at the cell's bottom-left: the anchor then sits
+        // there, wherever the cell's own layout would have put it (its
+        // content is centered vertically).
+        div()
+            .absolute()
+            .top(px(ROW_HEIGHT))
+            .left_0()
+            .child(
+                deferred(
+                    anchored()
+                        .snap_to_window_with_margin(px(8.))
+                        .child(self.render_property_menu(cx)),
+                )
+                .with_priority(1),
+            )
+            .into_any_element()
     }
 
     /// One row: a delete button in the gutter (shown on hover), then one
@@ -662,7 +748,7 @@ impl Editor {
                             .items_center()
                             .gap(px(6.))
                             .text_color(theme::text_muted())
-                            .child(property_icon(&property.kind))
+                            .child(property_icon_of(property, PROPERTY_ICON_SIZE))
                             .child(
                                 div()
                                     .overflow_hidden()
