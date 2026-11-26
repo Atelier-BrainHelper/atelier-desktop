@@ -477,6 +477,12 @@ impl Editor {
         };
         let field = if has_options(&definition.kind) {
             TextField::default()
+        } else if definition.kind == PropertyType::Title {
+            let title = self
+                .workspace
+                .info(row)
+                .map_or(String::new(), |info| info.title.clone());
+            TextField::new(title)
         } else if definition.is_edited_as_text() {
             TextField::new(definition.text_for_editing(self.shown_value(row, property).as_ref()))
         } else {
@@ -502,6 +508,9 @@ impl Editor {
         let Some((_, definition)) = self.row_property(cell_editor.row, cell_editor.property) else {
             return;
         };
+        if definition.kind == PropertyType::Title {
+            return self.rename_row(cell_editor.row, cell_editor.field.text(), cx);
+        }
         if !definition.is_edited_as_text() {
             return;
         }
@@ -525,6 +534,22 @@ impl Editor {
         if let Err(error) = result {
             self.show_notice(error.to_string());
         }
+    }
+
+    /// A title typed in the table: becomes the row page's title, as one
+    /// undo step. Nothing changes if it is the same.
+    fn rename_row(&mut self, row: DocumentId, new_title: &str, cx: &mut Context<Self>) {
+        let new_title = new_title.trim().to_string();
+        let current_title = self.workspace.info(row).map(|info| info.title.clone());
+        if current_title.as_deref() == Some(new_title.as_str()) {
+            return;
+        }
+        self.start_undo_step(EditKind::Other);
+        self.workspace.edit_page(row, |page| {
+            let title_end = page.blocks[0].text.len();
+            page.replace_text(0, 0..title_end, &new_title);
+        });
+        cx.notify();
     }
 
     // --- Options menus --------------------------------------------------------

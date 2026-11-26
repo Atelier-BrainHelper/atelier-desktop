@@ -13,8 +13,9 @@
 //!
 //! Cells are edited in place (see `cell_editing`): click a text or number
 //! to type, a select to choose; a checkbox ticks at once. "+ New page" adds
-//! a row and opens it; the "×" left of a row deletes it (Cmd+Z brings it
-//! back). The same cells are shown at the top of each row's page
+//! a row and edits its title right there; "New" at the top adds one and
+//! opens it. Left of each row, a ⋮⋮ handle drags it and a box selects it
+//! (see `row_selection`). The same cells are shown at the top of each row's page
 //! ([`Editor::render_page_properties`]). Clicking a column's header opens
 //! its menu, and "+" at the end of the header adds a column (see
 //! `property_menu`). The table scrolls sideways when it is wider than the
@@ -26,7 +27,7 @@ use atelier_core::{
 };
 use gpui::{
     Anchor, AnyElement, Context, CursorStyle, Div, FontWeight, MouseButton, MouseDownEvent, Pixels,
-    SharedString, anchored, deferred, div, prelude::*, px, svg,
+    SharedString, anchored, canvas, deferred, div, prelude::*, px, svg,
 };
 
 use super::icon_picker::chosen_icon;
@@ -36,8 +37,12 @@ use crate::theme;
 /// Height of the header and of each row, as in Notion.
 pub(super) const ROW_HEIGHT: f32 = 34.;
 
-/// Width of the gutter left of each row, holding its delete button.
-const GUTTER_WIDTH: f32 = 28.;
+/// Width of the gutter left of each row, holding its drag handle and its
+/// selection box.
+const GUTTER_WIDTH: f32 = 48.;
+
+/// Side of the selection box left of a row, and of the header's.
+const ROW_BOX_SIZE: f32 = 16.;
 
 /// Used to give each cell its own element id (`row × MAX_COLUMNS + column`).
 const MAX_COLUMNS: usize = 1000;
@@ -216,8 +221,29 @@ impl Editor {
         }
     }
 
-    /// "+ New page": adds an empty row at the end and opens it, ready for
-    /// its title.
+    /// "+ New page" under the rows: adds an empty row at the end and edits
+    /// its title right there, in the table (the page doesn't open).
+    fn add_table_row_in_place(&mut self, cx: &mut Context<Self>) {
+        let Some(database_id) = self.open_database_id() else {
+            return;
+        };
+        self.close_fields(cx);
+        self.start_undo_step(EditKind::Other);
+        let Ok(row_id) = self.workspace.add_database_row(database_id, "") else {
+            return;
+        };
+        let title = self
+            .workspace
+            .database(database_id)
+            .map(|database| database.title_property().id);
+        if let Some(title) = title {
+            self.start_cell_edit(row_id, title, cx);
+        }
+        cx.notify();
+    }
+
+    /// "New" right of the view tabs: adds an empty row at the end and opens
+    /// it, ready for its title.
     fn add_table_row(&mut self, cx: &mut Context<Self>) {
         let Some(database_id) = self.open_database_id() else {
             return;
@@ -226,12 +252,6 @@ impl Editor {
         if let Ok(row_id) = self.workspace.add_database_row(database_id, "") {
             self.open_page(row_id, cx);
         }
-    }
-
-    /// Moves a row to the trash, with its content and sub-pages: it can be
-    /// restored into the database from there.
-    pub(super) fn delete_table_row(&mut self, row_id: DocumentId, cx: &mut Context<Self>) {
-        self.move_page_to_trash(row_id, cx);
     }
 
     /// Ticks or unticks a checkbox cell.
@@ -376,6 +396,7 @@ impl Editor {
                 window.focus(&editor.focus_handle, cx);
                 editor.add_table_row(cx);
             }));
+        let selected_count = self.selected_rows_in_order().len();
         div()
             .mt(px(24.))
             .flex()
@@ -383,9 +404,14 @@ impl Editor {
             .items_center()
             .gap(px(4.))
             .text_size(px(14.))
-            .children(tabs)
-            .children(self.render_view_tab_menu(cx))
-            .child(add_view_button)
+            .when(selected_count == 0, |bar| {
+                bar.children(tabs)
+                    .children(self.render_view_tab_menu(cx))
+                    .child(add_view_button)
+            })
+            .when(selected_count > 0, |bar| {
+                bar.child(self.render_selection_actions(selected_count, cx))
+            })
             .child(div().flex_1())
             .child(settings_button)
             .child(div().w(px(8.)))
@@ -469,7 +495,16 @@ impl Editor {
             .flex_row()
             .text_size(px(14.))
             .font_weight(theme::UI_MEDIUM_WEIGHT)
-            .child(div().w(px(GUTTER_WIDTH)).flex_none())
+            .group("table-header")
+            .child(
+                div()
+                    .w(px(GUTTER_WIDTH))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .child(self.render_select_all_box(cx)),
+            )
             .child(
                 // Grows to the window's right edge, so its line runs under
                 // the whole width, as the rows' do.
@@ -538,37 +573,93 @@ impl Editor {
             })
             .collect();
 
-        let delete_button = div()
-            .id(("table-row-delete", row_index))
-            .size(px(22.))
+        let is_selected = self.is_row_selected(row_id);
+        let any_selected = !self.selected_rows.is_empty();
+        let handle = div()
+            .id(("row-handle", row_index))
+            .debug_selector(move || format!("row-handle-{row_index}"))
+            .w(px(18.))
+            .h(px(24.))
             .flex()
             .items_center()
             .justify_center()
             .rounded(px(4.))
-            .text_color(theme::text_muted().opacity(0.))
-            .group_hover("table-row", |style| style.text_color(theme::text_muted()))
-            .hover(|style| style.bg(theme::hover()).text_color(theme::danger()))
+            .opacity(0.)
+            .group_hover("table-row", |style| style.opacity(1.))
+            .hover(|style| style.bg(theme::hover()))
+            .cursor(CursorStyle::OpenHand)
+            .child(
+                svg()
+                    .path("icons/drag-handle.svg")
+                    .w(px(theme::DRAG_HANDLE_DOTS_WIDTH))
+                    .h(px(theme::DRAG_HANDLE_DOTS_HEIGHT))
+                    .text_color(theme::drag_handle_dots()),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |editor, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    window.focus(&editor.focus_handle, cx);
+                    editor.start_row_drag(row_id, event, cx);
+                }),
+            );
+        let selection_box = div()
+            .id(("row-box", row_index))
+            .debug_selector(move || format!("row-box-{row_index}"))
+            .size(px(ROW_BOX_SIZE + 6.))
+            .flex()
+            .items_center()
+            .justify_center()
             .cursor(CursorStyle::PointingHand)
-            .child("×")
+            .when(!is_selected && !any_selected, |selection_box| {
+                selection_box
+                    .opacity(0.)
+                    .group_hover("table-row", |style| style.opacity(1.))
+            })
+            .child(checkbox(is_selected))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |editor, _, window, cx| {
                 window.focus(&editor.focus_handle, cx);
-                editor.delete_table_row(row_id, cx);
+                editor.toggle_row_selection(row_id, cx);
             }));
+
+        // The line showing where dragged rows would land: above this row,
+        // or below it when it is the last one.
+        let drop_gap = self.row_drop_gap();
+        let row_count = database.rows().len();
+        let drop_line_above = drop_gap == Some(row_index);
+        let drop_line_below = drop_gap == Some(row_count) && row_index + 1 == row_count;
+        let drop_line = |at_top: bool| {
+            div()
+                .absolute()
+                .when(at_top, |line| line.top(px(-1.5)))
+                .when(!at_top, |line| line.bottom(px(-1.5)))
+                .left(px(GUTTER_WIDTH))
+                .right_0()
+                .h(px(3.))
+                .rounded(px(2.))
+                .bg(theme::accent())
+        };
+        let row_bounds = self.table_row_bounds.clone();
 
         div()
             .id(("table-row", row_index))
             .group("table-row")
+            .relative()
             .ml(px(-GUTTER_WIDTH))
             .flex()
             .flex_row()
             .text_size(px(14.))
+            .when(self.is_row_dragged(row_id), |row| row.opacity(0.4))
             .child(
                 div()
                     .w(px(GUTTER_WIDTH))
                     .flex_none()
                     .flex()
                     .items_center()
-                    .child(delete_button),
+                    .justify_end()
+                    .child(handle)
+                    .child(selection_box),
             )
             .child(
                 div()
@@ -577,8 +668,19 @@ impl Editor {
                     .flex_row()
                     .border_b_1()
                     .border_color(theme::border())
+                    .when(is_selected, |cells| cells.bg(theme::selected_row()))
                     .children(cells)
                     .child(div().w(px(ADD_COLUMN_WIDTH)).flex_none()),
+            )
+            .when(drop_line_above, |row| row.child(drop_line(true)))
+            .when(drop_line_below, |row| row.child(drop_line(false)))
+            .child(
+                canvas(
+                    move |bounds, _, _| row_bounds.borrow_mut().push((row_id, bounds)),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
             )
             .into_any_element()
     }
@@ -598,7 +700,7 @@ impl Editor {
     ) -> AnyElement {
         let property_id = property.id;
         let is_edited = self.is_editing(row_id, property_id);
-        if is_edited && property.is_edited_as_text() {
+        if is_edited && (property.is_edited_as_text() || property.kind == PropertyType::Title) {
             return self.render_cell_text_field(cell, cx);
         }
         let cell = cell
@@ -794,6 +896,7 @@ impl Editor {
     pub(super) fn render_new_table_row(&self, cx: &mut Context<Self>) -> AnyElement {
         div()
             .id("table-new-row")
+            .debug_selector(|| "table-new-row".into())
             .h(px(ROW_HEIGHT))
             .flex()
             .items_center()
@@ -809,7 +912,7 @@ impl Editor {
             .child("New page")
             .on_click(cx.listener(|editor, _, window, cx| {
                 window.focus(&editor.focus_handle, cx);
-                editor.add_table_row(cx);
+                editor.add_table_row_in_place(cx);
             }))
             .into_any_element()
     }
@@ -877,6 +980,82 @@ fn checkbox(is_checked: bool) -> AnyElement {
             checkbox.border_1().border_color(theme::text_muted())
         })
         .into_any_element()
+}
+
+impl Editor {
+    /// The header's box: selects every row, or none. Shown when the mouse
+    /// is over the header, and while rows are selected.
+    fn render_select_all_box(&self, cx: &mut Context<Self>) -> AnyElement {
+        let selected_count = self.selected_rows_in_order().len();
+        let row_count = self
+            .open_database_id()
+            .and_then(|database_id| self.workspace.database(database_id))
+            .map_or(0, |database| database.rows().len());
+        let all_selected = row_count > 0 && selected_count == row_count;
+        div()
+            .id("select-all-rows")
+            .debug_selector(|| "select-all-rows".into())
+            .size(px(ROW_BOX_SIZE + 6.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor(CursorStyle::PointingHand)
+            .when(selected_count == 0, |selection_box| {
+                selection_box
+                    .opacity(0.)
+                    .group_hover("table-header", |style| style.opacity(1.))
+            })
+            .child(checkbox(all_selected))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|editor, _, window, cx| {
+                window.focus(&editor.focus_handle, cx);
+                editor.toggle_all_rows(cx);
+            }))
+            .into_any_element()
+    }
+
+    /// In place of the view tabs while rows are selected: how many, and
+    /// "Delete".
+    fn render_selection_actions(
+        &self,
+        selected_count: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let label = format!("{selected_count} selected");
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .h(px(VIEW_TAB_HEIGHT))
+            .child(
+                div()
+                    .px(px(10.))
+                    .text_color(theme::accent())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(label),
+            )
+            .child(
+                div()
+                    .id("delete-selected-rows")
+                    .debug_selector(|| "delete-selected-rows".into())
+                    .h(px(VIEW_TAB_HEIGHT))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(10.))
+                    .rounded(px(8.))
+                    .text_color(theme::danger())
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(|style| style.bg(theme::hover()))
+                    .child(ui_icon("icons/trash-2.svg", 16.).text_color(theme::danger()))
+                    .child("Delete")
+                    .on_click(cx.listener(|editor, _, window, cx| {
+                        window.focus(&editor.focus_handle, cx);
+                        editor.delete_selected_rows(cx);
+                    })),
+            )
+            .into_any_element()
+    }
 }
 
 /// A square button holding an icon, muted until hovered: "+" after the view
@@ -1021,5 +1200,25 @@ mod tests {
         let cell = cx.debug_bounds("cell-1").unwrap();
         let menu = cx.debug_bounds("options-menu").unwrap();
         assert!(menu.top() >= cell.bottom(), "{menu:?} is under {cell:?}");
+    }
+
+    #[gpui::test]
+    fn new_page_under_the_rows_edits_the_title_in_the_table(cx: &mut TestAppContext) {
+        let (workspace, books, _, _) = books();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        click("table-new-row", cx);
+        cx.simulate_input("Foundation");
+        cx.simulate_keystrokes("enter");
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(
+                editor.history.current_page(),
+                books,
+                "the page doesn't open"
+            );
+            let rows = editor.workspace.database(books).unwrap().rows().to_vec();
+            assert_eq!(rows.len(), 2);
+            assert_eq!(editor.workspace.info(rows[1]).unwrap().title, "Foundation");
+            assert!(editor.cell_editor.is_none());
+        });
     }
 }

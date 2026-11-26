@@ -682,7 +682,7 @@ mod tests {
         let database = workspace.create_database("Books");
         let row = workspace.add_database_row(database, "Dune").unwrap();
         let (editor, cx) = open_editor_on(cx, workspace, database, Caret::new(0, 0));
-        editor.update(cx, |editor, cx| editor.delete_table_row(row, cx));
+        editor.update(cx, |editor, cx| editor.move_page_to_trash(row, cx));
         editor.read_with(cx, |editor, _| {
             assert_eq!(editor.workspace.trash(), [row]);
         });

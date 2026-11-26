@@ -53,6 +53,8 @@
 //!   going to fields outside the page;
 //! - `property_menu`: the menu of a database property (its header);
 //! - `view_menu`: the menu of a database view (its settings button);
+//! - `row_selection`: selecting a table's rows, and dragging them to
+//!   reorder them;
 //! - `text_field`: a single-line text field (cells, property names).
 
 mod block_drag;
@@ -78,6 +80,7 @@ mod page_cover;
 mod page_menu;
 mod page_palette;
 mod property_menu;
+mod row_selection;
 mod settings;
 mod sidebar;
 mod sidebar_drag;
@@ -568,6 +571,13 @@ pub struct Editor {
     /// database missing here, or whose view was removed, shows its first
     /// view (see `Editor::shown_view`).
     shown_views: HashMap<DocumentId, ViewId>,
+    /// The rows selected with their box, in the order they were picked
+    /// (see the `row_selection` module). Cleared when another page opens.
+    selected_rows: Vec<DocumentId>,
+    /// Rows being dragged by their handle.
+    row_drag: Option<row_selection::RowDrag>,
+    /// Where the table's rows were drawn in the last frame, for the drag.
+    table_row_bounds: row_selection::TableRowsBounds,
     /// For each block of the open page, whether it is hidden in a closed
     /// toggle: computed once per frame, read while drawing the list.
     hidden_blocks: Vec<bool>,
@@ -756,6 +766,9 @@ impl Editor {
             view_tab_menu: None,
             table_scroll_x: px(0.),
             shown_views: HashMap::new(),
+            selected_rows: Vec::new(),
+            row_drag: None,
+            table_row_bounds: Rc::default(),
             hidden_blocks: Vec::new(),
             page_menu: None,
             page_palette: None,
@@ -1488,6 +1501,7 @@ impl Editor {
             return self.field_escape(cx);
         }
         if self.cancel_sidebar_drag(cx)
+            || self.cancel_row_drag(cx)
             || self.close_cover_picker(cx)
             || self.cancel_cover_reposition(cx)
             || self.leave_sidebar_keyboard(cx)
@@ -1497,6 +1511,7 @@ impl Editor {
             || self.finish_marquee(cx)
             || self.cancel_confirmation(cx)
             || self.close_trash_panel(cx)
+            || self.clear_row_selection(cx)
         {
             return;
         }
@@ -1875,6 +1890,8 @@ impl Editor {
         self.mention_menu = None;
         self.is_selecting = false;
         self.table_scroll_x = px(0.);
+        self.selected_rows.clear();
+        self.row_drag = None;
         let title_end = self.page().title().len();
         self.set_caret(Caret::new(0, title_end), cx);
     }
@@ -2130,6 +2147,12 @@ impl Editor {
             }
             return;
         }
+        if self.row_drag.is_some() {
+            if button_is_held {
+                self.update_row_drag(event.position, cx);
+            }
+            return;
+        }
         if self.block_drag.is_some() {
             if event.pressed_button == Some(MouseButton::Left) {
                 self.update_block_drag(event.position, cx);
@@ -2169,6 +2192,7 @@ impl Editor {
         self.is_selecting = false;
         self.release_cover();
         self.finish_sidebar_drag(cx);
+        self.finish_row_drag(cx);
         self.finish_block_drag(cx);
         self.finish_marquee(cx);
         let released_press = self.pending_marquee.take();
@@ -3469,6 +3493,7 @@ impl Render for Editor {
         self.today = CalendarDate::today();
         self.refresh_icon_picker();
         self.sidebar_row_bounds.borrow_mut().clear();
+        self.table_row_bounds.borrow_mut().clear();
         // Set again if the cover is drawn in this frame.
         self.cover_image_bounds.set(None);
         self.cover_frame_bounds.set(None);
@@ -3703,6 +3728,7 @@ impl Render for Editor {
             .children(self.render_icon_picker(cx))
             .children(self.render_cover_picker(cx))
             .children(self.render_sidebar_drag_label())
+            .children(self.render_row_drag_label())
             .children(self.render_confirmation(window_corners, cx));
         window_frame::frame(content, window)
     }

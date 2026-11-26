@@ -90,20 +90,19 @@ pub(super) fn chosen_icon(icon: &PageIcon) -> Option<DisplayedIcon> {
     }
 }
 
+/// The icon of a page that has none: Lucide's "file".
+pub(super) const DEFAULT_PAGE_ICON: &str = "icons/file.svg";
+
 /// The icon shown for a page: its own, or a page (or database) sign when it
 /// has none or when its symbol isn't in this version of the app.
 pub(super) fn displayed_icon(info: Option<&DocumentInfo>) -> DisplayedIcon {
     let default_icon = match info.map(|info| info.kind) {
-        Some(DocumentKind::Database) => "🗃️",
-        _ => "📄",
+        Some(DocumentKind::Database) => DisplayedIcon::Emoji("🗃️".into()),
+        _ => DisplayedIcon::Symbol(DEFAULT_PAGE_ICON),
     };
     match info.and_then(|info| info.icon.as_ref()) {
-        Some(PageIcon::Emoji(emoji)) => DisplayedIcon::Emoji(emoji.clone().into()),
-        Some(PageIcon::Symbol(name)) => page_icons::symbol_path(name).map_or(
-            DisplayedIcon::Emoji(default_icon.into()),
-            DisplayedIcon::Symbol,
-        ),
-        None => DisplayedIcon::Emoji(default_icon.into()),
+        Some(icon) => chosen_icon(icon).unwrap_or(default_icon),
+        None => default_icon,
     }
 }
 
@@ -758,7 +757,10 @@ mod tests {
         });
         editor.read_with(cx, |editor, _| {
             let info = editor.workspace.info(editor.history.current_page());
-            assert_eq!(displayed_icon(info).emoji_text(), "📄");
+            assert!(matches!(
+                displayed_icon(info),
+                DisplayedIcon::Symbol(DEFAULT_PAGE_ICON)
+            ));
         });
     }
 }

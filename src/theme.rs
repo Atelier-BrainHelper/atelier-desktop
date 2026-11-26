@@ -135,6 +135,11 @@ pub fn new_row_button_text() -> Hsla {
     rgb(0xffffff).into()
 }
 
+/// Background of a table row selected with its box.
+pub fn selected_row() -> Hsla {
+    accent().opacity(0.08)
+}
+
 /// Thin separators and menu outlines.
 pub fn border() -> Hsla {
     rgba(0x37352f1f).into()
