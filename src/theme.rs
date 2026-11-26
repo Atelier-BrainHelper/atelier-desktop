@@ -864,13 +864,14 @@ pub const CARET_GLIDE_MS: u64 = 110;
 pub const DRAG_HANDLE_WIDTH: f32 = 20.;
 pub const DRAG_HANDLE_HEIGHT: f32 = 24.;
 /// Size of the handle's six dots (`icons/drag-handle.svg`, cropped to
-/// them), drawn centered in it.
-pub const DRAG_HANDLE_DOTS_WIDTH: f32 = 11.25;
-pub const DRAG_HANDLE_DOTS_HEIGHT: f32 = 19.;
+/// them), drawn centered in it: dots 3 pixels wide, 6 apart across and
+/// 7.5 down.
+pub const DRAG_HANDLE_DOTS_WIDTH: f32 = 9.;
+pub const DRAG_HANDLE_DOTS_HEIGHT: f32 = 18.;
 /// Space between the ⋮⋮ handle and its block's text: more than the
 /// selected block's highlight reaches (`BLOCK_SELECTION_PADDING_LEFT`), so
 /// the handle never covers it.
-pub const DRAG_HANDLE_GAP: f32 = 8.;
+pub const DRAG_HANDLE_GAP: f32 = 12.;
 
 /// Typography of one block type.
 pub struct BlockMetrics {
