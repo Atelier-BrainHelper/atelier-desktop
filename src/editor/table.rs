@@ -125,6 +125,8 @@ pub(super) fn ui_icon(icon_path: &'static str, size: f32) -> gpui::Svg {
 pub(super) fn layout_icon_path(layout: ViewLayout) -> &'static str {
     match layout {
         ViewLayout::Table => "icons/table.svg",
+        ViewLayout::Gallery => "icons/layout-grid.svg",
+        ViewLayout::Board { .. } => "icons/square-kanban.svg",
     }
 }
 
