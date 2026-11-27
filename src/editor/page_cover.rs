@@ -34,7 +34,7 @@ use crate::theme;
 const COVER_GROUP: &str = "page-cover";
 
 /// The GPUI format of an image kind the core accepted.
-fn image_format(kind: ImageKind) -> ImageFormat {
+pub(super) fn image_format(kind: ImageKind) -> ImageFormat {
     match kind {
         ImageKind::Png => ImageFormat::Png,
         ImageKind::Jpeg => ImageFormat::Jpeg,
@@ -121,7 +121,7 @@ fn is_heic(bytes: &[u8]) -> bool {
 
 /// The bytes of an image file, a HEIC photo turned into JPEG (macOS only).
 /// Runs off the interface's thread: converting takes a moment.
-fn read_image_file(path: &Path) -> Result<Vec<u8>, String> {
+pub(super) fn read_image_file(path: &Path) -> Result<Vec<u8>, String> {
     let bytes = std::fs::read(path).map_err(|error| format!("the image can't be read: {error}"))?;
     if !is_heic(&bytes) {
         return Ok(bytes);

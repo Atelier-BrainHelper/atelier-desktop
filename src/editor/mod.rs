@@ -75,6 +75,7 @@ mod equation_editor;
 mod gallery;
 mod hover_trail;
 mod icon_picker;
+mod image_blocks;
 mod inline_database;
 mod inline_objects;
 mod link_editor;
@@ -394,6 +395,8 @@ enum SlashMenuItem {
     NewDatabase,
     /// Create a database here, shown in the page itself.
     NewInlineDatabase,
+    /// Ask for an image file and show it here.
+    NewImage,
 }
 
 impl SlashMenuItem {
@@ -407,6 +410,7 @@ impl SlashMenuItem {
         items.insert(1, SlashMenuItem::NewPage);
         items.insert(2, SlashMenuItem::NewInlineDatabase);
         items.insert(3, SlashMenuItem::NewDatabase);
+        items.insert(4, SlashMenuItem::NewImage);
         items
     }
 
@@ -416,6 +420,7 @@ impl SlashMenuItem {
             SlashMenuItem::NewPage => "Page",
             SlashMenuItem::NewDatabase => "Database – Full page",
             SlashMenuItem::NewInlineDatabase => "Database – Inline",
+            SlashMenuItem::NewImage => "Image",
         }
     }
 
@@ -425,6 +430,7 @@ impl SlashMenuItem {
             SlashMenuItem::NewPage => "page subpage document",
             SlashMenuItem::NewDatabase => "database table collection page",
             SlashMenuItem::NewInlineDatabase => "database table collection inline",
+            SlashMenuItem::NewImage => "image picture photo",
         }
     }
 
@@ -434,7 +440,8 @@ impl SlashMenuItem {
             SlashMenuItem::Block(kind) => kind.markdown_shortcut().unwrap_or_default(),
             SlashMenuItem::NewPage
             | SlashMenuItem::NewDatabase
-            | SlashMenuItem::NewInlineDatabase => "",
+            | SlashMenuItem::NewInlineDatabase
+            | SlashMenuItem::NewImage => "",
         }
     }
 }
@@ -554,6 +561,11 @@ pub struct Editor {
     menu_hover_trail: hover_trail::HoverTrail<menu::MenuButtonKey>,
     /// Cover images decoded for drawing, by asset.
     cover_images: HashMap<AssetId, page_cover::CoverImage>,
+    /// The decoded images of image blocks (see `image_blocks`).
+    decoded_images: image_blocks::DecodedImages,
+    /// Counts the frames drawn: the decoded images drawn longest ago are
+    /// forgotten first.
+    frame_number: u64,
     /// The open page's cover being repositioned, if any.
     cover_reposition: Option<page_cover::CoverReposition>,
     /// The open cover picker, if any.
@@ -786,6 +798,8 @@ impl Editor {
             page_link_hover_trail: hover_trail::HoverTrail::default(),
             menu_hover_trail: hover_trail::HoverTrail::default(),
             cover_images: HashMap::new(),
+            decoded_images: HashMap::new(),
+            frame_number: 0,
             cover_reposition: None,
             cover_picker: None,
             cover_frame_width: Rc::default(),
@@ -2066,6 +2080,7 @@ impl Editor {
             SlashMenuItem::NewInlineDatabase => {
                 return self.create_inline_database(block_index, cx);
             }
+            SlashMenuItem::NewImage => return self.choose_block_image(block_index, cx),
         };
         let caret_after_change = self.edit_page(|page| {
             if page.blocks[block_index].text.is_empty() {
@@ -2525,6 +2540,11 @@ impl Editor {
         if self.hidden_blocks.get(item_index).copied().unwrap_or(false) {
             return div().into_any_element();
         }
+        if let Some(BlockKind::Image { image }) =
+            self.page().blocks.get(item_index).map(|block| block.kind)
+        {
+            self.keep_block_image_decoded(image);
+        }
         let item_content = if item_index < block_count {
             let editor_focused = self.focus_handle.is_focused(window);
             let depth = self.page().blocks[item_index].depth;
@@ -2672,6 +2692,15 @@ impl Editor {
                     // Hovering anywhere on the row, margin included, shows
                     // its drag handle.
                     .group(DRAG_HANDLE_GROUP)
+                    // Image files dropped on a block go below it (the
+                    // title's area makes them the cover instead).
+                    .when(item_index > 0 && item_index < block_count, |column| {
+                        column.on_drop(cx.listener(
+                            move |editor, paths: &gpui::ExternalPaths, _, cx| {
+                                editor.drop_image_files(item_index, paths, cx);
+                            },
+                        ))
+                    })
                     .w(px(theme::PAGE_WIDTH))
                     .max_w_full()
                     .px(px(theme::PAGE_SIDE_PADDING))
@@ -2788,6 +2817,9 @@ impl Editor {
         }
         if let BlockKind::Database { database } = kind {
             return self.render_inline_database(block_index, database, cx);
+        }
+        if let BlockKind::Image { image } = kind {
+            return self.render_image_block(block_index, image);
         }
         if kind == BlockKind::Divider {
             return div()
@@ -3602,6 +3634,7 @@ impl Render for Editor {
             window.on_next_frame(move |_, _| perf::report(measured, started.elapsed()));
         }
         self.today = CalendarDate::today();
+        self.frame_number += 1;
         self.refresh_icon_picker();
         self.sidebar_row_bounds.borrow_mut().clear();
         self.table_row_bounds.borrow_mut().clear();
