@@ -90,6 +90,7 @@ fn offered_types() -> Vec<PropertyType> {
         PropertyType::Url,
         PropertyType::Email,
         PropertyType::Phone,
+        PropertyType::Date,
     ]
 }
 

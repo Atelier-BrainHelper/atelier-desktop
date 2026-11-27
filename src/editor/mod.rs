@@ -2344,10 +2344,13 @@ impl Editor {
             // The rows the shown view shows, in its order; while a filter's
             // text is being typed, as that text filters them.
             let rows = match self.filter_draft_view(page.id) {
-                Some(draft) => self.workspace.rows_shown_by(page.id, &draft),
+                Some(draft) => self
+                    .workspace
+                    .rows_shown_by(page.id, &draft, CalendarDate::today()),
                 None => {
                     let view = self.shown_view(page.id, database).id;
-                    self.workspace.rows_in_view(page.id, view)
+                    self.workspace
+                        .rows_in_view(page.id, view, CalendarDate::today())
                 }
             }
             .unwrap_or_else(|_| database.rows().to_vec());

@@ -22,8 +22,8 @@
 //! window (`Editor::table_scroll_x`).
 
 use atelier_core::{
-    Database, DocumentId, EditKind, OptionColor, Property, PropertyId, PropertyType, PropertyValue,
-    SelectOptionId, View, ViewId, ViewLayout,
+    CalendarDate, Database, DocumentId, EditKind, OptionColor, Property, PropertyId, PropertyType,
+    PropertyValue, SelectOptionId, View, ViewId, ViewLayout,
 };
 use gpui::{
     Anchor, AnyElement, Context, CursorStyle, Div, FontWeight, MouseButton, MouseDownEvent, Pixels,
@@ -262,7 +262,10 @@ impl Editor {
         let Some(database) = self.workspace.database(database_id) else {
             return;
         };
-        let values = database.values_for_new_row(self.shown_view(database_id, database));
+        let values = database.values_for_new_row(
+            self.shown_view(database_id, database),
+            CalendarDate::today(),
+        );
         for (property, value) in values {
             if let Err(error) = self.workspace.set_property_value(row_id, property, value) {
                 self.show_notice(error.to_string());
@@ -870,6 +873,14 @@ impl Editor {
                     .whitespace_nowrap()
                     .text_ellipsis()
                     .child(text.clone()),
+            ),
+            (_, Some(date @ PropertyValue::Date { .. })) => cell.child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(date.date_label(CalendarDate::today()).unwrap_or_default()),
             ),
             // An empty cell, or a value its column doesn't show.
             _ => cell,
