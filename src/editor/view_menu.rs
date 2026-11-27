@@ -94,7 +94,11 @@ impl ViewMenu {
 /// The layouts offered by "Layout type", and whether each works yet.
 const LAYOUTS: [(&str, &str, Option<ViewLayout>); 3] = [
     ("Table", "icons/table.svg", Some(ViewLayout::Table)),
-    ("Gallery", "icons/layout-grid.svg", None),
+    (
+        "Gallery",
+        "icons/layout-grid.svg",
+        Some(ViewLayout::Gallery),
+    ),
     ("Board", "icons/square-kanban.svg", None),
 ];
 
@@ -441,6 +445,9 @@ impl Editor {
                                 Shortcut::None
                             };
                             let line = menu::button(("view-layout", index), icon, label, tick)
+                                .debug_selector(move || {
+                                    format!("view-layout-{}", label.to_lowercase())
+                                })
                                 .on_click(cx.listener(move |editor, _, _, cx| {
                                     editor.set_view_layout(layout, cx)
                                 }));

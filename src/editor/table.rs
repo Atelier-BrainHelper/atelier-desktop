@@ -163,7 +163,10 @@ pub(super) fn default_column_width(kind: &PropertyType) -> Pixels {
 
 /// The name and color of an option of a select, multi-select or status
 /// property, `None` if the property has no such option.
-fn find_option(kind: &PropertyType, option_id: SelectOptionId) -> Option<(&str, OptionColor)> {
+pub(super) fn find_option(
+    kind: &PropertyType,
+    option_id: SelectOptionId,
+) -> Option<(&str, OptionColor)> {
     match kind {
         PropertyType::Select { options } | PropertyType::MultiSelect { options } => options
             .iter()
@@ -253,7 +256,7 @@ impl Editor {
 
     /// "New" right of the view tabs: adds an empty row at the end and opens
     /// it, ready for its title.
-    fn add_table_row(&mut self, database_id: DocumentId, cx: &mut Context<Self>) {
+    pub(super) fn add_table_row(&mut self, database_id: DocumentId, cx: &mut Context<Self>) {
         self.start_undo_step(EditKind::Other);
         if let Ok(row_id) = self.workspace.add_database_row(database_id, "") {
             self.give_new_row_its_filter_values(database_id, row_id);
@@ -1064,7 +1067,7 @@ pub(super) fn option_pill(name: &str, color: OptionColor, is_status: bool) -> An
 }
 
 /// A checkbox cell's box, ticked or not.
-fn checkbox(is_checked: bool) -> AnyElement {
+pub(super) fn checkbox(is_checked: bool) -> AnyElement {
     div()
         .size(px(16.))
         .flex()

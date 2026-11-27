@@ -70,6 +70,7 @@ mod cover_picker;
 mod date_editor;
 mod emoji_colors;
 mod equation_editor;
+mod gallery;
 mod hover_trail;
 mod icon_picker;
 mod inline_database;
@@ -456,6 +457,12 @@ enum ListItem {
     },
     /// "+ New page" under a database's rows.
     NewTableRow(DocumentId),
+    /// A database's gallery, with how many cards it has (so the list
+    /// measures it again when that changes).
+    Gallery {
+        database: DocumentId,
+        card_count: usize,
+    },
     /// The pages mentioning the open page, with how many there are (so the
     /// list measures it again when that changes).
     Backlinks(usize),
@@ -2347,10 +2354,14 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Inline tables will scroll the table under the mouse.
+        // Inline tables scroll on their own (see `inline_database`); a
+        // gallery doesn't scroll sideways.
         let Some(database_id) = self.open_database_id() else {
             return;
         };
+        if self.shows_gallery(database_id) {
+            return;
+        }
         let sideways = event.delta.pixel_delta(px(20.)).x;
         if sideways == px(0.) {
             return;
@@ -2373,7 +2384,13 @@ impl Editor {
             .iter()
             .map(|block| ListItem::Block(block.id))
             .collect();
-        if page.database.is_some() {
+        if page.database.is_some() && self.shows_gallery(page.id) {
+            items.push(ListItem::ViewTabs(page.id));
+            items.push(ListItem::Gallery {
+                database: page.id,
+                card_count: self.shown_rows(page.id).len(),
+            });
+        } else if page.database.is_some() {
             items.push(ListItem::ViewTabs(page.id));
             items.push(ListItem::TableHeader(page.id));
             let rows = self.shown_rows(page.id);
@@ -2553,6 +2570,9 @@ impl Editor {
                     index,
                 }) => self.render_table_row(database, index, row, cx),
                 Some(&ListItem::NewTableRow(database)) => self.render_new_table_row(database, cx),
+                Some(&ListItem::Gallery { database, .. }) => {
+                    self.render_gallery(database, None, cx)
+                }
                 Some(ListItem::Backlinks(_)) => self
                     .render_backlinks(cx)
                     .unwrap_or_else(|| div().into_any_element()),

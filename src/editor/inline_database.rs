@@ -13,7 +13,9 @@
 //! too. The table scrolls sideways when it is wider than the page, each
 //! inline table on its own.
 
-use atelier_core::{BlockKind, CalendarDate, DatabaseDisplay, DocumentId, PropertyType};
+use atelier_core::{
+    BlockKind, CalendarDate, DatabaseDisplay, DocumentId, PropertyType, ViewLayout,
+};
 use gpui::{AnyElement, Context, CursorStyle, MouseButton, ScrollEvent, div, prelude::*, px};
 
 use super::Editor;
@@ -91,7 +93,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         let sideways = event.delta.pixel_delta(px(20.)).x;
-        if sideways == px(0.) {
+        if sideways == px(0.) || self.shows_gallery(database_id) {
             return;
         }
         let hidden_width = (table::table_width(self.shown_column_widths(database_id))
@@ -102,28 +104,27 @@ impl Editor {
         cx.notify();
     }
 
-    /// A database block: its title, a link opening it in full page, then
-    /// its table.
-    pub(super) fn render_inline_database(
+    /// Whether a database's shown view is a gallery.
+    pub(super) fn shows_gallery(&self, database_id: DocumentId) -> bool {
+        self.workspace
+            .database(database_id)
+            .is_some_and(|database| {
+                self.shown_view(database_id, database).layout == ViewLayout::Gallery
+            })
+    }
+
+    /// Under a database inside a page, past [`INLINE_ROW_LIMIT`] rows: how
+    /// many more there are, opening the database in full page. `None` when
+    /// every row is shown.
+    fn render_more_rows_line(
         &self,
         block_index: usize,
         database_id: DocumentId,
+        row_count: usize,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let title = self.render_page_block(block_index, database_id, cx);
-        if self.workspace.database(database_id).is_none() {
-            // Not loaded yet (the next frame loads it): the title alone.
-            return title;
-        }
-        let rows = self.shown_rows(database_id);
-        let hidden_row_count = rows.len().saturating_sub(INLINE_ROW_LIMIT);
-        let row_elements: Vec<AnyElement> = rows
-            .iter()
-            .take(INLINE_ROW_LIMIT)
-            .enumerate()
-            .map(|(index, &row)| self.render_table_row(database_id, index, row, cx))
-            .collect();
-        let more_rows = (hidden_row_count > 0).then(|| {
+    ) -> Option<AnyElement> {
+        let hidden_row_count = row_count.saturating_sub(INLINE_ROW_LIMIT);
+        (hidden_row_count > 0).then(|| {
             div()
                 .id(("inline-database-more", block_index))
                 .debug_selector(move || format!("inline-database-more-{block_index}"))
@@ -143,7 +144,52 @@ impl Editor {
                 .on_click(cx.listener(move |editor, _, _, cx| {
                     editor.open_page(database_id, cx);
                 }))
-        });
+                .into_any_element()
+        })
+    }
+
+    /// A database block: its title, a link opening it in full page, then
+    /// its table or its gallery.
+    pub(super) fn render_inline_database(
+        &self,
+        block_index: usize,
+        database_id: DocumentId,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let title = self.render_page_block(block_index, database_id, cx);
+        if self.workspace.database(database_id).is_none() {
+            // Not loaded yet (the next frame loads it): the title alone.
+            return title;
+        }
+        let rows = self.shown_rows(database_id);
+        if self.shows_gallery(database_id) {
+            return div()
+                .flex()
+                .flex_col()
+                .child(title)
+                .child(
+                    div()
+                        .debug_selector(move || format!("inline-database-{block_index}"))
+                        // The gallery's own controls take presses.
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(self.render_view_tabs(database_id, cx))
+                        .child(self.render_gallery(database_id, Some(INLINE_ROW_LIMIT), cx))
+                        .children(self.render_more_rows_line(
+                            block_index,
+                            database_id,
+                            rows.len(),
+                            cx,
+                        )),
+                )
+                .into_any_element();
+        }
+        let row_elements: Vec<AnyElement> = rows
+            .iter()
+            .take(INLINE_ROW_LIMIT)
+            .enumerate()
+            .map(|(index, &row)| self.render_table_row(database_id, index, row, cx))
+            .collect();
+        let more_rows = self.render_more_rows_line(block_index, database_id, rows.len(), cx);
         let table = div()
             .debug_selector(move || format!("inline-database-{block_index}"))
             .relative()
