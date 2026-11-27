@@ -684,7 +684,7 @@ fn report<T>(
 ) -> Option<T> {
     result
         .map_err(|error| {
-            eprintln!("[database] {error}");
+            log::warn!("database: {error}");
             *notice = Some(super::notice::as_sentence(&error.to_string()).into());
         })
         .ok()

@@ -8,18 +8,41 @@
 //! terminal, for the logs.
 
 use atelier_core::{DocumentId, PageFormatError, StoreError};
-use gpui::{AnyElement, Context, MouseButton, div, prelude::*, px};
+use gpui::{AnyElement, Context, MouseButton, SharedString, div, prelude::*, px};
 
 use super::Editor;
 use crate::theme;
 
+/// The notice a new window starts with: that the app closed unexpectedly
+/// last time, and where the log says why. `None` after a normal quit.
+pub(super) fn previous_crash_notice() -> Option<SharedString> {
+    if !crate::app_log::crashed_last_time() {
+        return None;
+    }
+    let place = crate::app_log::log_path().map_or_else(
+        || "the log".to_string(),
+        |path| {
+            let home = std::env::var("HOME").unwrap_or_default();
+            let shown = path.display().to_string();
+            match shown.strip_prefix(&home) {
+                Some(in_home) if !home.is_empty() => format!("~{in_home}"),
+                _ => shown,
+            }
+        },
+    );
+    Some(
+        format!("Atelier closed unexpectedly last time. What happened is written in {place}.")
+            .into(),
+    )
+}
+
 impl Editor {
     /// Shows `message` in the notice bar, replacing the one shown, and
-    /// writes it to the terminal. The caller redraws (`cx.notify()`), as
-    /// after any change.
+    /// writes it to the log. The caller redraws (`cx.notify()`), as after
+    /// any change.
     pub(super) fn show_notice(&mut self, message: impl AsRef<str>) {
         let message = as_sentence(message.as_ref());
-        eprintln!("[notice] {message}");
+        log::info!("notice: {message}");
         self.notice = Some(message.into());
     }
 
@@ -41,7 +64,7 @@ impl Editor {
         let errors = self.workspace.take_load_errors();
         self.show_notice(unreadable_page_message(&title, errors.first()));
         for other_error in errors.iter().skip(1) {
-            eprintln!("[loading] {other_error}");
+            log::warn!("loading: {other_error}");
         }
         cx.notify();
     }
@@ -177,6 +200,24 @@ mod tests {
         editor.read_with(cx, |editor, _| {
             assert_eq!(editor.notice, None);
             assert_eq!(editor.history.current_page(), pages[2]);
+        });
+    }
+
+    #[gpui::test]
+    fn a_window_after_a_crash_says_so(cx: &mut TestAppContext) {
+        crate::app_log::pretend_crashed_last_time();
+        let mut workspace = atelier_core::Workspace::new();
+        let page = workspace.create_page("Notes");
+        let (editor, cx) = crate::editor::test_support::open_editor_on(
+            cx,
+            workspace,
+            page,
+            atelier_core::Caret::new(0, 0),
+        );
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, _| {
+            let notice = editor.notice.clone().expect("a notice");
+            assert!(notice.contains("closed unexpectedly"), "{notice}");
         });
     }
 }

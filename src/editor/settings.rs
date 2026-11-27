@@ -62,7 +62,7 @@ impl Editor {
         if let Some(preferences_file) = &self.preferences_file {
             // The color still applies until the app closes.
             if let Err(error) = preferences_file.save(DevicePreferences { paper_color }) {
-                eprintln!("could not save the device's preferences: {error}");
+                log::warn!("the device's preferences weren't saved: {error}");
             }
         }
         cx.notify();

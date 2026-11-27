@@ -476,6 +476,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "latex-rust",
+ "log",
  "tempfile",
  "unicode-segmentation",
  "zeroize",

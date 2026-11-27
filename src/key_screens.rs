@@ -448,7 +448,7 @@ fn open_workspace_and_close(workspace: Workspace, window: &mut Window, cx: &mut 
             crate::open_editor_window(workspace, start_page, cx);
             window.remove_window();
         }
-        Err(message) => eprintln!("[opening] {message}"),
+        Err(message) => log::error!("opening: {message}"),
     }
 }
 

@@ -36,6 +36,11 @@ zeroize = "1.9.1"
 # (MIT OR Apache-2.0) AND Unicode-3.0.
 emojis = "0.9.1"
 
+# The standard logging facade: the app writes with `log::warn!`… and
+# `app_log` sends the messages to the log file (approved on 2026-11-27).
+# MIT OR Apache-2.0.
+log = "0.4.35"
+
 # Lays out LaTeX equations and draws them as SVG (ADR 0019, approved on
 # 2026-11-27). Pure Rust. MIT OR Apache-2.0; embeds the STIX Two Math font
 # (SIL OFL 1.1).

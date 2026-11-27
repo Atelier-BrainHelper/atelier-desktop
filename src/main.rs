@@ -17,6 +17,7 @@
 //! The editing rules themselves live in `atelier-core` (the core repository,
 //! next to this one).
 
+mod app_log;
 mod assets;
 mod editor;
 mod fonts;
@@ -46,6 +47,19 @@ actions!(atelier, [Quit]);
 /// Program entry point: opens the workspace, then starts GPUI's event loop.
 fn main() {
     perf::start();
+    // The log first, so that what follows (and a crash) is written there.
+    match app_log::log_folder() {
+        Some(folder) => {
+            if let Err(error) = app_log::start(&folder) {
+                eprintln!(
+                    "the log file can't be written in {}: {error}",
+                    folder.display()
+                );
+            }
+        }
+        None => eprintln!("no home folder: the log is only written to the terminal"),
+    }
+    log::info!("Atelier {} starts", env!("CARGO_PKG_VERSION"));
     let startup = startup::open_from_args();
 
     // Everything below runs once the app has launched. The program ends when

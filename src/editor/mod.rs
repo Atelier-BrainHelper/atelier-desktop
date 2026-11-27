@@ -826,7 +826,7 @@ impl Editor {
             paper_color: theme::PaperColor::default(),
             preferences_file: None,
             today: CalendarDate::today(),
-            notice: None,
+            notice: notice::previous_crash_notice(),
             trash_panel_open: false,
             confirmation: None,
             selected_blocks: 0..0,
@@ -919,16 +919,16 @@ impl Editor {
                 .update(cx, |editor, _| {
                     if let Some(test) = editor.typing_test.take() {
                         let test = test.borrow();
-                        eprintln!(
-                            "[timing] typing test, handling a key: {}",
+                        log::info!(
+                            "timing: typing test, handling a key: {}",
                             perf::duration_summary(&test.handling_times)
                         );
-                        eprintln!(
-                            "[timing] typing test, key to screen: {}",
+                        log::info!(
+                            "timing: typing test, key to screen: {}",
                             perf::duration_summary(&test.key_to_frame_times)
                         );
-                        eprintln!(
-                            "[timing] typing test, saves while typing: {}",
+                        log::info!(
+                            "timing: typing test, saves while typing: {}",
                             perf::duration_summary(&test.save_times)
                         );
                     }
@@ -2518,8 +2518,8 @@ impl Editor {
         }
         scroll_test.frame_intervals.record_frame();
         if scroll_test.frames_left == 0 {
-            eprintln!(
-                "[timing] scroll test: {}",
+            log::info!(
+                "timing: scroll test: {}",
                 scroll_test.frame_intervals.summary()
             );
             self.scroll_test = None;

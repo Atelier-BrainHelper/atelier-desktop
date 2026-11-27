@@ -46,8 +46,8 @@ pub fn process_start() -> Instant {
 /// Prints one measurement, if measurements are enabled.
 pub fn report(measured: &str, duration: Duration) {
     if enabled() {
-        eprintln!(
-            "[timing] {measured}: {:.1} ms",
+        log::info!(
+            "timing: {measured}: {:.1} ms",
             duration.as_secs_f64() * 1000.
         );
     }
