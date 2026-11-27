@@ -72,6 +72,7 @@ mod cover_picker;
 mod date_editor;
 mod emoji_colors;
 mod equation_editor;
+mod equation_render;
 mod file_blocks;
 mod gallery;
 mod hover_trail;
@@ -568,6 +569,11 @@ pub struct Editor {
     menu_hover_trail: hover_trail::HoverTrail<menu::MenuButtonKey>,
     /// Cover images decoded for drawing, by asset.
     cover_images: HashMap<AssetId, page_cover::CoverImage>,
+    /// Lays out and draws inline equations (see `equation_render`).
+    equation_renderer: equation_render::EquationRenderer,
+    /// The widths of an equation room's spaces, by font family, measured
+    /// when a block in that font is drawn.
+    room_spaces: RefCell<HashMap<&'static str, equation_render::RoomSpaces>>,
     /// The decoded images of image blocks (see `image_blocks`).
     decoded_images: image_blocks::DecodedImages,
     /// Counts the frames drawn: the decoded images drawn longest ago are
@@ -807,6 +813,8 @@ impl Editor {
             page_link_hover_trail: hover_trail::HoverTrail::default(),
             menu_hover_trail: hover_trail::HoverTrail::default(),
             cover_images: HashMap::new(),
+            equation_renderer: equation_render::EquationRenderer::new(),
+            room_spaces: RefCell::new(HashMap::new()),
             decoded_images: HashMap::new(),
             frame_number: 0,
             cover_reposition: None,
@@ -2849,8 +2857,53 @@ impl Editor {
         let has_caret = editor_focused && block_index == self.caret.block;
         let is_ticked_todo = matches!(kind, BlockKind::Todo { checked: true });
 
+        // The widths of an equation room's spaces in this block's font, and
+        // where its baseline sits, for drawing equations (see
+        // `equation_render`).
+        let text_system = cx.text_system().clone();
+        let family = theme::block_font_family(kind, block.font);
+        let measured_font_id = text_system.resolve_font(&font(family));
+        if let (Ok(wide), Ok(narrow)) = (
+            text_system.advance(
+                measured_font_id,
+                metrics.font_size,
+                equation_render::WIDE_SPACE,
+            ),
+            text_system.advance(
+                measured_font_id,
+                metrics.font_size,
+                equation_render::NARROW_SPACE,
+            ),
+        ) && metrics.font_size > px(0.)
+            && wide.width > px(0.)
+            && narrow.width > px(0.)
+        {
+            self.room_spaces.borrow_mut().insert(
+                family,
+                equation_render::RoomSpaces {
+                    wide_em: wide.width / metrics.font_size,
+                    narrow_em: narrow.width / metrics.font_size,
+                },
+            );
+        }
+        let ascent = text_system.ascent(measured_font_id, metrics.font_size);
+        let descent = text_system
+            .descent(measured_font_id, metrics.font_size)
+            .abs();
+
         // Mentions are drawn as their labels: offsets go through it.
         let block_text = self.displayed_text(block_index);
+        // The equations drawn as formulas: their room, and their drawing.
+        let drawn_equations: Vec<(Range<usize>, Rc<equation_render::RenderedEquation>)> =
+            block_text
+                .drawn_equations()
+                .into_iter()
+                .filter_map(|(room, latex)| Some((room, self.equation_renderer.render(&latex)?)))
+                .collect();
+        let rooms: Vec<Range<usize>> = drawn_equations
+            .iter()
+            .map(|(room, _)| room.clone())
+            .collect();
         let (displayed_text, text_color): (SharedString, _) = if block.text.is_empty() {
             (placeholder(kind, has_caret).into(), theme::placeholder())
         } else if is_ticked_todo {
@@ -2873,11 +2926,15 @@ impl Editor {
             block_font,
             text_color,
             &marks,
-            shows_real_text.then(|| block_text.displayed_range(&self.selected_range())),
-            shows_real_text
-                .then_some(self.marked_range.as_ref())
-                .flatten()
-                .map(|marked_range| block_text.displayed_range(marked_range)),
+            TextHighlights {
+                selected: shows_real_text
+                    .then(|| block_text.displayed_range(&self.selected_range())),
+                marked: shows_real_text
+                    .then_some(self.marked_range.as_ref())
+                    .flatten()
+                    .map(|marked_range| block_text.displayed_range(marked_range)),
+                equation_rooms: &rooms,
+            },
             is_ticked_todo,
         );
         let styled_text = StyledText::new(displayed_text).with_runs(runs);
@@ -2895,6 +2952,8 @@ impl Editor {
         let painted_caret = self.caret_motion.painted.clone();
         let focus_handle = self.focus_handle.clone();
         let editor = cx.entity();
+        let equation_color = text_color;
+        let equation_font_size = metrics.font_size;
         let caret_overlay = canvas(
             move |_, window, _| {
                 if let Some(saved_layout) = block_layouts.borrow_mut().get_mut(block_index) {
@@ -2921,6 +2980,37 @@ impl Editor {
                     window.handle_input(
                         &focus_handle,
                         ElementInputHandler::new(bounds, editor),
+                        cx,
+                    );
+                }
+                // Each drawn equation over its room: centered in it, on the
+                // text's baseline, in the text's color.
+                for (room, equation) in &drawn_equations {
+                    let (Some(start), Some(end)) = (
+                        text_layout.position_for_index(room.start),
+                        text_layout.position_for_index(room.end),
+                    ) else {
+                        continue;
+                    };
+                    let width = equation_font_size * equation.width_em;
+                    let height = equation_font_size * equation.height_em;
+                    let room_width = if end.y == start.y {
+                        end.x - start.x
+                    } else {
+                        width
+                    };
+                    let baseline =
+                        start.y + (text_layout.line_height() - (ascent + descent)) / 2. + ascent;
+                    let origin = point(
+                        start.x + (room_width - width).max(px(0.)) / 2.,
+                        baseline - equation_font_size * equation.baseline_em,
+                    );
+                    let _ = window.paint_svg(
+                        Bounds::new(origin, size(width, height)),
+                        equation.key.clone(),
+                        Some(&equation.svg),
+                        gpui::TransformationMatrix::unit(),
+                        equation_color,
                         cx,
                     );
                 }
@@ -3294,6 +3384,19 @@ impl Editor {
     }
 }
 
+/// Parts of a block's drawn text that change how it is drawn, besides its
+/// styles.
+#[derive(Default)]
+struct TextHighlights<'rooms> {
+    /// The selection.
+    selected: Option<Range<usize>>,
+    /// The text being composed by the IME.
+    marked: Option<Range<usize>>,
+    /// The rooms of the equations drawn as formulas: blank, the formulas
+    /// are painted over them (see `equation_render`).
+    equation_rooms: &'rooms [Range<usize>],
+}
+
 /// The pieces of a block's text that are drawn the same way: cut wherever
 /// a style starts or ends (bold, italic… from the block's marks), and where
 /// the selection and the text being composed by the IME start and end.
@@ -3302,10 +3405,14 @@ fn text_runs(
     font: Font,
     color: Hsla,
     marks: &[TextMark],
-    selected_range: Option<Range<usize>>,
-    marked_range: Option<Range<usize>>,
+    highlights: TextHighlights,
     struck_through: bool,
 ) -> Vec<TextRun> {
+    let TextHighlights {
+        selected: selected_range,
+        marked: marked_range,
+        equation_rooms,
+    } = highlights;
     let mut style_changes = vec![0, text_length];
     for range in selected_range.iter().chain(marked_range.iter()) {
         style_changes.extend([range.start.min(text_length), range.end.min(text_length)]);
@@ -3342,6 +3449,9 @@ fn text_runs(
             let is_equation = marks.iter().any(|mark| {
                 mark.style.equation_source().is_some() && mark.range.contains(&run_start)
             });
+            // The room of an equation drawn as a formula: blank, in the
+            // block's font, the formula is painted over it.
+            let is_equation_room = equation_rooms.iter().any(|room| room.contains(&run_start));
             let is_date = marks
                 .iter()
                 .any(|mark| mark.style.date().is_some() && mark.range.contains(&run_start));
@@ -3361,10 +3471,12 @@ fn text_runs(
             if has_style(TextStyle::Italic) {
                 run_font.style = FontStyle::Italic;
             }
-            if is_code || is_equation {
+            if is_code || (is_equation && !is_equation_room) {
                 run_font.family = theme::CODE_FONT_FAMILY.into();
             }
-            let run_color = if is_equation {
+            let run_color = if is_equation_room {
+                gpui::transparent_black()
+            } else if is_equation {
                 theme::equation_text()
             } else if is_code {
                 theme::inline_code_text()
@@ -3377,12 +3489,12 @@ fn text_runs(
             } else {
                 color
             };
-            let underlined =
-                starts_inside(&marked_range) || has_style(TextStyle::Underline) || is_link;
+            let underlined = !is_equation_room
+                && (starts_inside(&marked_range) || has_style(TextStyle::Underline) || is_link);
             let struck = struck_through || has_style(TextStyle::Strikethrough);
             let background = if starts_inside(&selected_range) {
                 Some(theme::selection())
-            } else if is_equation {
+            } else if is_equation && !is_equation_room {
                 Some(theme::equation_background())
             } else {
                 is_code.then(theme::inline_code_background)
@@ -4000,8 +4112,7 @@ mod tests {
             gpui::font("Inter"),
             crate::theme::text(),
             &marks,
-            None,
-            None,
+            super::TextHighlights::default(),
             false,
         );
         let lengths: Vec<usize> = runs.iter().map(|run| run.len).collect();

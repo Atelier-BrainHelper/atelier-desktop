@@ -36,6 +36,11 @@ zeroize = "1.9.1"
 # (MIT OR Apache-2.0) AND Unicode-3.0.
 emojis = "0.9.1"
 
+# Lays out LaTeX equations and draws them as SVG (ADR 0019, approved on
+# 2026-11-27). Pure Rust. MIT OR Apache-2.0; embeds the STIX Two Math font
+# (SIL OFL 1.1).
+latex-rust = "3.0.3"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "ba63a022c9a22ca66d68ef2a8f0bb9b5b0a9984d", features = ["wayland", "x11"] }
 

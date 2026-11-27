@@ -3,8 +3,9 @@
 //! `INLINE_OBJECT_CHARACTER` with a mark saying what it is.
 //!
 //! The editor draws a mention as `@` and the page's current title, an
-//! equation as its LaTeX source (until equations are rendered), and a date
-//! as `@` and its label seen from today (`@Tomorrow`). The drawn text is
+//! equation as the room of its formula (see `equation_render`; its LaTeX
+//! source when it can't be drawn), and a date as `@` and its label seen
+//! from today (`@Tomorrow`). The drawn text is
 //! then longer than the stored one: [`DisplayedText`] converts offsets
 //! between the two, for the cursor, clicks, the selection and the IME. A
 //! click on an object opens it: the page of a mention, the source field of
@@ -41,15 +42,20 @@ struct DisplayedObject {
     stored: Range<usize>,
     displayed: Range<usize>,
     object: InlineObject,
+    /// For an equation drawn as a formula, its source: the drawn text is
+    /// only its room.
+    drawn_equation: Option<String>,
 }
 
 impl DisplayedText {
     /// The drawn text of `block`: each mention replaced by
-    /// `mention_label` of its page, each equation by its source, each date
-    /// by `@` and its label seen from `today`.
+    /// `mention_label` of its page, each equation by `equation_room` of its
+    /// source (its source when that gives `None`: it can't be drawn), each
+    /// date by `@` and its label seen from `today`.
     pub(super) fn new(
         block: &Block,
         mention_label: impl Fn(DocumentId) -> String,
+        equation_room: impl Fn(&str) -> Option<String>,
         today: CalendarDate,
     ) -> Self {
         let mut text = String::with_capacity(block.text.len());
@@ -57,9 +63,16 @@ impl DisplayedText {
         let mut copied_up_to = 0;
         // Marks are sorted by start, and objects never overlap.
         for mark in &block.marks {
+            let mut drawn_equation = None;
             let (label, object) = match &mark.style {
                 TextStyle::Mention { page } => (mention_label(*page), InlineObject::Mention(*page)),
-                TextStyle::Equation { latex } => (latex.clone(), InlineObject::Equation),
+                TextStyle::Equation { latex } => match equation_room(latex) {
+                    Some(room) => {
+                        drawn_equation = Some(latex.clone());
+                        (room, InlineObject::Equation)
+                    }
+                    None => (latex.clone(), InlineObject::Equation),
+                },
                 TextStyle::Date { date } => (format!("@{}", date.label(today)), InlineObject::Date),
                 _ => continue,
             };
@@ -70,6 +83,7 @@ impl DisplayedText {
                 stored: mark.range.clone(),
                 displayed: label_start..text.len(),
                 object,
+                drawn_equation,
             });
             copied_up_to = mark.range.end;
         }
@@ -127,6 +141,18 @@ impl DisplayedText {
             .collect()
     }
 
+    /// The equations drawn as formulas: the room of each in the drawn text,
+    /// and its source.
+    pub(super) fn drawn_equations(&self) -> Vec<(Range<usize>, String)> {
+        self.objects
+            .iter()
+            .filter_map(|object| {
+                let latex = object.drawn_equation.clone()?;
+                Some((object.displayed.clone(), latex))
+            })
+            .collect()
+    }
+
     /// The objects: where each is drawn, where its character is stored,
     /// and what it is.
     fn objects(&self) -> impl Iterator<Item = (Range<usize>, usize, InlineObject)> + '_ {
@@ -139,9 +165,22 @@ impl DisplayedText {
 impl Editor {
     /// The drawn text of a block of the open page.
     pub(super) fn displayed_text(&self, block_index: usize) -> DisplayedText {
+        let block = &self.page().blocks[block_index];
+        let family = crate::theme::block_font_family(block.kind, block.font);
+        let spaces = self
+            .room_spaces
+            .borrow()
+            .get(family)
+            .copied()
+            .unwrap_or_default();
         DisplayedText::new(
-            &self.page().blocks[block_index],
+            block,
             |page| self.mention_label(page),
+            |latex| {
+                self.equation_renderer
+                    .render(latex)
+                    .map(|equation| super::equation_render::room(equation.width_em, spaces))
+            },
             self.today,
         )
     }
@@ -230,6 +269,7 @@ mod tests {
         DisplayedText::new(
             block,
             |page| if page == kyoto { "@Kyoto" } else { "@Osaka" }.to_string(),
+            |_| None,
             today(),
         )
     }
@@ -290,7 +330,7 @@ mod tests {
         };
         let block = Block::new(BlockKind::Paragraph, format!("a{INLINE_OBJECT_CHARACTER}b"))
             .with_marks(vec![TextMark::new(1..4, latex)]);
-        let displayed_text = DisplayedText::new(&block, |_| unreachable!(), today());
+        let displayed_text = DisplayedText::new(&block, |_| unreachable!(), |_| None, today());
         assert_eq!(displayed_text.text, "ax^2b");
         assert_eq!(displayed_text.displayed_offset(4), 4);
         assert_eq!(
@@ -310,20 +350,20 @@ mod tests {
             3..6,
             TextStyle::Date { date: tomorrow },
         )]);
-        let displayed_text = DisplayedText::new(&block, |_| unreachable!(), today());
+        let displayed_text = DisplayedText::new(&block, |_| unreachable!(), |_| None, today());
         assert_eq!(displayed_text.text, "on @Tomorrow");
         assert_eq!(
             displayed_text.objects().collect::<Vec<_>>(),
             [(3..12, 3, InlineObject::Date)]
         );
-        let a_day_later = DisplayedText::new(&block, |_| unreachable!(), tomorrow);
+        let a_day_later = DisplayedText::new(&block, |_| unreachable!(), |_| None, tomorrow);
         assert_eq!(a_day_later.text, "on @Today", "the label follows the days");
     }
 
     #[test]
     fn a_text_without_objects_is_drawn_as_it_is() {
         let block = Block::new(BlockKind::Paragraph, "plain");
-        let displayed_text = DisplayedText::new(&block, |_| unreachable!(), today());
+        let displayed_text = DisplayedText::new(&block, |_| unreachable!(), |_| None, today());
         assert_eq!(displayed_text.text, "plain");
         assert_eq!(displayed_text.stored_offset(3), 3);
     }

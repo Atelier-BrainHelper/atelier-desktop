@@ -321,15 +321,42 @@ mod tests {
             )
         );
         editor.read_with(cx, |editor, _| {
-            assert_eq!(
-                editor.displayed_text(1).text,
-                "so x^2",
-                "drawn as its source"
+            // Drawn as a formula: the text only holds its room.
+            let displayed = editor.displayed_text(1);
+            assert!(displayed.text.starts_with("so "));
+            assert!(
+                displayed.text[3..]
+                    .chars()
+                    .all(|c| c == '\u{00A0}' || c == '\u{202F}'),
+                "{:?}",
+                displayed.text
             );
+            let drawn: Vec<String> = displayed
+                .drawn_equations()
+                .into_iter()
+                .map(|(_, latex)| latex)
+                .collect();
+            assert_eq!(drawn, ["x^2"]);
             assert_eq!(editor.caret, Caret::new(1, 6));
         });
         cx.simulate_keystrokes("secondary-z");
         assert_eq!(block_text_and_marks(&editor, cx).0, "so x^2", "undo");
+    }
+
+    #[gpui::test]
+    fn latex_that_cant_be_drawn_shows_its_source(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 3));
+        editor.update(cx, |editor, _| {
+            editor.edit_page(|page| {
+                page.blocks[1].text = format!("so {INLINE_OBJECT_CHARACTER}");
+                page.blocks[1].marks = vec![equation(3, r"\frac{a}{")];
+            });
+        });
+        editor.read_with(cx, |editor, _| {
+            let displayed = editor.displayed_text(1);
+            assert_eq!(displayed.text, r"so \frac{a}{");
+            assert!(displayed.drawn_equations().is_empty());
+        });
     }
 
     #[gpui::test]
