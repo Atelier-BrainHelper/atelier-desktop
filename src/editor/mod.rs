@@ -2090,6 +2090,10 @@ impl Editor {
         let block_index = slash_menu.block_index;
         let query_range = slash_menu.slash_offset..self.caret.offset;
         self.edit_page(|page| page.replace_text(block_index, query_range, ""));
+        // The `/query` text is gone: the cursor goes back where the `/` was,
+        // whatever happens next (a file dialog leaves the page open, and the
+        // old offset would be past the end of the text).
+        self.set_caret(Caret::new(block_index, slash_menu.slash_offset), cx);
         let chosen_kind = match chosen_item {
             SlashMenuItem::Block(kind) => kind,
             SlashMenuItem::NewPage => return self.create_sub_page(block_index, cx),

@@ -245,4 +245,22 @@ mod tests {
             assert!(editor.page().block_assets().is_empty());
         });
     }
+
+    #[gpui::test]
+    fn typing_after_choosing_slash_file_types_at_the_slash(cx: &mut TestAppContext) {
+        let mut workspace = Workspace::new();
+        let page = workspace.create_page("Trip");
+        // The cursor at the end of the title: Enter opens a paragraph.
+        let (editor, cx) = open_editor_on(cx, workspace, page, Caret::new(0, "Trip".len()));
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("/");
+        cx.simulate_input("file");
+        cx.simulate_keystrokes("enter");
+        // The file dialog is open; the user types in the page meanwhile.
+        cx.simulate_input("x");
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.page().blocks[1].text, "x");
+            assert_eq!(editor.caret, Caret::new(1, 1));
+        });
+    }
 }
