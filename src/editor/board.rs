@@ -9,6 +9,9 @@
 //! grouping by nothing says so, with a button to the view menu's "Group
 //! by" page.
 //!
+//! A card is dragged to another column, or another place, by its body (see
+//! `card_drag`); a press without a drag opens its page.
+//!
 //! Like a gallery, a board is drawn in one item of the page's list. It
 //! scrolls sideways when its columns are wider than the window, like a
 //! table.
@@ -17,9 +20,13 @@ use atelier_core::{
     BoardColumn, CalendarDate, DocumentId, EditKind, Property, PropertyType, PropertyValue,
     SelectOptionId, ViewLayout,
 };
-use gpui::{AnyElement, Context, CursorStyle, Pixels, div, prelude::*, px};
+use gpui::{
+    AnyElement, Context, CursorStyle, MouseButton, MouseDownEvent, Pixels, canvas, div, prelude::*,
+    px,
+};
 
 use super::Editor;
+use super::card_drag::card_drop_line;
 use super::gallery::new_page_card;
 use super::table::{find_option, option_pill};
 use crate::theme;
@@ -142,6 +149,7 @@ impl Editor {
             return self.render_board_without_group(database_id, cx);
         };
         let shown_properties: Vec<&Property> = database.shown_properties(view).collect();
+        let drop_target = self.card_drop_target(database_id);
         let column_elements: Vec<AnyElement> = columns
             .iter()
             .enumerate()
@@ -157,25 +165,68 @@ impl Editor {
                         .child(format!("No {}", group_by.name))
                         .into_any_element(),
                 };
-                let cards: Vec<AnyElement> = column
+                // The cards, with the line showing where a dragged card
+                // would land above one of them.
+                let mut cards: Vec<AnyElement> = Vec::new();
+                for (card_index, &row) in column
                     .rows
                     .iter()
                     .take(limit.unwrap_or(usize::MAX))
                     .enumerate()
-                    .map(|(card_index, &row)| {
-                        let card_number = column_index * 10_000 + card_index;
+                {
+                    let lands_above = drop_target.is_some_and(|target| {
+                        target.column == column_index && target.before == Some(row)
+                    });
+                    if lands_above {
+                        cards.push(card_drop_line());
+                    }
+                    let card_number = column_index * 10_000 + card_index;
+                    let board_bounds = self.board_bounds.clone();
+                    cards.push(
                         self.render_row_card(
                             database,
                             &shown_properties,
                             row,
                             ("board-card", card_number),
+                            false,
                             cx,
                         )
                         .debug_selector(move || format!("board-card-{column_index}-{card_index}"))
                         .w_full()
-                        .into_any_element()
-                    })
-                    .collect();
+                        .relative()
+                        .when(self.is_card_dragged(row), |card| card.opacity(0.4))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |editor, event: &MouseDownEvent, window, cx| {
+                                cx.stop_propagation();
+                                window.focus(&editor.focus_handle, cx);
+                                editor.start_card_drag(database_id, row, event, cx);
+                            }),
+                        )
+                        .child(
+                            canvas(
+                                move |bounds, _, _| {
+                                    board_bounds.borrow_mut().record_card(
+                                        database_id,
+                                        column_index,
+                                        row,
+                                        bounds,
+                                    );
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .size_full(),
+                        )
+                        .into_any_element(),
+                    );
+                }
+                let lands_at_end = drop_target
+                    .is_some_and(|target| target.column == column_index && target.before.is_none());
+                if lands_at_end {
+                    cards.push(card_drop_line());
+                }
+                let column_bounds = self.board_bounds.clone();
                 let new_card = new_page_card(("board-new-card", column_index))
                     .debug_selector(move || format!("board-new-card-{column_index}"))
                     .w_full()
@@ -206,6 +257,22 @@ impl Editor {
                     )
                     .children(cards)
                     .child(new_card)
+                    .relative()
+                    .child(
+                        canvas(
+                            move |bounds, _, _| {
+                                column_bounds.borrow_mut().record_column(
+                                    database_id,
+                                    column_index,
+                                    option,
+                                    bounds,
+                                );
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
                     .into_any_element()
             })
             .collect();

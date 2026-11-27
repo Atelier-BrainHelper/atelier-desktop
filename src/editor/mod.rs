@@ -62,6 +62,7 @@ mod block_drag;
 mod block_menu;
 mod block_selection;
 mod board;
+mod card_drag;
 mod caret_motion;
 mod cell_editing;
 mod code_edges;
@@ -610,6 +611,10 @@ pub struct Editor {
     selected_rows: Vec<DocumentId>,
     /// Rows being dragged by their handle.
     row_drag: Option<row_selection::RowDrag>,
+    /// A board's card being dragged.
+    card_drag: Option<card_drag::CardDrag>,
+    /// Where the boards' columns and cards were drawn in the last frame.
+    board_bounds: card_drag::SharedBoardBounds,
     /// A table column whose edge is being dragged.
     column_resize: Option<column_resize::ColumnResize>,
     /// Where the table's rows were drawn in the last frame, for the drag.
@@ -804,6 +809,8 @@ impl Editor {
             shown_views: HashMap::new(),
             selected_rows: Vec::new(),
             row_drag: None,
+            card_drag: None,
+            board_bounds: Rc::default(),
             column_resize: None,
             table_row_bounds: Rc::default(),
             hidden_blocks: Vec::new(),
@@ -1539,6 +1546,7 @@ impl Editor {
         }
         if self.cancel_sidebar_drag(cx)
             || self.cancel_row_drag(cx)
+            || self.cancel_card_drag(cx)
             || self.cancel_column_resize(cx)
             || self.close_cover_picker(cx)
             || self.cancel_cover_reposition(cx)
@@ -1930,6 +1938,7 @@ impl Editor {
         self.table_scroll_x.clear();
         self.selected_rows.clear();
         self.row_drag = None;
+        self.card_drag = None;
         let title_end = self.page().title().len();
         self.set_caret(Caret::new(0, title_end), cx);
     }
@@ -2196,6 +2205,12 @@ impl Editor {
             }
             return;
         }
+        if self.card_drag.is_some() {
+            if button_is_held {
+                self.update_card_drag(event.position, cx);
+            }
+            return;
+        }
         if self.column_resize.is_some() {
             if button_is_held {
                 self.update_column_resize(event.position.x, cx);
@@ -2242,6 +2257,7 @@ impl Editor {
         self.release_cover();
         self.finish_sidebar_drag(cx);
         self.finish_row_drag(cx);
+        self.finish_card_drag(cx);
         self.finish_column_resize(cx);
         self.finish_block_drag(cx);
         self.finish_marquee(cx);
@@ -3585,6 +3601,7 @@ impl Render for Editor {
         self.refresh_icon_picker();
         self.sidebar_row_bounds.borrow_mut().clear();
         self.table_row_bounds.borrow_mut().clear();
+        self.board_bounds.borrow_mut().clear();
         // Set again if the cover is drawn in this frame.
         self.cover_image_bounds.set(None);
         self.cover_frame_bounds.set(None);
@@ -3820,6 +3837,7 @@ impl Render for Editor {
             .children(self.render_cover_picker(cx))
             .children(self.render_sidebar_drag_label())
             .children(self.render_row_drag_label())
+            .children(self.render_card_drag_label())
             .children(self.render_confirmation(window_corners, cx));
         window_frame::frame(content, window)
     }

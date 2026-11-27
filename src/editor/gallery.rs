@@ -83,14 +83,16 @@ fn value_preview(property: &Property, value: Option<&PropertyValue>) -> Option<A
 
 impl Editor {
     /// A row's card: its page's icon and title, then the non-empty values
-    /// of `shown_properties`. A click opens the page. Its width is the
-    /// caller's: a gallery's or a board column's.
+    /// of `shown_properties`. When `opens_on_click`, a click opens the page
+    /// (a board's cards open it themselves, after a press that didn't drag
+    /// them). Its width is the caller's: a gallery's or a board column's.
     pub(super) fn render_row_card(
         &self,
         database: &Database,
         shown_properties: &[&Property],
         row: DocumentId,
         id: impl Into<ElementId>,
+        opens_on_click: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let info = self.workspace.info(row);
@@ -126,11 +128,13 @@ impl Editor {
                     .text_color(theme::text_muted())
                     .child(preview)
             }))
-            .on_click(cx.listener(move |editor, _, window, cx| {
-                window.focus(&editor.focus_handle, cx);
-                editor.close_fields(cx);
-                editor.open_page(row, cx);
-            }))
+            .when(opens_on_click, |card| {
+                card.on_click(cx.listener(move |editor, _, window, cx| {
+                    window.focus(&editor.focus_handle, cx);
+                    editor.close_fields(cx);
+                    editor.open_page(row, cx);
+                }))
+            })
     }
 
     /// A database's gallery: the cards of the first `limit` rows its shown
@@ -157,6 +161,7 @@ impl Editor {
                     &shown_properties,
                     row,
                     ("gallery-card", index),
+                    true,
                     cx,
                 )
                 .debug_selector(move || format!("gallery-card-{index}"))
