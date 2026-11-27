@@ -21,7 +21,10 @@
 use atelier_core::{
     Database, DocumentId, EditKind, PropertyId, PropertyType, SortDirection, View, ViewId,
 };
-use gpui::{AnyElement, Context, FontWeight, MouseButton, SharedString, div, prelude::*, px};
+use gpui::{
+    AnyElement, Context, Div, ElementId, FontWeight, MouseButton, SharedString, Stateful, div,
+    prelude::*, px,
+};
 
 use super::Editor;
 use super::menu::{self, Shortcut};
@@ -68,6 +71,32 @@ pub(super) fn sort_direction_of(view: &View, property: PropertyId) -> Option<Sor
         .iter()
         .find(|sort| sort.property == property)
         .map(|sort| sort.direction)
+}
+
+/// A chip under the view tabs showing a setting the view applies (a sort,
+/// a filter): an icon and a label, in the accent color. The caller adds
+/// what a click does.
+pub(super) fn view_setting_chip(
+    id: impl Into<ElementId>,
+    icon_path: &'static str,
+    label: impl Into<SharedString>,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .h(px(26.))
+        .flex()
+        .items_center()
+        .gap(px(4.))
+        .px(px(10.))
+        .rounded(px(13.))
+        .bg(theme::active_view_setting())
+        .text_color(theme::accent())
+        .text_size(px(13.))
+        .font_weight(FontWeight::MEDIUM)
+        .cursor_pointer()
+        .hover(|style| style.opacity(0.85))
+        .child(ui_icon(icon_path, 14.).text_color(theme::accent()))
+        .child(label.into())
 }
 
 impl Editor {
@@ -247,64 +276,36 @@ impl Editor {
         sections
     }
 
-    /// The chips under the view tabs, one per sort of the shown view: its
-    /// direction's arrow and its property's name. A click opens the view
-    /// menu's "Sort" page. `None` when the view isn't sorted.
+    /// The chips of a view's sorts, under the view tabs: its direction's
+    /// arrow and its property's name. A click opens the view menu's "Sort"
+    /// page.
     pub(super) fn render_sort_chips(
         &self,
         database_id: DocumentId,
         database: &Database,
         view: &View,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let chips: Vec<AnyElement> = view
-            .sorts
+    ) -> Vec<AnyElement> {
+        view.sorts
             .iter()
             .enumerate()
             .filter_map(|(index, sort)| {
                 let property = database.property(sort.property)?;
                 Some(
-                    div()
-                        .id(("sort-chip", index))
-                        .debug_selector(move || format!("sort-chip-{index}"))
-                        .h(px(26.))
-                        .flex()
-                        .items_center()
-                        .gap(px(4.))
-                        .px(px(10.))
-                        .rounded(px(13.))
-                        .bg(theme::active_view_setting())
-                        .text_color(theme::accent())
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .cursor_pointer()
-                        .hover(|style| style.opacity(0.85))
-                        .child(
-                            ui_icon(direction_icon(sort.direction), 14.)
-                                .text_color(theme::accent()),
-                        )
-                        .child(SharedString::from(property.name.clone()))
-                        .on_click(cx.listener(move |editor, _, window, cx| {
-                            window.focus(&editor.focus_handle, cx);
-                            editor.open_view_sort_menu(database_id, cx);
-                        }))
-                        .into_any_element(),
+                    view_setting_chip(
+                        ("sort-chip", index),
+                        direction_icon(sort.direction),
+                        property.name.clone(),
+                    )
+                    .debug_selector(move || format!("sort-chip-{index}"))
+                    .on_click(cx.listener(move |editor, _, window, cx| {
+                        window.focus(&editor.focus_handle, cx);
+                        editor.open_view_sort_menu(database_id, cx);
+                    }))
+                    .into_any_element(),
                 )
             })
-            .collect();
-        if chips.is_empty() {
-            return None;
-        }
-        Some(
-            div()
-                .mt(px(8.))
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .gap(px(6.))
-                .children(chips)
-                .into_any_element(),
-        )
+            .collect()
     }
 }
 

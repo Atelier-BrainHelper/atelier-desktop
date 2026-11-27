@@ -3,8 +3,8 @@
 //!
 //! - **View settings**: "Layout type" (a table for now; gallery and board
 //!   come later), "Property visibility" (which columns this view shows),
-//!   "Sort" (see `view_sorts`), then "Filter" and "Conditional Colour",
-//!   which don't work yet.
+//!   "Filter" (see `view_filters`), "Sort" (see `view_sorts`), then
+//!   "Conditional Colour", which doesn't work yet.
 //! - **Data source**: "Data Source" (not yet), "Edit properties" (the list
 //!   of properties; one opens its property menu), then "Lock Database"
 //!   (not yet).
@@ -33,11 +33,14 @@ pub(super) struct ViewMenu {
     /// The database whose view this is.
     pub(super) database: DocumentId,
     /// The view the menu changes: the one shown when it opened.
-    view: ViewId,
+    pub(super) view: ViewId,
     /// The name being typed.
     name: TextField,
     /// What the menu shows.
-    page: ViewMenuPage,
+    pub(super) page: ViewMenuPage,
+    /// On a filter's page, the text or number being typed for it, when its
+    /// condition takes one. Saved when the page is left.
+    pub(super) filter_field: Option<TextField>,
 }
 
 /// The menu of a right click on a view's tab.
@@ -51,7 +54,7 @@ pub(super) struct ViewTabMenu {
 
 /// The pages of the view menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ViewMenuPage {
+pub(super) enum ViewMenuPage {
     /// The name and the settings.
     Main,
     /// The layouts to choose from.
@@ -62,16 +65,29 @@ enum ViewMenuPage {
     EditProperties,
     /// The view's sorts, and the properties it could also sort by.
     Sort,
+    /// The view's filters, and the properties it could also filter.
+    Filters,
+    /// One filter, by its position: its condition and what it looks for.
+    FilterEdit(usize),
 }
 
 impl ViewMenu {
-    /// The name field, when it takes typing (on the menu's first page).
+    /// The field that takes typing: the name on the menu's first page, the
+    /// filter's text or number on a filter's page.
     pub(super) fn name_field(&self) -> Option<&TextField> {
-        (self.page == ViewMenuPage::Main).then_some(&self.name)
+        match self.page {
+            ViewMenuPage::Main => Some(&self.name),
+            ViewMenuPage::FilterEdit(_) => self.filter_field.as_ref(),
+            _ => None,
+        }
     }
 
     pub(super) fn name_field_mut(&mut self) -> Option<&mut TextField> {
-        (self.page == ViewMenuPage::Main).then_some(&mut self.name)
+        match self.page {
+            ViewMenuPage::Main => Some(&mut self.name),
+            ViewMenuPage::FilterEdit(_) => self.filter_field.as_mut(),
+            _ => None,
+        }
     }
 }
 
@@ -101,6 +117,7 @@ impl Editor {
             view: view.id,
             name: TextField::new(view.name.clone()),
             page: ViewMenuPage::Main,
+            filter_field: None,
         });
         cx.notify();
     }
@@ -142,8 +159,9 @@ impl Editor {
     }
 
     /// Closes the view menu, saving its name if it changed (and isn't
-    /// blank).
+    /// blank), and the filter being typed.
     pub(super) fn close_view_menu(&mut self, cx: &mut Context<Self>) {
+        self.commit_filter_value();
         let Some(menu) = self.view_menu.take() else {
             return;
         };
@@ -165,9 +183,13 @@ impl Editor {
         }
     }
 
-    fn show_view_menu_page(&mut self, page: ViewMenuPage, cx: &mut Context<Self>) {
+    /// Shows another page of the view menu, saving the filter being typed
+    /// on the page it leaves.
+    pub(super) fn show_view_menu_page(&mut self, page: ViewMenuPage, cx: &mut Context<Self>) {
+        self.commit_filter_value();
         if let Some(menu) = &mut self.view_menu {
             menu.page = page;
+            menu.filter_field = None;
         }
         cx.notify();
     }
@@ -319,6 +341,16 @@ impl Editor {
                 .on_click(cx.listener(|editor, _, _, cx| {
                     editor.show_view_menu_page(ViewMenuPage::EditProperties, cx)
                 }));
+                let filter = menu::button(
+                    "view-filters-page",
+                    "icons/filter.svg",
+                    "Filter",
+                    Shortcut::Submenu,
+                )
+                .debug_selector(|| "view-filters-page".to_string())
+                .on_click(cx.listener(|editor, _, _, cx| {
+                    editor.show_view_menu_page(ViewMenuPage::Filters, cx)
+                }));
                 let sort = menu::button(
                     "view-sort-page",
                     "icons/arrow-up-down.svg",
@@ -366,11 +398,7 @@ impl Editor {
                         menu::group()
                             .child(self.with_menu_hover(layout_type, hover_key(0), cx))
                             .child(self.with_menu_hover(property_visibility, hover_key(1), cx))
-                            .child(menu::disabled_button(
-                                "icons/filter.svg",
-                                "Filter",
-                                Shortcut::Submenu,
-                            ))
+                            .child(self.with_menu_hover(filter, hover_key(5), cx))
                             .child(self.with_menu_hover(sort, hover_key(4), cx))
                             .child(menu::disabled_button(
                                 "icons/palette.svg",
@@ -499,6 +527,15 @@ impl Editor {
                 let back_line = self.view_menu_back_line("Sort", cx);
                 let sections = self.render_sort_page(menu.database, database, view, cx);
                 panel.child(back_line).children(sections)
+            }
+            ViewMenuPage::Filters => {
+                let back_line = self.view_menu_back_line("Filter", cx);
+                let sections = self.render_filters_page(menu.database, database, view, cx);
+                panel.child(back_line).children(sections)
+            }
+            ViewMenuPage::FilterEdit(position) => {
+                let sections = self.render_filter_edit_page(menu, database, view, position, cx);
+                panel.children(sections)
             }
         };
         Some(menu::fade_in("view-menu-fade", panel).into_any_element())

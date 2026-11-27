@@ -26,6 +26,7 @@ use super::icon_picker::IconTarget;
 use super::menu::{self, Shortcut};
 use super::table::{option_pill, property_icon, property_icon_of};
 use super::text_field::TextField;
+use super::view_filters::is_filterable;
 use super::view_sorts::{direction_icon, is_sortable, sort_direction_of};
 use crate::theme;
 
@@ -603,11 +604,17 @@ impl Editor {
                 view_group = view_group.child(self.with_menu_hover(button, hover_key(line), cx));
             }
         }
-        view_group = view_group.child(menu::disabled_button(
-            "icons/filter.svg",
-            "Filter",
-            Shortcut::None,
-        ));
+        if is_filterable(&definition.kind) {
+            let filter = menu::button(
+                "filter-property",
+                "icons/filter.svg",
+                "Filter",
+                Shortcut::None,
+            )
+            .debug_selector(|| "filter-property".to_string())
+            .on_click(cx.listener(|editor, _, _, cx| editor.filter_from_property_menu(cx)));
+            view_group = view_group.child(self.with_menu_hover(filter, hover_key(8), cx));
+        }
         if !is_title {
             let hide = menu::button("hide-property", "icons/eye-off.svg", "Hide", Shortcut::None)
                 .debug_selector(|| "hide-property".to_string())

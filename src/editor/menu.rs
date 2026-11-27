@@ -289,6 +289,30 @@ pub(super) fn button_with_icon(
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
+/// A button showing any content on the left instead of an icon and a
+/// label (an option's pill), and its shortcut or tick on the right.
+pub(super) fn button_with_content(
+    id: impl Into<ElementId>,
+    content: impl IntoElement,
+    shortcut: Shortcut,
+) -> Stateful<Div> {
+    div()
+        .w_full()
+        .h(px(theme::MENU_BUTTON_HEIGHT))
+        .flex_none()
+        .px(px(theme::MENU_BUTTON_PADDING_X))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(theme::MENU_SHORTCUT_GAP))
+        .rounded(px(theme::MENU_BUTTON_RADIUS))
+        .child(div().flex().items_center().min_w_0().child(content))
+        .child(shortcut_element(shortcut))
+        .id(id)
+        .cursor(CursorStyle::PointingHand)
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
 /// What every button is: its icon and label on the left, its shortcut on
 /// the right.
 fn button_row(

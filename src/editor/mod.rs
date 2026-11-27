@@ -96,6 +96,7 @@ mod text_field;
 mod text_menu;
 mod text_styles;
 mod trash;
+mod view_filters;
 mod view_menu;
 mod view_sorts;
 mod workspace_name;
@@ -2340,12 +2341,16 @@ impl Editor {
         if let Some(database) = &page.database {
             items.push(ListItem::ViewTabs);
             items.push(ListItem::TableHeader);
-            // The rows in the shown view's order (its sorts).
-            let view = self.shown_view(page.id, database).id;
-            let rows = self
-                .workspace
-                .rows_in_view(page.id, view)
-                .unwrap_or_else(|_| database.rows().to_vec());
+            // The rows the shown view shows, in its order; while a filter's
+            // text is being typed, as that text filters them.
+            let rows = match self.filter_draft_view(page.id) {
+                Some(draft) => self.workspace.rows_shown_by(page.id, &draft),
+                None => {
+                    let view = self.shown_view(page.id, database).id;
+                    self.workspace.rows_in_view(page.id, view)
+                }
+            }
+            .unwrap_or_else(|_| database.rows().to_vec());
             items.extend(rows.into_iter().map(ListItem::TableRow));
             items.push(ListItem::NewTableRow);
         }

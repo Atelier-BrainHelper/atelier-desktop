@@ -230,6 +230,7 @@ impl Editor {
         let Ok(row_id) = self.workspace.add_database_row(database_id, "") else {
             return;
         };
+        self.give_new_row_its_filter_values(database_id, row_id);
         let title = self
             .workspace
             .database(database_id)
@@ -248,7 +249,23 @@ impl Editor {
         };
         self.start_undo_step(EditKind::Other);
         if let Ok(row_id) = self.workspace.add_database_row(database_id, "") {
+            self.give_new_row_its_filter_values(database_id, row_id);
             self.open_page(row_id, cx);
+        }
+    }
+
+    /// Gives a row just added the values the shown view's filters ask for
+    /// (see `Database::values_for_new_row`), so the view doesn't hide it
+    /// right away. Part of the row's undo step.
+    fn give_new_row_its_filter_values(&mut self, database_id: DocumentId, row_id: DocumentId) {
+        let Some(database) = self.workspace.database(database_id) else {
+            return;
+        };
+        let values = database.values_for_new_row(self.shown_view(database_id, database));
+        for (property, value) in values {
+            if let Err(error) = self.workspace.set_property_value(row_id, property, value) {
+                self.show_notice(error.to_string());
+            }
         }
     }
 
@@ -289,7 +306,9 @@ impl Editor {
         };
         let shown_view = self.shown_view(database_id, database);
         let shown_view_id = shown_view.id;
-        let sort_chips = self.render_sort_chips(database_id, database, shown_view, cx);
+        // The view's filters and sorts, as chips under the tabs.
+        let mut setting_chips = self.render_filter_chips(database_id, database, shown_view, cx);
+        setting_chips.extend(self.render_sort_chips(database_id, database, shown_view, cx));
         let tabs: Vec<AnyElement> = database
             .views()
             .iter()
@@ -415,13 +434,21 @@ impl Editor {
             .child(settings_button)
             .child(div().w(px(8.)))
             .child(new_row_button);
-        // The view's sorts, as chips under the tabs.
+        let chips_row = (!setting_chips.is_empty()).then(|| {
+            div()
+                .mt(px(8.))
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(6.))
+                .children(setting_chips)
+        });
         div()
             .mt(px(24.))
             .flex()
             .flex_col()
             .child(bar)
-            .children(sort_chips)
+            .children(chips_row)
             .into_any_element()
     }
 
