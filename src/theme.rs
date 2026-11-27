@@ -135,6 +135,12 @@ pub fn new_row_button_text() -> Hsla {
     rgb(0xffffff).into()
 }
 
+/// "Add cover" while image files are dragged over the window: a light
+/// blue, under a dashed accent outline.
+pub fn cover_drop_target() -> Hsla {
+    accent().opacity(0.1)
+}
+
 /// Background of a table row selected with its box.
 pub fn selected_row() -> Hsla {
     accent().opacity(0.08)

@@ -633,7 +633,10 @@ impl Editor {
     }
 
     /// "Add icon" and "Add cover" above the title, for what the page lacks,
-    /// shown while the mouse is over the title.
+    /// shown while the mouse is over the title. While files are dragged
+    /// over the window, "Add cover" shows at once, lit in blue with a
+    /// dashed outline: dropping an image there (or anywhere on the title)
+    /// makes it the cover.
     pub(super) fn render_page_header_actions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let page = self.history.current_page();
         let info = self.workspace.info(page);
@@ -642,6 +645,9 @@ impl Editor {
         if !lacks_icon && !lacks_cover {
             return None;
         }
+        // The app's own drags (blocks, pages, rows) use plain mouse events,
+        // so GPUI's drag is only ever files from the Finder or Nautilus.
+        let files_are_dragged = lacks_cover && cx.has_active_drag();
         let action = |id: &'static str, label: &'static str| {
             div()
                 .id(id)
@@ -649,6 +655,9 @@ impl Editor {
                 .px(px(6.))
                 .py(px(2.))
                 .rounded(px(4.))
+                // Room for the dashed outline of a drop, so nothing moves.
+                .border_1()
+                .border_color(gpui::transparent_black())
                 .cursor(CursorStyle::PointingHand)
                 .hover(|style| style.bg(theme::hover()))
                 .child(label)
@@ -663,8 +672,11 @@ impl Editor {
                 .gap(px(4.))
                 .text_size(px(14.))
                 .text_color(theme::text_muted())
-                .opacity(0.)
-                .group_hover(PAGE_HEADER_GROUP, |style| style.opacity(1.))
+                .when(!files_are_dragged, |actions| {
+                    actions
+                        .opacity(0.)
+                        .group_hover(PAGE_HEADER_GROUP, |style| style.opacity(1.))
+                })
                 .when(lacks_icon, |actions| {
                     actions.child(action("add-page-icon", "Add icon").on_click(cx.listener(
                         move |editor, _, window, cx| {
@@ -675,6 +687,15 @@ impl Editor {
                 .when(lacks_cover, |actions| {
                     actions.child(
                         action("add-page-cover", "Add cover")
+                            .when(files_are_dragged, |button| {
+                                button
+                                    .debug_selector(|| "add-page-cover-drop-target".to_string())
+                                    .border_1()
+                                    .border_dashed()
+                                    .border_color(theme::accent())
+                                    .bg(theme::cover_drop_target())
+                                    .text_color(theme::accent())
+                            })
                             .drag_over::<ExternalPaths>(|style, _, _, _| {
                                 style.bg(theme::sidebar_drop_target())
                             })
@@ -692,7 +713,9 @@ impl Editor {
 mod tests {
     use super::*;
     use atelier_core::{BlockKind, Caret};
-    use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point};
+    use gpui::{
+        Entity, ExternalPaths, FileDropEvent, Modifiers, TestAppContext, VisualTestContext, point,
+    };
 
     use crate::editor::test_support::open_editor;
 
@@ -906,5 +929,25 @@ mod tests {
             editor.start_cover_reposition(page, cx);
         });
         editor.read_with(cx, |editor, _| assert!(editor.cover_reposition.is_none()));
+    }
+
+    #[gpui::test]
+    fn add_cover_lights_up_while_files_are_dragged_over_the_window(cx: &mut TestAppContext) {
+        let (_, cx) = open_editor(cx, PAGE, Caret::new(0, 0));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("add-page-cover-drop-target").is_none());
+        let paths = ExternalPaths(vec![std::path::PathBuf::from("/tmp/cover.png")].into());
+        cx.simulate_event(FileDropEvent::Entered {
+            position: point(px(400.), px(300.)),
+            paths,
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("add-page-cover-drop-target").is_some(),
+            "shown at once, lit, even without the mouse over the title"
+        );
+        cx.simulate_event(FileDropEvent::Exited);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("add-page-cover-drop-target").is_none());
     }
 }
