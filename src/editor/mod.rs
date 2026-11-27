@@ -72,6 +72,7 @@ mod cover_picker;
 mod date_editor;
 mod emoji_colors;
 mod equation_editor;
+mod file_blocks;
 mod gallery;
 mod hover_trail;
 mod icon_picker;
@@ -397,6 +398,8 @@ enum SlashMenuItem {
     NewInlineDatabase,
     /// Ask for an image file and show it here.
     NewImage,
+    /// Ask for any file and attach it here.
+    NewFile,
 }
 
 impl SlashMenuItem {
@@ -411,6 +414,7 @@ impl SlashMenuItem {
         items.insert(2, SlashMenuItem::NewInlineDatabase);
         items.insert(3, SlashMenuItem::NewDatabase);
         items.insert(4, SlashMenuItem::NewImage);
+        items.insert(5, SlashMenuItem::NewFile);
         items
     }
 
@@ -421,6 +425,7 @@ impl SlashMenuItem {
             SlashMenuItem::NewDatabase => "Database – Full page",
             SlashMenuItem::NewInlineDatabase => "Database – Inline",
             SlashMenuItem::NewImage => "Image",
+            SlashMenuItem::NewFile => "File",
         }
     }
 
@@ -431,6 +436,7 @@ impl SlashMenuItem {
             SlashMenuItem::NewDatabase => "database table collection page",
             SlashMenuItem::NewInlineDatabase => "database table collection inline",
             SlashMenuItem::NewImage => "image picture photo",
+            SlashMenuItem::NewFile => "file attachment document pdf upload",
         }
     }
 
@@ -441,7 +447,8 @@ impl SlashMenuItem {
             SlashMenuItem::NewPage
             | SlashMenuItem::NewDatabase
             | SlashMenuItem::NewInlineDatabase
-            | SlashMenuItem::NewImage => "",
+            | SlashMenuItem::NewImage
+            | SlashMenuItem::NewFile => "",
         }
     }
 }
@@ -754,6 +761,8 @@ impl Editor {
     ///
     /// If `start_page` is not a page of `workspace`.
     pub fn new(mut workspace: Workspace, start_page: DocumentId, cx: &mut Context<Self>) -> Self {
+        // Decrypted copies of files opened in an earlier run don't stay.
+        file_blocks::forget_opened_files();
         let title_length = workspace
             .open_page(start_page)
             .expect("the start page belongs to the workspace")
@@ -2080,7 +2089,12 @@ impl Editor {
             SlashMenuItem::NewInlineDatabase => {
                 return self.create_inline_database(block_index, cx);
             }
-            SlashMenuItem::NewImage => return self.choose_block_image(block_index, cx),
+            SlashMenuItem::NewImage => {
+                return self.choose_block_file(block_index, "Choose an image", cx);
+            }
+            SlashMenuItem::NewFile => {
+                return self.choose_block_file(block_index, "Choose a file", cx);
+            }
         };
         let caret_after_change = self.edit_page(|page| {
             if page.blocks[block_index].text.is_empty() {
@@ -2697,7 +2711,7 @@ impl Editor {
                     .when(item_index > 0 && item_index < block_count, |column| {
                         column.on_drop(cx.listener(
                             move |editor, paths: &gpui::ExternalPaths, _, cx| {
-                                editor.drop_image_files(item_index, paths, cx);
+                                editor.drop_files(item_index, paths, cx);
                             },
                         ))
                     })
@@ -2820,6 +2834,9 @@ impl Editor {
         }
         if let BlockKind::Image { image } = kind {
             return self.render_image_block(block_index, image);
+        }
+        if let BlockKind::File { file, size } = kind {
+            return self.render_file_block(block_index, file, size, cx);
         }
         if kind == BlockKind::Divider {
             return div()
@@ -3164,6 +3181,7 @@ impl Editor {
             | BlockKind::Page { .. }
             | BlockKind::Database { .. }
             | BlockKind::Image { .. }
+            | BlockKind::File { .. }
             | BlockKind::Code => None,
         }
     }
@@ -3424,7 +3442,8 @@ fn placeholder(kind: BlockKind, has_caret: bool) -> &'static str {
         BlockKind::Divider
         | BlockKind::Page { .. }
         | BlockKind::Database { .. }
-        | BlockKind::Image { .. } => "",
+        | BlockKind::Image { .. }
+        | BlockKind::File { .. } => "",
     }
 }
 

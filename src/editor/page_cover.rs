@@ -109,7 +109,7 @@ fn cover_layout(
 
 /// Whether `bytes` are a HEIC or HEIF photo (an ISO media file with one of
 /// their brands), which the app turns into JPEG first.
-fn is_heic(bytes: &[u8]) -> bool {
+pub(super) fn is_heic(bytes: &[u8]) -> bool {
     const BRANDS: [&[u8]; 7] = [
         b"heic", b"heix", b"hevc", b"heim", b"heis", b"mif1", b"msf1",
     ];
@@ -162,7 +162,7 @@ fn tiny_copy(_: &[u8]) -> Option<Vec<u8>> {
 }
 
 #[cfg(target_os = "macos")]
-fn convert_heic_to_jpeg(path: &Path) -> Result<Vec<u8>, String> {
+pub(super) fn convert_heic_to_jpeg(path: &Path) -> Result<Vec<u8>, String> {
     let converted = std::env::temp_dir().join(format!(
         "atelier-cover-{}.jpg",
         atelier_core::AssetId::new().0
@@ -185,7 +185,7 @@ fn convert_heic_to_jpeg(path: &Path) -> Result<Vec<u8>, String> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn convert_heic_to_jpeg(_: &Path) -> Result<Vec<u8>, String> {
+pub(super) fn convert_heic_to_jpeg(_: &Path) -> Result<Vec<u8>, String> {
     Err("HEIC photos can't be read on this system yet".to_string())
 }
 

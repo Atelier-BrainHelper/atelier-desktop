@@ -221,6 +221,7 @@ pub(super) fn kind_icon(kind: BlockKind) -> &'static str {
         BlockKind::Page { .. } => "icons/file-text.svg",
         BlockKind::Database { .. } => "icons/table.svg",
         BlockKind::Image { .. } => "icons/file.svg",
+        BlockKind::File { .. } => "icons/paperclip.svg",
     }
 }
 

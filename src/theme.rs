@@ -932,7 +932,8 @@ pub fn metrics(kind: BlockKind) -> BlockMetrics {
         | BlockKind::Divider
         | BlockKind::Page { .. }
         | BlockKind::Database { .. }
-        | BlockKind::Image { .. } => (16., 24., FontWeight::NORMAL, 3.),
+        | BlockKind::Image { .. }
+        | BlockKind::File { .. } => (16., 24., FontWeight::NORMAL, 3.),
         BlockKind::Code => (14., 22., FontWeight::NORMAL, 6.),
     };
     BlockMetrics {

@@ -1,7 +1,8 @@
 //! Images inside a page (`BlockKind::Image`, ADR 0017).
 //!
-//! - `/image` asks for an image file; an image file dropped on a block of
-//!   the page (from the Finder or Nautilus) goes below that block. The core
+//! - `/image` asks for an image file; files dropped on a block of the page
+//!   (from the Finder or Nautilus) go below that block: images as image
+//!   blocks, other files as file blocks (see `file_blocks`). The core
 //!   checks the image and keeps it, encrypted, in the workspace
 //!   (`Workspace::add_image`); a HEIC photo is first turned into a JPEG, as
 //!   for covers. The cursor then waits in the text block below the image.
@@ -14,17 +15,17 @@
 //! longest ago.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use atelier_core::{AssetId, BlockKind, EditKind, ImageKind, image_size};
+use atelier_core::{AssetId, BlockKind, EditKind, ImageKind, MAX_FILE_BYTES, image_size};
 use gpui::{
     AnyElement, Context, ExternalPaths, Image, ObjectFit, PathPromptOptions, div, img, prelude::*,
     px,
 };
 
 use super::Editor;
-use super::page_cover::{image_format, read_image_file};
+use super::page_cover::{convert_heic_to_jpeg, image_format, is_heic};
 use crate::theme;
 
 /// How many decoded images the editor keeps at most.
@@ -37,6 +38,52 @@ pub(super) struct DecodedImage {
     size: Option<(u32, u32)>,
     /// The frame it was last drawn in: the oldest go first.
     last_drawn: u64,
+}
+
+/// A file read from disk, before the workspace keeps it.
+pub(super) enum ReadFile {
+    /// An image (a HEIC photo already turned into a JPEG).
+    Image(Vec<u8>),
+    /// Any other file, with its name.
+    Other { name: String, bytes: Vec<u8> },
+}
+
+/// A file the workspace kept, to place in the page.
+enum KeptMedia {
+    Image(AssetId),
+    File {
+        file: AssetId,
+        size: u64,
+        name: String,
+    },
+}
+
+/// Reads a file chosen or dropped by the user: an image (a HEIC photo is
+/// turned into a JPEG), or any other file with its name. A file larger than
+/// the workspace accepts is refused before being read.
+fn read_dropped_file(path: &Path) -> Result<ReadFile, String> {
+    let name = path.file_name().map_or_else(
+        || "File".to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    let size = std::fs::metadata(path)
+        .map_err(|error| format!("{name} can't be read: {error}"))?
+        .len();
+    if size > MAX_FILE_BYTES as u64 {
+        return Err(format!(
+            "{name} is {} MB, more than the {} MB allowed",
+            size.div_ceil(1024 * 1024),
+            MAX_FILE_BYTES / (1024 * 1024)
+        ));
+    }
+    let bytes = std::fs::read(path).map_err(|error| format!("{name} can't be read: {error}"))?;
+    if ImageKind::of(&bytes).is_some() {
+        Ok(ReadFile::Image(bytes))
+    } else if is_heic(&bytes) {
+        convert_heic_to_jpeg(path).map(ReadFile::Image)
+    } else {
+        Ok(ReadFile::Other { name, bytes })
+    }
 }
 
 /// The decoded images of image blocks, by image.
@@ -77,48 +124,51 @@ impl Editor {
         );
     }
 
-    /// `/image`: asks for an image file, then puts it at `block_index`.
-    pub(super) fn choose_block_image(&mut self, block_index: usize, cx: &mut Context<Self>) {
+    /// `/image` and `/file`: asks for a file, then puts it at
+    /// `block_index` (an image becomes an image block, anything else a file
+    /// block).
+    pub(super) fn choose_block_file(
+        &mut self,
+        block_index: usize,
+        prompt: &'static str,
+        cx: &mut Context<Self>,
+    ) {
         let chosen_paths = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Choose an image".into()),
+            prompt: Some(prompt.into()),
         });
         cx.spawn(async move |editor, cx| {
             let Ok(Ok(Some(paths))) = chosen_paths.await else {
                 return;
             };
-            if let Some(path) = paths.into_iter().next() {
-                editor
-                    .update(cx, |editor, cx| {
-                        editor.add_image_files(block_index, vec![path], cx)
-                    })
-                    .ok();
-            }
+            editor
+                .update(cx, |editor, cx| editor.add_files(block_index, paths, cx))
+                .ok();
         })
         .detach();
     }
 
-    /// Image files dropped on a block: each goes below it, in order.
-    pub(super) fn drop_image_files(
+    /// Files dropped on a block: each goes below it, in order.
+    pub(super) fn drop_files(
         &mut self,
         block_index: usize,
         paths: &ExternalPaths,
         cx: &mut Context<Self>,
     ) {
-        self.add_image_files(block_index, paths.paths().to_vec(), cx);
+        self.add_files(block_index, paths.paths().to_vec(), cx);
     }
 
-    /// Reads image files (converting HEIC photos) off the interface's
-    /// thread, then puts them at `block_index`, one under the other, as one
-    /// undo step. A file that isn't an image is reported and skipped.
-    fn add_image_files(&mut self, block_index: usize, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+    /// Reads files off the interface's thread (converting HEIC photos),
+    /// then puts them at `block_index`, one under the other, as one undo
+    /// step. A file that can't be read is reported and skipped.
+    fn add_files(&mut self, block_index: usize, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let page = self.history.current_page();
         let read = cx.background_executor().spawn(async move {
             paths
                 .iter()
-                .map(|path| read_image_file(path))
+                .map(|path| read_dropped_file(path))
                 .collect::<Vec<_>>()
         });
         cx.spawn(async move |editor, cx| {
@@ -129,33 +179,44 @@ impl Editor {
                     if editor.history.current_page() != page {
                         return;
                     }
-                    editor.place_images(block_index, read, cx);
+                    editor.place_media(block_index, read, cx);
                 })
                 .ok();
         })
         .detach();
     }
 
-    /// Puts images read from files at `block_index`, one under the other,
-    /// as one undo step, and the cursor in the text block below the last.
-    pub(super) fn place_images(
+    /// Puts images and files read from disk at `block_index`, one under
+    /// the other, as one undo step, and the cursor in the text block below
+    /// the last.
+    pub(super) fn place_media(
         &mut self,
         block_index: usize,
-        read: Vec<Result<Vec<u8>, String>>,
+        read: Vec<Result<ReadFile, String>>,
         cx: &mut Context<Self>,
     ) {
-        let mut images = Vec::new();
+        let mut kept: Vec<KeptMedia> = Vec::new();
         for result in read {
-            match result.and_then(|bytes| {
-                self.workspace
+            let added = result.and_then(|file| match file {
+                ReadFile::Image(bytes) => self
+                    .workspace
                     .add_image(bytes)
-                    .map_err(|error| error.to_string())
-            }) {
-                Ok(image) => images.push(image),
-                Err(message) => self.show_notice(format!("An image wasn't added: {message}")),
+                    .map(KeptMedia::Image)
+                    .map_err(|error| error.to_string()),
+                ReadFile::Other { name, bytes } => {
+                    let size = bytes.len() as u64;
+                    self.workspace
+                        .add_file(bytes)
+                        .map(|file| KeptMedia::File { file, size, name })
+                        .map_err(|error| error.to_string())
+                }
+            });
+            match added {
+                Ok(media) => kept.push(media),
+                Err(message) => self.show_notice(format!("A file wasn't added: {message}")),
             }
         }
-        if images.is_empty() {
+        if kept.is_empty() {
             return cx.notify();
         }
         self.close_fields(cx);
@@ -163,8 +224,13 @@ impl Editor {
         let block_count = self.page().blocks.len();
         let mut after = block_index.min(block_count - 1);
         let caret = self.edit_page(|page| {
-            for image in images {
-                after = page.place_image_block(after, image);
+            for media in kept {
+                after = match media {
+                    KeptMedia::Image(image) => page.place_image_block(after, image),
+                    KeptMedia::File { file, size, name } => {
+                        page.place_file_block(after, file, size, &name)
+                    }
+                };
             }
             match page.blocks.get(after + 1) {
                 Some(next) if next.kind.has_text() => Some(atelier_core::Caret::new(after + 1, 0)),
@@ -238,7 +304,11 @@ mod tests {
         });
         let (editor, cx) = open_editor_on(cx, workspace, page, Caret::new(1, 0));
         editor.update(cx, |editor, cx| {
-            editor.place_images(1, vec![Ok(png()), Ok(png())], cx);
+            editor.place_media(
+                1,
+                vec![Ok(ReadFile::Image(png())), Ok(ReadFile::Image(png()))],
+                cx,
+            );
         });
         cx.run_until_parked();
         editor.read_with(cx, |editor, _| {
@@ -265,7 +335,7 @@ mod tests {
         let page = workspace.create_page("Trip");
         let (editor, cx) = open_editor_on(cx, workspace, page, Caret::new(1, 0));
         editor.update(cx, |editor, cx| {
-            editor.place_images(1, vec![Ok(b"plain text".to_vec())], cx);
+            editor.place_media(1, vec![Ok(ReadFile::Image(b"plain text".to_vec()))], cx);
         });
         editor.read_with(cx, |editor, _| {
             assert!(editor.notice.is_some());
@@ -282,7 +352,7 @@ mod tests {
         let mut wide = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
         wide.extend_from_slice(&[0, 0, 7, 208, 0, 0, 3, 232]);
         editor.update(cx, |editor, cx| {
-            editor.place_images(1, vec![Ok(wide)], cx);
+            editor.place_media(1, vec![Ok(ReadFile::Image(wide))], cx);
         });
         cx.simulate_resize(gpui::size(px(1400.), px(900.)));
         cx.run_until_parked();
