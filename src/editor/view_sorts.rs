@@ -150,15 +150,12 @@ impl Editor {
         self.set_view_sort(database_id, view_id, property, new_direction, cx);
     }
 
-    /// Whether the open database's shown view sorts its rows. Its rows can't
-    /// be dragged then.
-    pub(super) fn shown_view_is_sorted(&self) -> bool {
-        self.open_database_id()
-            .and_then(|database_id| {
-                let database = self.workspace.database(database_id)?;
-                Some(!self.shown_view(database_id, database).sorts.is_empty())
-            })
-            .unwrap_or(false)
+    /// Whether a database's shown view sorts its rows. Its rows can't be
+    /// dragged then.
+    pub(super) fn view_is_sorted(&self, database_id: DocumentId) -> bool {
+        self.workspace
+            .database(database_id)
+            .is_some_and(|database| !self.shown_view(database_id, database).sorts.is_empty())
     }
 
     // --- Drawing --------------------------------------------------------------
@@ -361,7 +358,9 @@ mod tests {
                 .list_items()
                 .into_iter()
                 .filter_map(|item| match item {
-                    ListItem::TableRow(row) => Some(editor.workspace.info(row)?.title.clone()),
+                    ListItem::TableRow { row, .. } => {
+                        Some(editor.workspace.info(row)?.title.clone())
+                    }
                     _ => None,
                 })
                 .collect()

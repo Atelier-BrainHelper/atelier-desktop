@@ -20,6 +20,9 @@
 //! its menu, and "+" at the end of the header adds a column (see
 //! `property_menu`). The table scrolls sideways when it is wider than the
 //! window (`Editor::table_scroll_x`).
+//!
+//! Everything here is drawn for a given database (the open page, or later
+//! a database shown inside a page), never for "the open page" implicitly.
 
 use atelier_core::{
     CalendarDate, Database, DocumentId, EditKind, OptionColor, Property, PropertyId, PropertyType,
@@ -194,38 +197,42 @@ impl Editor {
 
     // --- Actions --------------------------------------------------------------
 
-    /// Shows another view of the open database, from its first column.
-    pub(super) fn show_view(&mut self, view_id: ViewId, cx: &mut Context<Self>) {
-        let Some(database_id) = self.open_database_id() else {
-            return;
-        };
+    /// How far a database's table is scrolled sideways.
+    pub(super) fn table_scroll_x(&self, database_id: DocumentId) -> Pixels {
+        self.table_scroll_x
+            .get(&database_id)
+            .copied()
+            .unwrap_or(px(0.))
+    }
+
+    /// Shows another view of a database, from its first column.
+    pub(super) fn show_view(
+        &mut self,
+        database_id: DocumentId,
+        view_id: ViewId,
+        cx: &mut Context<Self>,
+    ) {
         self.close_fields(cx);
         self.shown_views.insert(database_id, view_id);
-        self.table_scroll_x = px(0.);
+        self.table_scroll_x.remove(&database_id);
         cx.notify();
     }
 
     /// "+" after the tabs: adds a table view showing every property, and
     /// shows it.
-    fn add_view(&mut self, cx: &mut Context<Self>) {
-        let Some(database_id) = self.open_database_id() else {
-            return;
-        };
+    fn add_view(&mut self, database_id: DocumentId, cx: &mut Context<Self>) {
         self.start_undo_step(EditKind::Other);
         match self.workspace.edit_database(database_id, |database, _| {
             Ok(database.add_view(NEW_VIEW_NAME, ViewLayout::Table))
         }) {
-            Ok(view_id) => self.show_view(view_id, cx),
+            Ok(view_id) => self.show_view(database_id, view_id, cx),
             Err(error) => self.show_notice(error.to_string()),
         }
     }
 
     /// "+ New page" under the rows: adds an empty row at the end and edits
     /// its title right there, in the table (the page doesn't open).
-    fn add_table_row_in_place(&mut self, cx: &mut Context<Self>) {
-        let Some(database_id) = self.open_database_id() else {
-            return;
-        };
+    fn add_table_row_in_place(&mut self, database_id: DocumentId, cx: &mut Context<Self>) {
         self.close_fields(cx);
         self.start_undo_step(EditKind::Other);
         let Ok(row_id) = self.workspace.add_database_row(database_id, "") else {
@@ -244,10 +251,7 @@ impl Editor {
 
     /// "New" right of the view tabs: adds an empty row at the end and opens
     /// it, ready for its title.
-    fn add_table_row(&mut self, cx: &mut Context<Self>) {
-        let Some(database_id) = self.open_database_id() else {
-            return;
-        };
+    fn add_table_row(&mut self, database_id: DocumentId, cx: &mut Context<Self>) {
         self.start_undo_step(EditKind::Other);
         if let Ok(row_id) = self.workspace.add_database_row(database_id, "") {
             self.give_new_row_its_filter_values(database_id, row_id);
@@ -298,13 +302,14 @@ impl Editor {
 
     // --- Drawing --------------------------------------------------------------
 
-    /// The tabs of the open database's views (the shown one highlighted),
-    /// "+" to add a view, then, at the right, the settings button and
-    /// "New", which adds a row.
-    pub(super) fn render_view_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(database_id) = self.open_database_id() else {
-            return div().into_any_element();
-        };
+    /// The tabs of a database's views (the shown one highlighted), "+" to
+    /// add a view, then, at the right, the settings button and "New", which
+    /// adds a row.
+    pub(super) fn render_view_tabs(
+        &self,
+        database_id: DocumentId,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let Some(database) = self.workspace.database(database_id) else {
             return div().into_any_element();
         };
@@ -350,16 +355,16 @@ impl Editor {
                     )
                     .on_click(cx.listener(move |editor, _, window, cx| {
                         window.focus(&editor.focus_handle, cx);
-                        editor.show_view(view_id, cx);
+                        editor.show_view(database_id, view_id, cx);
                     }))
                     .into_any_element()
             })
             .collect();
         let add_view_button = square_button("add-view", "icons/plus.svg", 16.)
             .debug_selector(|| "add-view".into())
-            .on_click(cx.listener(|editor, _, window, cx| {
+            .on_click(cx.listener(move |editor, _, window, cx| {
                 window.focus(&editor.focus_handle, cx);
-                editor.add_view(cx);
+                editor.add_view(database_id, cx);
             }));
         // Opens the view menu. The property menu opened from its "Edit
         // properties" is drawn here too, in its place.
@@ -415,11 +420,11 @@ impl Editor {
             .hover(|style| style.opacity(0.9))
             .child(ui_icon("icons/plus.svg", 16.).text_color(theme::new_row_button_text()))
             .child("New")
-            .on_click(cx.listener(|editor, _, window, cx| {
+            .on_click(cx.listener(move |editor, _, window, cx| {
                 window.focus(&editor.focus_handle, cx);
-                editor.add_table_row(cx);
+                editor.add_table_row(database_id, cx);
             }));
-        let selected_count = self.selected_rows_in_order().len();
+        let selected_count = self.selected_rows_in(database_id).len();
         let bar = div()
             .flex()
             .flex_row()
@@ -458,10 +463,11 @@ impl Editor {
 
     /// The header: one cell per shown property, its icon and its name (a
     /// click opens the property's menu), then "+" to add a property.
-    pub(super) fn render_table_header(&self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(database_id) = self.open_database_id() else {
-            return div().into_any_element();
-        };
+    pub(super) fn render_table_header(
+        &self,
+        database_id: DocumentId,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let Some(database) = self.workspace.database(database_id) else {
             return div().into_any_element();
         };
@@ -579,7 +585,7 @@ impl Editor {
                     .flex()
                     .items_center()
                     .justify_end()
-                    .child(self.render_select_all_box(cx)),
+                    .child(self.render_select_all_box(database_id, cx)),
             )
             .child(
                 // Grows to the window's right edge, so its line runs under
@@ -620,13 +626,11 @@ impl Editor {
     /// cell per property.
     pub(super) fn render_table_row(
         &self,
+        database_id: DocumentId,
         row_index: usize,
         row_id: DocumentId,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(database_id) = self.open_database_id() else {
-            return div().into_any_element();
-        };
         let Some(database) = self.workspace.database(database_id) else {
             return div().into_any_element();
         };
@@ -709,7 +713,7 @@ impl Editor {
 
         // The line showing where dragged rows would land: above this row,
         // or below it when it is the last one.
-        let drop_gap = self.row_drop_gap();
+        let drop_gap = self.row_drop_gap(database_id);
         let row_count = database.rows().len();
         let drop_line_above = drop_gap == Some(row_index);
         let drop_line_below = drop_gap == Some(row_count) && row_index + 1 == row_count;
@@ -985,7 +989,11 @@ impl Editor {
     }
 
     /// "+ New page", under the last row.
-    pub(super) fn render_new_table_row(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_new_table_row(
+        &self,
+        database_id: DocumentId,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         div()
             .id("table-new-row")
             .debug_selector(|| "table-new-row".into())
@@ -1002,9 +1010,9 @@ impl Editor {
             .hover(|style| style.bg(theme::hover()))
             .child(ui_icon("icons/plus.svg", 16.).text_color(theme::text_muted()))
             .child("New page")
-            .on_click(cx.listener(|editor, _, window, cx| {
+            .on_click(cx.listener(move |editor, _, window, cx| {
                 window.focus(&editor.focus_handle, cx);
-                editor.add_table_row_in_place(cx);
+                editor.add_table_row_in_place(database_id, cx);
             }))
             .into_any_element()
     }
@@ -1077,11 +1085,11 @@ fn checkbox(is_checked: bool) -> AnyElement {
 impl Editor {
     /// The header's box: selects every row, or none. Shown when the mouse
     /// is over the header, and while rows are selected.
-    fn render_select_all_box(&self, cx: &mut Context<Self>) -> AnyElement {
-        let selected_count = self.selected_rows_in_order().len();
+    fn render_select_all_box(&self, database_id: DocumentId, cx: &mut Context<Self>) -> AnyElement {
+        let selected_count = self.selected_rows_in(database_id).len();
         let row_count = self
-            .open_database_id()
-            .and_then(|database_id| self.workspace.database(database_id))
+            .workspace
+            .database(database_id)
             .map_or(0, |database| database.rows().len());
         let all_selected = row_count > 0 && selected_count == row_count;
         div()
@@ -1099,9 +1107,9 @@ impl Editor {
             })
             .child(checkbox(all_selected))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|editor, _, window, cx| {
+            .on_click(cx.listener(move |editor, _, window, cx| {
                 window.focus(&editor.focus_handle, cx);
-                editor.toggle_all_rows(cx);
+                editor.toggle_all_rows(database_id, cx);
             }))
             .into_any_element()
     }

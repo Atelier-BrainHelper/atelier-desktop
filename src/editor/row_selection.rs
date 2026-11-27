@@ -11,6 +11,9 @@
 //!   would land; Escape cancels. Like the sidebar's drag, this uses plain
 //!   mouse events: the drop place needs the rows' positions, recorded while
 //!   they are drawn, and the UI tests can drive it.
+//!
+//! Selected and dragged rows always belong to one database: selecting a row
+//! of another table clears the selection first.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -34,6 +37,8 @@ pub(super) type TableRowsBounds = Rc<RefCell<Vec<(DocumentId, Bounds<Pixels>)>>>
 
 /// Rows being dragged by their handle.
 pub(super) struct RowDrag {
+    /// The database whose rows are dragged.
+    database: DocumentId,
     /// The dragged rows, in their order in the database.
     rows: Vec<DocumentId>,
     start_position: Point<Pixels>,
@@ -49,13 +54,24 @@ pub(super) struct RowDrag {
 impl Editor {
     // --- Selection --------------------------------------------------------------
 
-    /// The selected rows that are still rows of the open database, in its
+    /// The database a row belongs to: its parent page.
+    fn database_of_row(&self, row: DocumentId) -> Option<DocumentId> {
+        self.workspace.info(row)?.parent
+    }
+
+    /// The selected rows that are still rows of their database, in its
     /// order. A selected row deleted meanwhile (or undone) drops out.
     pub(super) fn selected_rows_in_order(&self) -> Vec<DocumentId> {
-        let Some(database) = self
-            .open_database_id()
-            .and_then(|database_id| self.workspace.database(database_id))
-        else {
+        self.selected_rows
+            .first()
+            .and_then(|&row| self.database_of_row(row))
+            .map_or_else(Vec::new, |database_id| self.selected_rows_in(database_id))
+    }
+
+    /// The selected rows of a database, in its order: empty when the
+    /// selection is in another table.
+    pub(super) fn selected_rows_in(&self, database_id: DocumentId) -> Vec<DocumentId> {
+        let Some(database) = self.workspace.database(database_id) else {
             return Vec::new();
         };
         database
@@ -73,6 +89,15 @@ impl Editor {
     /// The box left of a row: selects it, or unselects it.
     pub(super) fn toggle_row_selection(&mut self, row: DocumentId, cx: &mut Context<Self>) {
         self.close_fields(cx);
+        // One table at a time: a row of another table starts a new
+        // selection.
+        let selection_database = self
+            .selected_rows
+            .first()
+            .and_then(|&selected| self.database_of_row(selected));
+        if selection_database.is_some() && selection_database != self.database_of_row(row) {
+            self.selected_rows.clear();
+        }
         if let Some(index) = self
             .selected_rows
             .iter()
@@ -85,13 +110,11 @@ impl Editor {
         cx.notify();
     }
 
-    /// The header's box: selects every row, or none when all are selected.
-    pub(super) fn toggle_all_rows(&mut self, cx: &mut Context<Self>) {
+    /// The header's box: selects every row of its database, or none when
+    /// all are selected.
+    pub(super) fn toggle_all_rows(&mut self, database_id: DocumentId, cx: &mut Context<Self>) {
         self.close_fields(cx);
-        let Some(database) = self
-            .open_database_id()
-            .and_then(|database_id| self.workspace.database(database_id))
-        else {
+        let Some(database) = self.workspace.database(database_id) else {
             return;
         };
         let all_rows = database.rows().to_vec();
@@ -140,8 +163,11 @@ impl Editor {
         event: &MouseDownEvent,
         cx: &mut Context<Self>,
     ) {
+        let Some(database_id) = self.database_of_row(row) else {
+            return;
+        };
         // A sorted view decides the order (its handles are hidden anyway).
-        if self.shown_view_is_sorted() {
+        if self.view_is_sorted(database_id) {
             return;
         }
         self.close_fields(cx);
@@ -151,6 +177,7 @@ impl Editor {
             vec![row]
         };
         self.row_drag = Some(RowDrag {
+            database: database_id,
             rows,
             start_position: event.position,
             position: event.position,
@@ -163,7 +190,10 @@ impl Editor {
     /// The mouse moved with the button held: updates where the rows would
     /// land.
     pub(super) fn update_row_drag(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        let gap = self.row_gap_at(position.y);
+        let Some(database_id) = self.row_drag.as_ref().map(|drag| drag.database) else {
+            return;
+        };
+        let gap = self.row_gap_at(database_id, position.y);
         let Some(drag) = &mut self.row_drag else {
             return;
         };
@@ -186,9 +216,10 @@ impl Editor {
             return false;
         };
         cx.notify();
-        let (Some(gap), Some(database_id)) = (drag.gap, self.open_database_id()) else {
+        let Some(gap) = drag.gap else {
             return true;
         };
+        let database_id = drag.database;
         let Some(database) = self.workspace.database(database_id) else {
             return true;
         };
@@ -216,22 +247,25 @@ impl Editor {
         drag.moved
     }
 
-    /// The gap meant by the mouse at `mouse_y`: before the first drawn row
-    /// whose middle is below it, or after the last drawn row.
-    fn row_gap_at(&self, mouse_y: Pixels) -> Option<usize> {
-        let database = self
-            .open_database_id()
-            .and_then(|database_id| self.workspace.database(database_id))?;
+    /// The gap meant by the mouse at `mouse_y` in a database's table:
+    /// before the first of its drawn rows whose middle is below it, or after
+    /// its last drawn row.
+    fn row_gap_at(&self, database_id: DocumentId, mouse_y: Pixels) -> Option<usize> {
+        let database = self.workspace.database(database_id)?;
         let index_of = |row: DocumentId| database.rows().iter().position(|&each| each == row);
-        let drawn_rows = self.table_row_bounds.borrow();
+        let all_drawn_rows = self.table_row_bounds.borrow();
+        let drawn_rows: Vec<&(DocumentId, Bounds<Pixels>)> = all_drawn_rows
+            .iter()
+            .filter(|(row, _)| database.rows().contains(row))
+            .collect();
         match drawn_rows
             .iter()
             .find(|(_, bounds)| mouse_y < bounds.center().y)
         {
-            Some(&(row, _)) => index_of(row),
+            Some(&&(row, _)) => index_of(row),
             None => drawn_rows
                 .last()
-                .and_then(|&(row, _)| index_of(row))
+                .and_then(|&&(row, _)| index_of(row))
                 .map(|index| index + 1),
         }
     }
@@ -245,9 +279,13 @@ impl Editor {
             .is_some_and(|drag| drag.moved && drag.rows.contains(&row))
     }
 
-    /// Where the dragged rows would land, while they are dragged.
-    pub(super) fn row_drop_gap(&self) -> Option<usize> {
-        self.row_drag.as_ref().filter(|drag| drag.moved)?.gap
+    /// Where the dragged rows would land in a database's table, while rows
+    /// of that database are dragged.
+    pub(super) fn row_drop_gap(&self, database_id: DocumentId) -> Option<usize> {
+        self.row_drag
+            .as_ref()
+            .filter(|drag| drag.moved && drag.database == database_id)?
+            .gap
     }
 
     /// The dragged row's title (or how many rows), following the pointer.

@@ -893,7 +893,9 @@ mod tests {
                 .list_items()
                 .into_iter()
                 .filter_map(|item| match item {
-                    ListItem::TableRow(row) => Some(editor.workspace.info(row)?.title.clone()),
+                    ListItem::TableRow { row, .. } => {
+                        Some(editor.workspace.info(row)?.title.clone())
+                    }
                     _ => None,
                 })
                 .collect()

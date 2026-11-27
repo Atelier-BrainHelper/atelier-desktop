@@ -214,7 +214,7 @@ impl Editor {
         {
             self.show_notice(error.to_string());
         }
-        self.table_scroll_x = px(0.);
+        self.table_scroll_x.remove(&database_id);
         cx.notify();
     }
 

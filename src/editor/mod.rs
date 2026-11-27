@@ -437,10 +437,17 @@ impl SlashMenuItem {
 enum ListItem {
     Block(BlockId),
     /// The tabs of a database's views, with its settings and "New" buttons.
-    ViewTabs,
-    TableHeader,
-    TableRow(DocumentId),
-    NewTableRow,
+    ViewTabs(DocumentId),
+    /// The header of a database's table.
+    TableHeader(DocumentId),
+    /// A row of a database's table, at this position among its shown rows.
+    TableRow {
+        database: DocumentId,
+        row: DocumentId,
+        index: usize,
+    },
+    /// "+ New page" under a database's rows.
+    NewTableRow(DocumentId),
     /// The pages mentioning the open page, with how many there are (so the
     /// list measures it again when that changes).
     Backlinks(usize),
@@ -570,7 +577,7 @@ pub struct Editor {
     view_tab_menu: Option<view_menu::ViewTabMenu>,
     /// How far the open database's table is scrolled sideways (the page
     /// itself scrolls up and down).
-    table_scroll_x: Pixels,
+    table_scroll_x: HashMap<DocumentId, Pixels>,
     /// The view shown for each database opened since the app started. A
     /// database missing here, or whose view was removed, shows its first
     /// view (see `Editor::shown_view`).
@@ -770,7 +777,7 @@ impl Editor {
             property_menu: None,
             view_menu: None,
             view_tab_menu: None,
-            table_scroll_x: px(0.),
+            table_scroll_x: HashMap::new(),
             shown_views: HashMap::new(),
             selected_rows: Vec::new(),
             row_drag: None,
@@ -1897,7 +1904,7 @@ impl Editor {
         self.slash_menu = None;
         self.mention_menu = None;
         self.is_selecting = false;
-        self.table_scroll_x = px(0.);
+        self.table_scroll_x.clear();
         self.selected_rows.clear();
         self.row_drag = None;
         let title_end = self.page().title().len();
@@ -2316,6 +2323,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Inline tables will scroll the table under the mouse.
         let Some(database_id) = self.open_database_id() else {
             return;
         };
@@ -2328,7 +2336,8 @@ impl Editor {
             - px(2. * theme::DATABASE_SIDE_PADDING);
         let hidden_width =
             (table::table_width(self.shown_column_widths(database_id)) - visible_width).max(px(0.));
-        self.table_scroll_x = (self.table_scroll_x - sideways).clamp(px(0.), hidden_width);
+        let scroll_x = (self.table_scroll_x(database_id) - sideways).clamp(px(0.), hidden_width);
+        self.table_scroll_x.insert(database_id, scroll_x);
         cx.notify();
     }
 
@@ -2341,8 +2350,8 @@ impl Editor {
             .map(|block| ListItem::Block(block.id))
             .collect();
         if let Some(database) = &page.database {
-            items.push(ListItem::ViewTabs);
-            items.push(ListItem::TableHeader);
+            items.push(ListItem::ViewTabs(page.id));
+            items.push(ListItem::TableHeader(page.id));
             // The rows the shown view shows, in its order; while a filter's
             // text is being typed, as that text filters them.
             let rows = match self.filter_draft_view(page.id) {
@@ -2356,8 +2365,16 @@ impl Editor {
                 }
             }
             .unwrap_or_else(|_| database.rows().to_vec());
-            items.extend(rows.into_iter().map(ListItem::TableRow));
-            items.push(ListItem::NewTableRow);
+            items.extend(
+                rows.into_iter()
+                    .enumerate()
+                    .map(|(index, row)| ListItem::TableRow {
+                        database: page.id,
+                        row,
+                        index,
+                    }),
+            );
+            items.push(ListItem::NewTableRow(page.id));
         }
         let backlink_count = self.backlink_count();
         if backlink_count > 0 {
@@ -2516,14 +2533,14 @@ impl Editor {
             }
         } else {
             match self.listed_items.get(item_index) {
-                Some(ListItem::ViewTabs) => self.render_view_tabs(cx),
-                Some(ListItem::TableHeader) => self.render_table_header(cx),
-                Some(&ListItem::TableRow(row_id)) => {
-                    // After the view tabs and the header.
-                    let row_index = item_index - block_count - 2;
-                    self.render_table_row(row_index, row_id, cx)
-                }
-                Some(ListItem::NewTableRow) => self.render_new_table_row(cx),
+                Some(&ListItem::ViewTabs(database)) => self.render_view_tabs(database, cx),
+                Some(&ListItem::TableHeader(database)) => self.render_table_header(database, cx),
+                Some(&ListItem::TableRow {
+                    database,
+                    row,
+                    index,
+                }) => self.render_table_row(database, index, row, cx),
+                Some(&ListItem::NewTableRow(database)) => self.render_new_table_row(database, cx),
                 Some(ListItem::Backlinks(_)) => self
                     .render_backlinks(cx)
                     .unwrap_or_else(|| div().into_any_element()),
@@ -2548,7 +2565,9 @@ impl Editor {
                 .child(
                     div()
                         .when(is_table_item, |table_item| {
-                            table_item.relative().left(-self.table_scroll_x)
+                            table_item
+                                .relative()
+                                .left(-self.table_scroll_x(self.page().id))
                         })
                         .child(item_content),
                 )
