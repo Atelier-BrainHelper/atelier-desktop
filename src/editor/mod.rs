@@ -110,10 +110,10 @@ use std::{
 };
 
 use atelier_core::{
-    AssetId, Block, BlockId, BlockKind, CalendarDate, Caret, DocumentId, DocumentKind, EditKind,
-    Page, PageCaret, PageCover, PageDeletion, PageIcon, TextMark, TextStyle, ViewId, Workspace,
-    blocks_from_markdown, decode_blocks, next_boundary, next_word_end, previous_boundary,
-    previous_word_start,
+    AssetId, Block, BlockId, BlockKind, CalendarDate, Caret, DatabaseDisplay, DocumentId,
+    DocumentKind, EditKind, Page, PageCaret, PageCover, PageDeletion, PageIcon, TextMark,
+    TextStyle, ViewId, Workspace, blocks_from_markdown, decode_blocks, next_boundary,
+    next_word_end, previous_boundary, previous_word_start,
 };
 use gpui::{
     Action, AnyElement, App, Bounds, BoxShadow, ClipboardItem, Context, CursorStyle,
@@ -1932,10 +1932,12 @@ impl Editor {
     /// page (as a sub-page, like `/page`) and opens it, ready for its title.
     fn create_sub_database(&mut self, block_index: usize, cx: &mut Context<Self>) {
         let parent_id = self.history.current_page();
-        if let Some(database_id) = self
-            .workspace
-            .create_sub_database(parent_id, block_index, "")
-        {
+        if let Some(database_id) = self.workspace.create_sub_database(
+            parent_id,
+            block_index,
+            "",
+            DatabaseDisplay::FullPage,
+        ) {
             self.open_new_database(database_id, cx);
         }
     }
@@ -3044,6 +3046,7 @@ impl Editor {
             | BlockKind::Quote
             | BlockKind::Divider
             | BlockKind::Page { .. }
+            | BlockKind::Database { .. }
             | BlockKind::Code => None,
         }
     }
@@ -3301,7 +3304,7 @@ fn placeholder(kind: BlockKind, has_caret: bool) -> &'static str {
         BlockKind::Quote => "Quote",
         BlockKind::Callout => "Type something…",
         BlockKind::Code => "Code",
-        BlockKind::Divider | BlockKind::Page { .. } => "",
+        BlockKind::Divider | BlockKind::Page { .. } | BlockKind::Database { .. } => "",
     }
 }
 

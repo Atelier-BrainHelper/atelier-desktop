@@ -219,6 +219,7 @@ pub(super) fn kind_icon(kind: BlockKind) -> &'static str {
         BlockKind::Code => "icons/code.svg",
         BlockKind::Divider => "icons/minus.svg",
         BlockKind::Page { .. } => "icons/file-text.svg",
+        BlockKind::Database { .. } => "icons/table.svg",
     }
 }
 
