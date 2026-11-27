@@ -43,7 +43,7 @@ pub const SERIF_FONT_FAMILY: &str = "Lora";
 /// Lilex.
 pub fn block_font_family(kind: BlockKind, font: BlockFont) -> &'static str {
     match (kind, font) {
-        (BlockKind::Code, _) => CODE_FONT_FAMILY,
+        (BlockKind::Code | BlockKind::Equation, _) => CODE_FONT_FAMILY,
         (_, BlockFont::Serif) => SERIF_FONT_FAMILY,
         (_, BlockFont::Sans) => UI_FONT_FAMILY,
         (_, BlockFont::Mono) => CODE_FONT_FAMILY,
@@ -934,7 +934,7 @@ pub fn metrics(kind: BlockKind) -> BlockMetrics {
         | BlockKind::Database { .. }
         | BlockKind::Image { .. }
         | BlockKind::File { .. } => (16., 24., FontWeight::NORMAL, 3.),
-        BlockKind::Code => (14., 22., FontWeight::NORMAL, 6.),
+        BlockKind::Code | BlockKind::Equation => (14., 22., FontWeight::NORMAL, 6.),
     };
     BlockMetrics {
         font_size: px(font_size),

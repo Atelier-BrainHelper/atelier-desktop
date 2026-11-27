@@ -71,6 +71,7 @@ mod cover_pattern;
 mod cover_picker;
 mod date_editor;
 mod emoji_colors;
+mod equation_blocks;
 mod equation_editor;
 mod equation_render;
 mod file_blocks;
@@ -826,7 +827,7 @@ impl Editor {
             paper_color: theme::PaperColor::default(),
             preferences_file: None,
             today: CalendarDate::today(),
-            notice: notice::previous_crash_notice(),
+            notice: None,
             trash_panel_open: false,
             confirmation: None,
             selected_blocks: 0..0,
@@ -2859,6 +2860,13 @@ impl Editor {
 
         let metrics = theme::metrics(kind);
         let has_caret = editor_focused && block_index == self.caret.block;
+        // An equation block without the cursor shows its formula.
+        if kind == BlockKind::Equation
+            && block_index != self.caret.block
+            && let Some(equation) = self.equation_renderer.render_display(&block.text)
+        {
+            return self.render_equation_formula(block_index, &equation, cx);
+        }
         let is_ticked_todo = matches!(kind, BlockKind::Todo { checked: true });
 
         // The widths of an equation room's spaces in this block's font, and
@@ -3070,12 +3078,21 @@ impl Editor {
                     .px(px(12.))
                     .py(px(12.))
             })
-            .when(kind == BlockKind::Code, |row| {
+            .when(kind.holds_source(), |row| {
                 row.bg(theme::code_background())
                     .rounded(px(4.))
                     .px(px(16.))
                     .py(px(12.))
             });
+        // An equation block being edited: its formula under its source.
+        let equation_preview = (kind == BlockKind::Equation && has_caret)
+            .then(|| self.render_equation_preview(block_index))
+            .flatten();
+        let row = div()
+            .flex()
+            .flex_col()
+            .child(row)
+            .children(equation_preview);
 
         div()
             .id(("block", block_index))
@@ -3276,6 +3293,7 @@ impl Editor {
             | BlockKind::Database { .. }
             | BlockKind::Image { .. }
             | BlockKind::File { .. }
+            | BlockKind::Equation
             | BlockKind::Code => None,
         }
     }
@@ -3560,6 +3578,7 @@ fn placeholder(kind: BlockKind, has_caret: bool) -> &'static str {
         | BlockKind::Database { .. }
         | BlockKind::Image { .. }
         | BlockKind::File { .. } => "",
+        BlockKind::Equation => r"LaTeX, like \frac{a}{b}",
     }
 }
 

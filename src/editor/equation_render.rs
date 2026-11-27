@@ -81,13 +81,18 @@ fn to_f32(dimension: &Dim) -> Option<f32> {
     (denominator != 0).then(|| numerator as f32 / denominator as f32)
 }
 
+/// The equations drawn so far: by source and whether in display style,
+/// the drawing, or `None` when it couldn't be made.
+type DrawnEquations = HashMap<(String, bool), Option<Rc<RenderedEquation>>>;
+
 /// Lays out and draws equations, keeping each source's result.
 pub(super) struct EquationRenderer {
     /// The math font; `None` if it couldn't be loaded (equations then stay
     /// drawn as their source).
     font: Option<MathFont>,
-    /// Each source drawn so far, `None` when it couldn't be.
-    drawn: RefCell<HashMap<String, Option<Rc<RenderedEquation>>>>,
+    /// Each source drawn so far, with whether in display style, `None`
+    /// when it couldn't be.
+    drawn: RefCell<DrawnEquations>,
 }
 
 impl EquationRenderer {
@@ -99,21 +104,36 @@ impl EquationRenderer {
         }
     }
 
-    /// The drawing of a LaTeX source, `None` when it can't be read.
+    /// The drawing of a LaTeX source inside a line of text, `None` when it
+    /// can't be read.
     pub(super) fn render(&self, latex: &str) -> Option<Rc<RenderedEquation>> {
-        if let Some(drawn) = self.drawn.borrow().get(latex) {
+        self.render_in_style(latex, false)
+    }
+
+    /// The drawing of a LaTeX source on its own lines (an equation block),
+    /// in display style: larger operators, limits above and below.
+    pub(super) fn render_display(&self, latex: &str) -> Option<Rc<RenderedEquation>> {
+        self.render_in_style(latex, true)
+    }
+
+    fn render_in_style(&self, latex: &str, display: bool) -> Option<Rc<RenderedEquation>> {
+        let key = (latex.to_string(), display);
+        if let Some(drawn) = self.drawn.borrow().get(&key) {
             return drawn.clone();
         }
-        let drawn = self.draw(latex).map(Rc::new);
-        self.drawn
-            .borrow_mut()
-            .insert(latex.to_string(), drawn.clone());
+        let drawn = self.draw(latex, display).map(Rc::new);
+        self.drawn.borrow_mut().insert(key, drawn.clone());
         drawn
     }
 
-    fn draw(&self, latex: &str) -> Option<RenderedEquation> {
+    fn draw(&self, latex: &str, display: bool) -> Option<RenderedEquation> {
         let font = self.font.as_ref()?;
-        let tree = layout(&parse(latex).ok()?, font, MathStyle::Text).ok()?;
+        let style = if display {
+            MathStyle::Display
+        } else {
+            MathStyle::Text
+        };
+        let tree = layout(&parse(latex).ok()?, font, style).ok()?;
         let options = SvgOptions {
             font_size_pt: Dim::from_i64(1),
             ..SvgOptions::default()
@@ -125,7 +145,7 @@ impl EquationRenderer {
             return None;
         }
         Some(RenderedEquation {
-            key: format!("equation:{latex}").into(),
+            key: format!("equation:{display}:{latex}").into(),
             svg: Arc::from(image.svg.into_bytes()),
             width_em,
             height_em,

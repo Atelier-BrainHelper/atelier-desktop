@@ -13,12 +13,9 @@ use gpui::{AnyElement, Context, MouseButton, SharedString, div, prelude::*, px};
 use super::Editor;
 use crate::theme;
 
-/// The notice a new window starts with: that the app closed unexpectedly
-/// last time, and where the log says why. `None` after a normal quit.
-pub(super) fn previous_crash_notice() -> Option<SharedString> {
-    if !crate::app_log::crashed_last_time() {
-        return None;
-    }
+/// The notice saying the app closed unexpectedly last time, and where the
+/// log says why.
+fn previous_crash_notice() -> SharedString {
     let place = crate::app_log::log_path().map_or_else(
         || "the log".to_string(),
         |path| {
@@ -30,13 +27,16 @@ pub(super) fn previous_crash_notice() -> Option<SharedString> {
             }
         },
     );
-    Some(
-        format!("Atelier closed unexpectedly last time. What happened is written in {place}.")
-            .into(),
-    )
+    format!("Atelier closed unexpectedly last time. What happened is written in {place}.").into()
 }
 
 impl Editor {
+    /// Says, in the notice bar, that the app closed unexpectedly last time
+    /// (`main` asks `app_log` once, then tells the window it opens).
+    pub fn report_previous_crash(&mut self) {
+        self.notice = Some(previous_crash_notice());
+    }
+
     /// Shows `message` in the notice bar, replacing the one shown, and
     /// writes it to the log. The caller redraws (`cx.notify()`), as after
     /// any change.
@@ -205,7 +205,6 @@ mod tests {
 
     #[gpui::test]
     fn a_window_after_a_crash_says_so(cx: &mut TestAppContext) {
-        crate::app_log::pretend_crashed_last_time();
         let mut workspace = atelier_core::Workspace::new();
         let page = workspace.create_page("Notes");
         let (editor, cx) = crate::editor::test_support::open_editor_on(
@@ -214,7 +213,7 @@ mod tests {
             page,
             atelier_core::Caret::new(0, 0),
         );
-        cx.run_until_parked();
+        editor.update(cx, |editor, _| editor.report_previous_crash());
         editor.read_with(cx, |editor, _| {
             let notice = editor.notice.clone().expect("a notice");
             assert!(notice.contains("closed unexpectedly"), "{notice}");

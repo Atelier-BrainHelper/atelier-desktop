@@ -92,14 +92,7 @@ pub fn log_path() -> Option<&'static Path> {
     LOG_PATH.get().map(PathBuf::as_path)
 }
 
-/// For the tests: as if the previous run had crashed.
-#[cfg(test)]
-pub fn pretend_crashed_last_time() {
-    CRASHED_LAST_TIME.store(true, Ordering::Relaxed);
-}
-
-/// Whether the app crashed last time it ran: `true` once, for the first
-/// window that asks.
+/// Whether the app crashed last time it ran: `true` once, for `main`.
 pub fn crashed_last_time() -> bool {
     CRASHED_LAST_TIME.swap(false, Ordering::Relaxed)
 }

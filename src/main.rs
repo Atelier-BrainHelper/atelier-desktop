@@ -155,6 +155,10 @@ fn open_editor_window(workspace: Workspace, start_page: DocumentId, cx: &mut App
             |_, cx| {
                 cx.new(|cx| {
                     let mut editor = Editor::new(workspace, start_page, cx);
+                    // Read once, here: only this window says it.
+                    if app_log::crashed_last_time() {
+                        editor.report_previous_crash();
+                    }
                     // Without a home folder, the app only keeps its default look.
                     if let Ok(preferences_file) = preferences::PreferencesFile::in_app_data_folder()
                     {
