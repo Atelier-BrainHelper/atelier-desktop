@@ -34,7 +34,7 @@ use super::icon_picker::chosen_icon;
 use super::{Editor, displayed_icon, displayed_title};
 use crate::theme;
 
-/// Height of the header and of each row, as in Notion.
+/// Height of the header and of each row.
 pub(super) const ROW_HEIGHT: f32 = 34.;
 
 /// Width of the gutter left of each row, holding its drag handle and its
@@ -136,19 +136,17 @@ const ADD_COLUMN_WIDTH: f32 = 40.;
 /// The full width of the table: its gutter, its shown columns and the "+"
 /// column. The editor uses it to stop the sideways scroll at the last
 /// column.
-pub(super) fn table_width<'database>(
-    shown_properties: impl IntoIterator<Item = &'database Property>,
-) -> Pixels {
-    shown_properties
+pub(super) fn table_width(column_widths: impl IntoIterator<Item = Pixels>) -> Pixels {
+    column_widths
         .into_iter()
-        .map(|property| column_width(&property.kind))
         .fold(px(GUTTER_WIDTH + ADD_COLUMN_WIDTH), |width, column| {
             width + column
         })
 }
 
-/// How wide a column is, by type: short values get narrow columns.
-fn column_width(kind: &PropertyType) -> Pixels {
+/// How wide a column is until it is resized, by type: short values get
+/// narrow columns.
+pub(super) fn default_column_width(kind: &PropertyType) -> Pixels {
     match kind {
         PropertyType::Title => px(280.),
         PropertyType::Checkbox => px(100.),
@@ -436,13 +434,51 @@ impl Editor {
                     && !menu.opened_from_view_menu
             })
         };
+        let shown_view = self.shown_view(database_id, database);
+        let view_id = shown_view.id;
         let cells: Vec<AnyElement> = database
-            .shown_properties(self.shown_view(database_id, database))
+            .shown_properties(shown_view)
             .enumerate()
             .map(|(column_index, property)| {
                 let property_id = property.id;
                 let has_menu = menu_on(Some(property_id));
-                table_cell(&property.kind)
+                let is_resized = self
+                    .column_resize
+                    .as_ref()
+                    .is_some_and(|resize| resize.is_on(property_id));
+                // The right edge: dragging it resizes the column.
+                let resize_edge = div()
+                    .id(("column-resize", column_index))
+                    .debug_selector(move || format!("column-resize-{column_index}"))
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right_0()
+                    .w(px(6.))
+                    .cursor(CursorStyle::ResizeLeftRight)
+                    .child(
+                        div()
+                            .ml_auto()
+                            .w(px(2.))
+                            .h_full()
+                            .when(is_resized, |line| line.bg(theme::accent()))
+                            .hover(|line| line.bg(theme::accent())),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |editor, event: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            window.focus(&editor.focus_handle, cx);
+                            editor.start_column_resize(
+                                database_id,
+                                view_id,
+                                property_id,
+                                event,
+                                cx,
+                            );
+                        }),
+                    );
+                table_cell(self.column_width_in(shown_view, property))
                     .id(("header-cell", column_index))
                     .relative()
                     .debug_selector(move || format!("header-cell-{column_index}"))
@@ -465,6 +501,7 @@ impl Editor {
                         editor.open_property_menu(database_id, property_id, cx);
                     }))
                     .when(has_menu, |cell| cell.child(self.render_menu_below(cx)))
+                    .child(resize_edge)
                     .into_any_element()
             })
             .collect();
@@ -555,15 +592,16 @@ impl Editor {
             return div().into_any_element();
         };
         let row_values = self.workspace.property_values(row_id);
+        let shown_view = self.shown_view(database_id, database);
         let cells: Vec<AnyElement> = database
-            .shown_properties(self.shown_view(database_id, database))
+            .shown_properties(shown_view)
             .enumerate()
             .map(|(column_index, property)| {
                 let value =
                     row_values.and_then(|values| database.visible_value(values, property.id));
                 let cell_number = row_index * MAX_COLUMNS + column_index;
                 self.render_cell(
-                    table_cell(&property.kind),
+                    table_cell(self.column_width_in(shown_view, property)),
                     cell_number,
                     row_id,
                     property,
@@ -919,9 +957,9 @@ impl Editor {
 }
 
 /// An empty cell of the width of its column, with a border on its right.
-fn table_cell(kind: &PropertyType) -> gpui::Div {
+fn table_cell(width: Pixels) -> gpui::Div {
     div()
-        .w(column_width(kind))
+        .w(width)
         .h(px(ROW_HEIGHT))
         .flex_none()
         .flex()

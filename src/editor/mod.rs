@@ -52,6 +52,7 @@
 //! - `cell_editing`: editing a database cell in place, and the keyboard
 //!   going to fields outside the page;
 //! - `property_menu`: the menu of a database property (its header);
+//! - `column_resize`: resizing a table's columns by their header's edge;
 //! - `view_menu`: the menu of a database view (its settings button);
 //! - `row_selection`: selecting a table's rows, and dragging them to
 //!   reorder them;
@@ -63,6 +64,7 @@ mod block_selection;
 mod caret_motion;
 mod cell_editing;
 mod code_edges;
+mod column_resize;
 mod cover_pattern;
 mod cover_picker;
 mod date_editor;
@@ -576,6 +578,8 @@ pub struct Editor {
     selected_rows: Vec<DocumentId>,
     /// Rows being dragged by their handle.
     row_drag: Option<row_selection::RowDrag>,
+    /// A table column whose edge is being dragged.
+    column_resize: Option<column_resize::ColumnResize>,
     /// Where the table's rows were drawn in the last frame, for the drag.
     table_row_bounds: row_selection::TableRowsBounds,
     /// For each block of the open page, whether it is hidden in a closed
@@ -768,6 +772,7 @@ impl Editor {
             shown_views: HashMap::new(),
             selected_rows: Vec::new(),
             row_drag: None,
+            column_resize: None,
             table_row_bounds: Rc::default(),
             hidden_blocks: Vec::new(),
             page_menu: None,
@@ -1502,6 +1507,7 @@ impl Editor {
         }
         if self.cancel_sidebar_drag(cx)
             || self.cancel_row_drag(cx)
+            || self.cancel_column_resize(cx)
             || self.close_cover_picker(cx)
             || self.cancel_cover_reposition(cx)
             || self.leave_sidebar_keyboard(cx)
@@ -2153,6 +2159,12 @@ impl Editor {
             }
             return;
         }
+        if self.column_resize.is_some() {
+            if button_is_held {
+                self.update_column_resize(event.position.x, cx);
+            }
+            return;
+        }
         if self.block_drag.is_some() {
             if event.pressed_button == Some(MouseButton::Left) {
                 self.update_block_drag(event.position, cx);
@@ -2193,6 +2205,7 @@ impl Editor {
         self.release_cover();
         self.finish_sidebar_drag(cx);
         self.finish_row_drag(cx);
+        self.finish_column_resize(cx);
         self.finish_block_drag(cx);
         self.finish_marquee(cx);
         let released_press = self.pending_marquee.take();
@@ -2302,9 +2315,6 @@ impl Editor {
         let Some(database_id) = self.open_database_id() else {
             return;
         };
-        let Some(database) = self.workspace.database(database_id) else {
-            return;
-        };
         let sideways = event.delta.pixel_delta(px(20.)).x;
         if sideways == px(0.) {
             return;
@@ -2312,8 +2322,8 @@ impl Editor {
         let visible_width = window.viewport_size().width
             - px(self.sidebar_motion.layout().page_left + theme::PAGE_INSET)
             - px(2. * theme::DATABASE_SIDE_PADDING);
-        let shown_columns = database.shown_properties(self.shown_view(database_id, database));
-        let hidden_width = (table::table_width(shown_columns) - visible_width).max(px(0.));
+        let hidden_width =
+            (table::table_width(self.shown_column_widths(database_id)) - visible_width).max(px(0.));
         self.table_scroll_x = (self.table_scroll_x - sideways).clamp(px(0.), hidden_width);
         cx.notify();
     }
