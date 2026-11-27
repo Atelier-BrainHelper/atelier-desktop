@@ -140,6 +140,10 @@ impl Editor {
         event: &MouseDownEvent,
         cx: &mut Context<Self>,
     ) {
+        // A sorted view decides the order (its handles are hidden anyway).
+        if self.shown_view_is_sorted() {
+            return;
+        }
         self.close_fields(cx);
         let rows = if self.is_row_selected(row) {
             self.selected_rows_in_order()

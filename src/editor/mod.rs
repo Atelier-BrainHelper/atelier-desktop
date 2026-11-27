@@ -97,6 +97,7 @@ mod text_menu;
 mod text_styles;
 mod trash;
 mod view_menu;
+mod view_sorts;
 mod workspace_name;
 
 use std::{
@@ -2339,12 +2340,13 @@ impl Editor {
         if let Some(database) = &page.database {
             items.push(ListItem::ViewTabs);
             items.push(ListItem::TableHeader);
-            items.extend(
-                database
-                    .rows()
-                    .iter()
-                    .map(|&row_id| ListItem::TableRow(row_id)),
-            );
+            // The rows in the shown view's order (its sorts).
+            let view = self.shown_view(page.id, database).id;
+            let rows = self
+                .workspace
+                .rows_in_view(page.id, view)
+                .unwrap_or_else(|_| database.rows().to_vec());
+            items.extend(rows.into_iter().map(ListItem::TableRow));
             items.push(ListItem::NewTableRow);
         }
         let backlink_count = self.backlink_count();

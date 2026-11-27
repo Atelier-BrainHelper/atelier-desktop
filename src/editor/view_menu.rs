@@ -3,7 +3,8 @@
 //!
 //! - **View settings**: "Layout type" (a table for now; gallery and board
 //!   come later), "Property visibility" (which columns this view shows),
-//!   then "Filter", "Sort" and "Conditional Colour", which don't work yet.
+//!   "Sort" (see `view_sorts`), then "Filter" and "Conditional Colour",
+//!   which don't work yet.
 //! - **Data source**: "Data Source" (not yet), "Edit properties" (the list
 //!   of properties; one opens its property menu), then "Lock Database"
 //!   (not yet).
@@ -59,6 +60,8 @@ enum ViewMenuPage {
     PropertyVisibility,
     /// Every property, each opening its property menu.
     EditProperties,
+    /// The view's sorts, and the properties it could also sort by.
+    Sort,
 }
 
 impl ViewMenu {
@@ -100,6 +103,15 @@ impl Editor {
             page: ViewMenuPage::Main,
         });
         cx.notify();
+    }
+
+    /// A click on a sort chip: opens the menu of the shown view on its
+    /// "Sort" page (or keeps it open there).
+    pub(super) fn open_view_sort_menu(&mut self, database_id: DocumentId, cx: &mut Context<Self>) {
+        if self.view_menu.is_none() {
+            self.toggle_view_menu(database_id, cx);
+        }
+        self.show_view_menu_page(ViewMenuPage::Sort, cx);
     }
 
     /// A right click on a view's tab: opens its small menu there.
@@ -307,6 +319,16 @@ impl Editor {
                 .on_click(cx.listener(|editor, _, _, cx| {
                     editor.show_view_menu_page(ViewMenuPage::EditProperties, cx)
                 }));
+                let sort = menu::button(
+                    "view-sort-page",
+                    "icons/arrow-up-down.svg",
+                    "Sort",
+                    Shortcut::Submenu,
+                )
+                .debug_selector(|| "view-sort-page".to_string())
+                .on_click(cx.listener(|editor, _, _, cx| {
+                    editor.show_view_menu_page(ViewMenuPage::Sort, cx)
+                }));
                 let name_field = menu.name.render(menu::name_box(), "View name");
                 let icon_square =
                     menu::icon_square("view-icon", view_icon(view, theme::MENU_ICON_SIZE))
@@ -349,11 +371,7 @@ impl Editor {
                                 "Filter",
                                 Shortcut::Submenu,
                             ))
-                            .child(menu::disabled_button(
-                                "icons/arrow-up-down.svg",
-                                "Sort",
-                                Shortcut::Submenu,
-                            ))
+                            .child(self.with_menu_hover(sort, hover_key(4), cx))
                             .child(menu::disabled_button(
                                 "icons/palette.svg",
                                 "Conditional Colour",
@@ -476,6 +494,11 @@ impl Editor {
                             .into_any_element()
                     });
                 panel.child(back_line).child(menu::group().children(lines))
+            }
+            ViewMenuPage::Sort => {
+                let back_line = self.view_menu_back_line("Sort", cx);
+                let sections = self.render_sort_page(menu.database, database, view, cx);
+                panel.child(back_line).children(sections)
             }
         };
         Some(menu::fade_in("view-menu-fade", panel).into_any_element())

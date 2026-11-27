@@ -19,6 +19,14 @@ const ICONS: &[(&str, &[u8])] = &[
         include_bytes!("../assets/icons/app-window.svg"),
     ),
     (
+        "icons/arrow-down.svg",
+        include_bytes!("../assets/icons/arrow-down.svg"),
+    ),
+    (
+        "icons/arrow-up.svg",
+        include_bytes!("../assets/icons/arrow-up.svg"),
+    ),
+    (
         "icons/arrow-up-down.svg",
         include_bytes!("../assets/icons/arrow-up-down.svg"),
     ),
@@ -235,6 +243,7 @@ const ICONS: &[(&str, &[u8])] = &[
         "icons/underline.svg",
         include_bytes!("../assets/icons/underline.svg"),
     ),
+    ("icons/x.svg", include_bytes!("../assets/icons/x.svg")),
 ];
 
 /// Every file shipped inside the app, with its path.

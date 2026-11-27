@@ -113,7 +113,7 @@ pub(super) fn view_icon(view: &View, size: f32) -> AnyElement {
 const PROPERTY_ICON_SIZE: f32 = 15.;
 
 /// An icon of `assets/icons/`, at `size`, colored by `text_color` later.
-fn ui_icon(icon_path: &'static str, size: f32) -> gpui::Svg {
+pub(super) fn ui_icon(icon_path: &'static str, size: f32) -> gpui::Svg {
     svg().path(icon_path).size(px(size)).flex_none()
 }
 
@@ -287,7 +287,9 @@ impl Editor {
         let Some(database) = self.workspace.database(database_id) else {
             return div().into_any_element();
         };
-        let shown_view_id = self.shown_view(database_id, database).id;
+        let shown_view = self.shown_view(database_id, database);
+        let shown_view_id = shown_view.id;
+        let sort_chips = self.render_sort_chips(database_id, database, shown_view, cx);
         let tabs: Vec<AnyElement> = database
             .views()
             .iter()
@@ -395,8 +397,7 @@ impl Editor {
                 editor.add_table_row(cx);
             }));
         let selected_count = self.selected_rows_in_order().len();
-        div()
-            .mt(px(24.))
+        let bar = div()
             .flex()
             .flex_row()
             .items_center()
@@ -413,7 +414,14 @@ impl Editor {
             .child(div().flex_1())
             .child(settings_button)
             .child(div().w(px(8.)))
-            .child(new_row_button)
+            .child(new_row_button);
+        // The view's sorts, as chips under the tabs.
+        div()
+            .mt(px(24.))
+            .flex()
+            .flex_col()
+            .child(bar)
+            .children(sort_chips)
             .into_any_element()
     }
 
@@ -613,34 +621,41 @@ impl Editor {
 
         let is_selected = self.is_row_selected(row_id);
         let any_selected = !self.selected_rows.is_empty();
-        let handle = div()
-            .id(("row-handle", row_index))
-            .debug_selector(move || format!("row-handle-{row_index}"))
-            .w(px(18.))
-            .h(px(24.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(4.))
-            .opacity(0.)
-            .group_hover("table-row", |style| style.opacity(1.))
-            .hover(|style| style.bg(theme::hover()))
-            .cursor(CursorStyle::OpenHand)
-            .child(
-                svg()
-                    .path("icons/drag-handle.svg")
-                    .w(px(theme::DRAG_HANDLE_DOTS_WIDTH))
-                    .h(px(theme::DRAG_HANDLE_DOTS_HEIGHT))
-                    .text_color(theme::drag_handle_dots()),
-            )
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |editor, event: &MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    window.focus(&editor.focus_handle, cx);
-                    editor.start_row_drag(row_id, event, cx);
-                }),
-            );
+        // A sorted view decides the order: no handle to drag the rows.
+        let handle_slot = div().w(px(18.)).h(px(24.)).flex_none();
+        let handle = if !shown_view.sorts.is_empty() {
+            handle_slot.into_any_element()
+        } else {
+            div()
+                .id(("row-handle", row_index))
+                .debug_selector(move || format!("row-handle-{row_index}"))
+                .w(px(18.))
+                .h(px(24.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.))
+                .opacity(0.)
+                .group_hover("table-row", |style| style.opacity(1.))
+                .hover(|style| style.bg(theme::hover()))
+                .cursor(CursorStyle::OpenHand)
+                .child(
+                    svg()
+                        .path("icons/drag-handle.svg")
+                        .w(px(theme::DRAG_HANDLE_DOTS_WIDTH))
+                        .h(px(theme::DRAG_HANDLE_DOTS_HEIGHT))
+                        .text_color(theme::drag_handle_dots()),
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |editor, event: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        window.focus(&editor.focus_handle, cx);
+                        editor.start_row_drag(row_id, event, cx);
+                    }),
+                )
+                .into_any_element()
+        };
         let selection_box = div()
             .id(("row-box", row_index))
             .debug_selector(move || format!("row-box-{row_index}"))

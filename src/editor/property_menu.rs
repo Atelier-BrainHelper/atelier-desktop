@@ -16,7 +16,7 @@ use std::mem::discriminant;
 
 use atelier_core::{
     Currency, DocumentId, EditKind, NumberFormat, NumberStyle, PropertyId, PropertyType,
-    SelectOption, StatusGroup, StatusOption,
+    SelectOption, SortDirection, StatusGroup, StatusOption,
 };
 use gpui::{AnyElement, ClipboardItem, Context, SharedString, div, prelude::*, px};
 
@@ -26,6 +26,7 @@ use super::icon_picker::IconTarget;
 use super::menu::{self, Shortcut};
 use super::table::{option_pill, property_icon, property_icon_of};
 use super::text_field::TextField;
+use super::view_sorts::{direction_icon, is_sortable, sort_direction_of};
 use crate::theme;
 
 /// The open property menu.
@@ -224,7 +225,7 @@ impl Editor {
     }
 
     /// The database and property of the open menu.
-    fn menu_target(&self) -> Option<(DocumentId, PropertyId)> {
+    pub(super) fn menu_target(&self) -> Option<(DocumentId, PropertyId)> {
         let menu = self.property_menu.as_ref()?;
         Some((menu.database, menu.property?))
     }
@@ -566,7 +567,43 @@ impl Editor {
             type_group = type_group.child(self.with_menu_hover(change_type, hover_key(1), cx));
         }
 
-        let mut view_group = menu::group().child(menu::disabled_button(
+        let mut view_group = menu::group();
+        if is_sortable(&definition.kind) {
+            let current_sort = self
+                .workspace
+                .database(menu.database)
+                .map(|database| self.shown_view(menu.database, database))
+                .and_then(|view| sort_direction_of(view, definition.id));
+            for (line, direction, id, label) in [
+                (
+                    6,
+                    SortDirection::Ascending,
+                    "sort-ascending",
+                    "Sort ascending",
+                ),
+                (
+                    7,
+                    SortDirection::Descending,
+                    "sort-descending",
+                    "Sort descending",
+                ),
+            ] {
+                // A tick on the direction the view sorts by now; choosing it
+                // again stops sorting.
+                let tick = if current_sort == Some(direction) {
+                    Shortcut::Hint("✓")
+                } else {
+                    Shortcut::None
+                };
+                let button = menu::button(id, direction_icon(direction), label, tick)
+                    .debug_selector(move || id.to_string())
+                    .on_click(cx.listener(move |editor, _, _, cx| {
+                        editor.sort_from_property_menu(direction, cx)
+                    }));
+                view_group = view_group.child(self.with_menu_hover(button, hover_key(line), cx));
+            }
+        }
+        view_group = view_group.child(menu::disabled_button(
             "icons/filter.svg",
             "Filter",
             Shortcut::None,

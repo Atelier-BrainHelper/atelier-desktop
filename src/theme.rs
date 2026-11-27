@@ -141,6 +141,12 @@ pub fn cover_drop_target() -> Hsla {
     accent().opacity(0.1)
 }
 
+/// Background of a chip showing a setting the shown view applies (a sort,
+/// later a filter), under the view tabs.
+pub fn active_view_setting() -> Hsla {
+    accent().opacity(0.1)
+}
+
 /// Background of a table row selected with its box.
 pub fn selected_row() -> Hsla {
     accent().opacity(0.08)
