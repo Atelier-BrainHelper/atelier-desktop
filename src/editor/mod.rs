@@ -3131,6 +3131,7 @@ impl Editor {
             | BlockKind::Divider
             | BlockKind::Page { .. }
             | BlockKind::Database { .. }
+            | BlockKind::Image { .. }
             | BlockKind::Code => None,
         }
     }
@@ -3388,7 +3389,10 @@ fn placeholder(kind: BlockKind, has_caret: bool) -> &'static str {
         BlockKind::Quote => "Quote",
         BlockKind::Callout => "Type something…",
         BlockKind::Code => "Code",
-        BlockKind::Divider | BlockKind::Page { .. } | BlockKind::Database { .. } => "",
+        BlockKind::Divider
+        | BlockKind::Page { .. }
+        | BlockKind::Database { .. }
+        | BlockKind::Image { .. } => "",
     }
 }
 
