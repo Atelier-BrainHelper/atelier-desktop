@@ -72,6 +72,7 @@ mod emoji_colors;
 mod equation_editor;
 mod hover_trail;
 mod icon_picker;
+mod inline_database;
 mod inline_objects;
 mod link_editor;
 mod material;
@@ -386,8 +387,10 @@ enum SlashMenuItem {
     Block(BlockKind),
     /// Create a sub-page here and open it.
     NewPage,
-    /// Create a database here (as a sub-page) and open it.
+    /// Create a database here, shown as a link, and open it.
     NewDatabase,
+    /// Create a database here, shown in the page itself.
+    NewInlineDatabase,
 }
 
 impl SlashMenuItem {
@@ -399,7 +402,8 @@ impl SlashMenuItem {
             .map(SlashMenuItem::Block)
             .collect();
         items.insert(1, SlashMenuItem::NewPage);
-        items.insert(2, SlashMenuItem::NewDatabase);
+        items.insert(2, SlashMenuItem::NewInlineDatabase);
+        items.insert(3, SlashMenuItem::NewDatabase);
         items
     }
 
@@ -407,7 +411,8 @@ impl SlashMenuItem {
         match self {
             SlashMenuItem::Block(kind) => kind.label(),
             SlashMenuItem::NewPage => "Page",
-            SlashMenuItem::NewDatabase => "Database",
+            SlashMenuItem::NewDatabase => "Database – Full page",
+            SlashMenuItem::NewInlineDatabase => "Database – Inline",
         }
     }
 
@@ -415,7 +420,8 @@ impl SlashMenuItem {
         match self {
             SlashMenuItem::Block(kind) => kind.keywords(),
             SlashMenuItem::NewPage => "page subpage document",
-            SlashMenuItem::NewDatabase => "database table collection",
+            SlashMenuItem::NewDatabase => "database table collection page",
+            SlashMenuItem::NewInlineDatabase => "database table collection inline",
         }
     }
 
@@ -423,7 +429,9 @@ impl SlashMenuItem {
     fn shortcut_hint(self) -> &'static str {
         match self {
             SlashMenuItem::Block(kind) => kind.markdown_shortcut().unwrap_or_default(),
-            SlashMenuItem::NewPage | SlashMenuItem::NewDatabase => "",
+            SlashMenuItem::NewPage
+            | SlashMenuItem::NewDatabase
+            | SlashMenuItem::NewInlineDatabase => "",
         }
     }
 }
@@ -2031,6 +2039,9 @@ impl Editor {
             SlashMenuItem::Block(kind) => kind,
             SlashMenuItem::NewPage => return self.create_sub_page(block_index, cx),
             SlashMenuItem::NewDatabase => return self.create_sub_database(block_index, cx),
+            SlashMenuItem::NewInlineDatabase => {
+                return self.create_inline_database(block_index, cx);
+            }
         };
         let caret_after_change = self.edit_page(|page| {
             if page.blocks[block_index].text.is_empty() {
@@ -2275,6 +2286,19 @@ impl Editor {
         if self.workspace.info(page_id).map(|info| info.kind) == Some(DocumentKind::Database) {
             self.workspace.open_database(page_id);
         }
+        // So do the databases shown inside the page.
+        let inline_databases: Vec<DocumentId> = self
+            .page()
+            .blocks
+            .iter()
+            .filter_map(|block| match block.kind {
+                BlockKind::Database { database } => Some(database),
+                _ => None,
+            })
+            .collect();
+        for database_id in inline_databases {
+            self.workspace.open_database(database_id);
+        }
         let new_items = self.list_items();
         let open_header = (self.page().icon.clone(), self.page().cover);
         let icon_changed = open_header != self.listed_header;
@@ -2349,22 +2373,10 @@ impl Editor {
             .iter()
             .map(|block| ListItem::Block(block.id))
             .collect();
-        if let Some(database) = &page.database {
+        if page.database.is_some() {
             items.push(ListItem::ViewTabs(page.id));
             items.push(ListItem::TableHeader(page.id));
-            // The rows the shown view shows, in its order; while a filter's
-            // text is being typed, as that text filters them.
-            let rows = match self.filter_draft_view(page.id) {
-                Some(draft) => self
-                    .workspace
-                    .rows_shown_by(page.id, &draft, CalendarDate::today()),
-                None => {
-                    let view = self.shown_view(page.id, database).id;
-                    self.workspace
-                        .rows_in_view(page.id, view, CalendarDate::today())
-                }
-            }
-            .unwrap_or_else(|_| database.rows().to_vec());
+            let rows = self.shown_rows(page.id);
             items.extend(
                 rows.into_iter()
                     .enumerate()
@@ -2723,6 +2735,9 @@ impl Editor {
 
         if let BlockKind::Page { page: sub_page } = kind {
             return self.render_page_block(block_index, sub_page, cx);
+        }
+        if let BlockKind::Database { database } = kind {
+            return self.render_inline_database(block_index, database, cx);
         }
         if kind == BlockKind::Divider {
             return div()

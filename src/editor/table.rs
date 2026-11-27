@@ -42,7 +42,7 @@ pub(super) const ROW_HEIGHT: f32 = 34.;
 
 /// Width of the gutter left of each row, holding its drag handle and its
 /// selection box.
-const GUTTER_WIDTH: f32 = 48.;
+pub(super) const GUTTER_WIDTH: f32 = 48.;
 
 /// Side of the selection box left of a row, and of the header's.
 const ROW_BOX_SIZE: f32 = 16.;

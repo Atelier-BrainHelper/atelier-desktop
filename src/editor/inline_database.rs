@@ -1,0 +1,311 @@
+//! A database shown inside a page (`BlockKind::Database`, ADR 0008): its
+//! title (a link opening it in full page), then its view tabs, its header,
+//! its rows and "+ New page", as in its own page.
+//!
+//! The whole table is drawn **inside the block's item** of the page's list:
+//! the list's items stay one per block, which block selection, block drag,
+//! toggles and the cursor rely on. Its rows are therefore all drawn, not
+//! only the visible ones, so a page shows at most [`INLINE_ROW_LIMIT`] of
+//! them; past that, a line opens the database in full page, where long
+//! tables scroll smoothly.
+//!
+//! The views are the database's own: a sort chosen here shows in full page
+//! too. The table scrolls sideways when it is wider than the page, each
+//! inline table on its own.
+
+use atelier_core::{BlockKind, CalendarDate, DatabaseDisplay, DocumentId, PropertyType};
+use gpui::{AnyElement, Context, CursorStyle, MouseButton, ScrollEvent, div, prelude::*, px};
+
+use super::Editor;
+use super::table::{self, ui_icon};
+use crate::theme;
+
+/// The most rows a database shows inside a page.
+pub(super) const INLINE_ROW_LIMIT: usize = 50;
+
+impl Editor {
+    /// The rows a database's shown view shows, in its order; while a
+    /// filter's text is being typed for it, as that text filters them.
+    pub(super) fn shown_rows(&self, database_id: DocumentId) -> Vec<DocumentId> {
+        let today = CalendarDate::today();
+        let Some(database) = self.workspace.database(database_id) else {
+            return Vec::new();
+        };
+        match self.filter_draft_view(database_id) {
+            Some(draft) => self.workspace.rows_shown_by(database_id, &draft, today),
+            None => {
+                let view = self.shown_view(database_id, database).id;
+                self.workspace.rows_in_view(database_id, view, today)
+            }
+        }
+        .unwrap_or_else(|_| database.rows().to_vec())
+    }
+
+    /// `/` "Database – Inline": creates an empty database shown at
+    /// `block_index` of the open page, with a "Tags" column as Notion does,
+    /// and puts the cursor in the text block right below it (adding an
+    /// empty paragraph if there is none). The page stays open.
+    pub(super) fn create_inline_database(&mut self, block_index: usize, cx: &mut Context<Self>) {
+        let parent_id = self.history.current_page();
+        let Some(database_id) =
+            self.workspace
+                .create_sub_database(parent_id, block_index, "", DatabaseDisplay::Inline)
+        else {
+            return;
+        };
+        if let Err(error) = self.workspace.add_property(
+            database_id,
+            "Tags",
+            PropertyType::MultiSelect {
+                options: Vec::new(),
+            },
+        ) {
+            self.show_notice(error.to_string());
+        }
+        let caret = self.edit_page(|page| {
+            let database_block = page.blocks.iter().position(|block| {
+                block.kind
+                    == BlockKind::Database {
+                        database: database_id,
+                    }
+            })?;
+            match page.blocks.get(database_block + 1) {
+                Some(next) if next.kind.has_text() => {
+                    Some(atelier_core::Caret::new(database_block + 1, 0))
+                }
+                _ => page.insert_block_after(database_block, BlockKind::Paragraph),
+            }
+        });
+        if let Some(caret) = caret {
+            self.set_caret(caret, cx);
+        }
+        cx.notify();
+    }
+
+    /// Scrolls an inline table sideways (trackpad, or Shift with a mouse
+    /// wheel), from its first column to its last.
+    fn scroll_inline_table(
+        &mut self,
+        database_id: DocumentId,
+        event: &ScrollEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let sideways = event.delta.pixel_delta(px(20.)).x;
+        if sideways == px(0.) {
+            return;
+        }
+        let hidden_width = (table::table_width(self.shown_column_widths(database_id))
+            - px(theme::PAGE_WIDTH))
+        .max(px(0.));
+        let scroll_x = (self.table_scroll_x(database_id) - sideways).clamp(px(0.), hidden_width);
+        self.table_scroll_x.insert(database_id, scroll_x);
+        cx.notify();
+    }
+
+    /// A database block: its title, a link opening it in full page, then
+    /// its table.
+    pub(super) fn render_inline_database(
+        &self,
+        block_index: usize,
+        database_id: DocumentId,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let title = self.render_page_block(block_index, database_id, cx);
+        if self.workspace.database(database_id).is_none() {
+            // Not loaded yet (the next frame loads it): the title alone.
+            return title;
+        }
+        let rows = self.shown_rows(database_id);
+        let hidden_row_count = rows.len().saturating_sub(INLINE_ROW_LIMIT);
+        let row_elements: Vec<AnyElement> = rows
+            .iter()
+            .take(INLINE_ROW_LIMIT)
+            .enumerate()
+            .map(|(index, &row)| self.render_table_row(database_id, index, row, cx))
+            .collect();
+        let more_rows = (hidden_row_count > 0).then(|| {
+            div()
+                .id(("inline-database-more", block_index))
+                .debug_selector(move || format!("inline-database-more-{block_index}"))
+                .h(px(32.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(8.))
+                .text_size(px(14.))
+                .text_color(theme::text_muted())
+                .cursor(CursorStyle::PointingHand)
+                .hover(|style| style.bg(theme::hover()))
+                .child(ui_icon("icons/table.svg", 16.).text_color(theme::text_muted()))
+                .child(format!(
+                    "{hidden_row_count} more rows: open the database to see them all"
+                ))
+                .on_click(cx.listener(move |editor, _, _, cx| {
+                    editor.open_page(database_id, cx);
+                }))
+        });
+        let table = div()
+            .debug_selector(move || format!("inline-database-{block_index}"))
+            .relative()
+            .left(-self.table_scroll_x(database_id))
+            // The rows' handles and boxes sit in the margin left of the
+            // table, as in full page.
+            .flex()
+            .flex_col()
+            .child(self.render_view_tabs(database_id, cx))
+            .child(self.render_table_header(database_id, cx))
+            .children(row_elements)
+            .child(self.render_new_table_row(database_id, cx))
+            .children(more_rows);
+        div()
+            .flex()
+            .flex_col()
+            .child(title)
+            .child(
+                div()
+                    .id(("inline-table", block_index))
+                    .pb(px(8.))
+                    // Room for the rows' handles and boxes, left of the
+                    // table: they stay visible while it is scrolled.
+                    .pl(px(table::GUTTER_WIDTH))
+                    .ml(px(-table::GUTTER_WIDTH))
+                    .overflow_x_hidden()
+                    // The table's own controls take presses: they never move
+                    // the cursor or start a selection rectangle.
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_scroll(cx.listener(move |editor, event, _, cx| {
+                        editor.scroll_inline_table(database_id, event, cx)
+                    }))
+                    .child(table),
+            )
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use atelier_core::{Caret, Workspace};
+    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+
+    use super::*;
+    use crate::editor::test_support::open_editor_on;
+
+    fn click(selector: &'static str, cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is drawn"));
+        cx.simulate_click(bounds.center(), Modifiers::none());
+    }
+
+    fn is_drawn(selector: &'static str, cx: &mut VisualTestContext) -> bool {
+        cx.run_until_parked();
+        cx.debug_bounds(selector).is_some()
+    }
+
+    /// A "Notes" page with an inline "Books" database (its second block)
+    /// holding `row_count` rows, then a paragraph.
+    fn notes_with_books(row_count: usize) -> (Workspace, DocumentId, DocumentId) {
+        let mut workspace = Workspace::new();
+        let notes = workspace.create_page("Notes");
+        let books = workspace
+            .create_sub_database(notes, 1, "Books", DatabaseDisplay::Inline)
+            .unwrap();
+        for number in 0..row_count {
+            workspace
+                .add_database_row(books, format!("Book {number}"))
+                .unwrap();
+        }
+        (workspace, notes, books)
+    }
+
+    #[gpui::test]
+    fn an_inline_database_shows_its_table_in_the_page(cx: &mut TestAppContext) {
+        let (workspace, notes, books) = notes_with_books(2);
+        let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        assert!(is_drawn("inline-database-1", cx));
+        assert!(is_drawn("view-settings", cx));
+        assert!(is_drawn("row-box-1", cx));
+        // "+ New page" adds a row to that database, without leaving the page.
+        click("table-new-row", cx);
+        cx.simulate_input("Emma");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.history.current_page(), notes);
+            assert_eq!(editor.workspace.database(books).unwrap().rows().len(), 3);
+        });
+    }
+
+    #[gpui::test]
+    fn only_the_first_rows_are_shown_and_a_line_opens_the_rest(cx: &mut TestAppContext) {
+        let (workspace, notes, books) = notes_with_books(INLINE_ROW_LIMIT + 3);
+        let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        cx.simulate_resize(gpui::size(px(1200.), px(20000.)));
+        assert!(is_drawn("row-box-49", cx));
+        assert!(!is_drawn("row-box-50", cx));
+        click("inline-database-more-1", cx);
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.history.current_page(), books);
+        });
+    }
+
+    #[gpui::test]
+    fn the_slash_menu_creates_an_inline_database_and_stays_on_the_page(cx: &mut TestAppContext) {
+        let mut workspace = Workspace::new();
+        let notes = workspace.create_page("Notes");
+        // The cursor at the end of the title: Enter opens a paragraph.
+        let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, "Notes".len()));
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("/");
+        cx.simulate_input("inline");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.history.current_page(), notes);
+            let page = editor.workspace.page(notes).unwrap();
+            let BlockKind::Database { database } = page.blocks[1].kind else {
+                panic!(
+                    "the second block is an inline database: {:?}",
+                    page.blocks[1].kind
+                );
+            };
+            let names: Vec<&str> = editor
+                .workspace
+                .database(database)
+                .unwrap()
+                .properties()
+                .iter()
+                .map(|property| property.name.as_str())
+                .collect();
+            assert_eq!(names, ["Name", "Tags"]);
+            // The cursor waits in the paragraph below.
+            assert_eq!(editor.caret, Caret::new(2, 0));
+            assert!(page.blocks[2].kind.has_text());
+        });
+        cx.simulate_keystrokes("secondary-z");
+        editor.read_with(cx, |editor, _| {
+            let page = editor.workspace.page(notes).unwrap();
+            assert!(
+                page.blocks
+                    .iter()
+                    .all(|block| block.kind.linked_page().is_none())
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn a_click_on_the_title_opens_the_database(cx: &mut TestAppContext) {
+        let (workspace, notes, books) = notes_with_books(1);
+        let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        cx.run_until_parked();
+        let title = cx.debug_bounds("inline-database-1").unwrap();
+        // The title line sits above the table.
+        let title_point = gpui::point(title.left() + px(60.), title.top() - px(20.));
+        cx.simulate_click(title_point, Modifiers::none());
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.history.current_page(), books);
+        });
+    }
+}

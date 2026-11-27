@@ -447,6 +447,10 @@ impl Editor {
         {
             return false;
         }
+        // An inline table's own controls take its presses.
+        if matches!(block.kind, BlockKind::Database { .. }) {
+            return false;
+        }
         if matches!(block.kind, BlockKind::Page { .. }) {
             return self
                 .page_link_smudges
