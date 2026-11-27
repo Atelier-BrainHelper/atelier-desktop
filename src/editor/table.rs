@@ -267,7 +267,11 @@ impl Editor {
     /// Gives a row just added the values the shown view's filters ask for
     /// (see `Database::values_for_new_row`), so the view doesn't hide it
     /// right away. Part of the row's undo step.
-    fn give_new_row_its_filter_values(&mut self, database_id: DocumentId, row_id: DocumentId) {
+    pub(super) fn give_new_row_its_filter_values(
+        &mut self,
+        database_id: DocumentId,
+        row_id: DocumentId,
+    ) {
         let Some(database) = self.workspace.database(database_id) else {
             return;
         };

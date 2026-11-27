@@ -69,6 +69,9 @@ pub(super) enum ViewMenuPage {
     Filters,
     /// One filter, by its position: its condition and what it looks for.
     FilterEdit(usize),
+    /// A board's select and status properties, one of which makes its
+    /// columns.
+    GroupBy,
 }
 
 impl ViewMenu {
@@ -99,7 +102,11 @@ const LAYOUTS: [(&str, &str, Option<ViewLayout>); 3] = [
         "icons/layout-grid.svg",
         Some(ViewLayout::Gallery),
     ),
-    ("Board", "icons/square-kanban.svg", None),
+    (
+        "Board",
+        "icons/square-kanban.svg",
+        Some(ViewLayout::Board { group_by: None }),
+    ),
 ];
 
 impl Editor {
@@ -133,6 +140,38 @@ impl Editor {
             self.toggle_view_menu(database_id, cx);
         }
         self.show_view_menu_page(ViewMenuPage::Sort, cx);
+    }
+
+    /// The button of a board grouping by nothing: opens the shown view's
+    /// menu on its "Group by" page.
+    pub(super) fn open_view_group_by_menu(
+        &mut self,
+        database_id: DocumentId,
+        cx: &mut Context<Self>,
+    ) {
+        if self.view_menu.is_none() {
+            self.toggle_view_menu(database_id, cx);
+        }
+        self.show_view_menu_page(ViewMenuPage::GroupBy, cx);
+    }
+
+    /// "Group by": makes a board's columns from another property, as one
+    /// undo step, then shows the menu's first page.
+    fn set_board_group_by(
+        &mut self,
+        database_id: DocumentId,
+        view_id: ViewId,
+        property: PropertyId,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_undo_step(EditKind::Other);
+        if let Err(error) = self.workspace.edit_database(database_id, |database, _| {
+            database.set_board_group_by(view_id, Some(property))
+        }) {
+            self.show_notice(error.to_string());
+        }
+        self.table_scroll_x.remove(&database_id);
+        self.show_view_menu_page(ViewMenuPage::Main, cx);
     }
 
     /// A right click on a view's tab: opens its small menu there.
@@ -275,7 +314,11 @@ impl Editor {
             .database(database_id)
             .and_then(|database| database.view(view_id))
             .map(|view| view.layout);
-        if current_layout != Some(layout) {
+        // The same layout keeps its settings (a board keeps its grouping).
+        let is_same_layout = current_layout.is_some_and(|current| {
+            std::mem::discriminant(&current) == std::mem::discriminant(&layout)
+        });
+        if !is_same_layout {
             self.start_undo_step(EditKind::Other);
             if let Err(error) = self.workspace.edit_database(database_id, |database, _| {
                 database.set_view_layout(view_id, layout)
@@ -325,6 +368,28 @@ impl Editor {
                 .on_click(cx.listener(|editor, _, _, cx| {
                     editor.show_view_menu_page(ViewMenuPage::LayoutType, cx)
                 }));
+                // A board's grouping, right under its layout.
+                let group_by_name = match view.layout {
+                    ViewLayout::Board { group_by } => Some(
+                        group_by
+                            .and_then(|property| database.property(property))
+                            .map_or("None".to_string(), |property| property.name.clone()),
+                    ),
+                    _ => None,
+                };
+                let group_by_line = group_by_name.map(|name| {
+                    let line = menu::button(
+                        "view-group-by",
+                        "icons/square-kanban.svg",
+                        format!("Group by: {name}"),
+                        Shortcut::Submenu,
+                    )
+                    .debug_selector(|| "view-group-by".to_string())
+                    .on_click(cx.listener(|editor, _, _, cx| {
+                        editor.show_view_menu_page(ViewMenuPage::GroupBy, cx)
+                    }));
+                    self.with_menu_hover(line, hover_key(6), cx)
+                });
                 let property_visibility = menu::button(
                     "view-property-visibility",
                     "icons/eye.svg",
@@ -401,6 +466,7 @@ impl Editor {
                     .child(
                         menu::group()
                             .child(self.with_menu_hover(layout_type, hover_key(0), cx))
+                            .children(group_by_line)
                             .child(self.with_menu_hover(property_visibility, hover_key(1), cx))
                             .child(self.with_menu_hover(filter, hover_key(5), cx))
                             .child(self.with_menu_hover(sort, hover_key(4), cx))
@@ -439,7 +505,9 @@ impl Editor {
                     .enumerate()
                     .map(|(index, &(label, icon, layout))| match layout {
                         Some(layout) => {
-                            let tick = if layout == view.layout {
+                            let is_shown_layout = std::mem::discriminant(&layout)
+                                == std::mem::discriminant(&view.layout);
+                            let tick = if is_shown_layout {
                                 Shortcut::Hint("✓")
                             } else {
                                 Shortcut::None
@@ -534,6 +602,41 @@ impl Editor {
                 let back_line = self.view_menu_back_line("Sort", cx);
                 let sections = self.render_sort_page(menu.database, database, view, cx);
                 panel.child(back_line).children(sections)
+            }
+            ViewMenuPage::GroupBy => {
+                let back_line = self.view_menu_back_line("Group by", cx);
+                let current = match view.layout {
+                    ViewLayout::Board { group_by } => group_by,
+                    _ => None,
+                };
+                let database_id = menu.database;
+                let view_id = view.id;
+                let lines = database
+                    .properties()
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, property)| atelier_core::can_group_by(&property.kind))
+                    .map(|(index, property)| {
+                        let property_id = property.id;
+                        let tick = if current == Some(property_id) {
+                            Shortcut::Hint("✓")
+                        } else {
+                            Shortcut::None
+                        };
+                        let line = menu::button_with_icon(
+                            ("view-group-by-property", index),
+                            property_icon_of(property, theme::MENU_ICON_SIZE),
+                            property.name.clone(),
+                            tick,
+                        )
+                        .debug_selector(move || format!("view-group-by-{index}"))
+                        .on_click(cx.listener(move |editor, _, _, cx| {
+                            editor.set_board_group_by(database_id, view_id, property_id, cx)
+                        }));
+                        self.with_menu_hover(line, hover_key(100 + index), cx)
+                            .into_any_element()
+                    });
+                panel.child(back_line).child(menu::group().children(lines))
             }
             ViewMenuPage::Filters => {
                 let back_line = self.view_menu_back_line("Filter", cx);

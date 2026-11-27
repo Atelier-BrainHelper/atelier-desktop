@@ -61,6 +61,7 @@
 mod block_drag;
 mod block_menu;
 mod block_selection;
+mod board;
 mod caret_motion;
 mod cell_editing;
 mod code_edges;
@@ -462,6 +463,13 @@ enum ListItem {
     Gallery {
         database: DocumentId,
         card_count: usize,
+    },
+    /// A database's board, with a fingerprint of how many cards each
+    /// column has (so the list measures it again when a card comes or
+    /// goes, or changes column).
+    Board {
+        database: DocumentId,
+        columns_fingerprint: u64,
     },
     /// The pages mentioning the open page, with how many there are (so the
     /// list measures it again when that changes).
@@ -2369,8 +2377,7 @@ impl Editor {
         let visible_width = window.viewport_size().width
             - px(self.sidebar_motion.layout().page_left + theme::PAGE_INSET)
             - px(2. * theme::DATABASE_SIDE_PADDING);
-        let hidden_width =
-            (table::table_width(self.shown_column_widths(database_id)) - visible_width).max(px(0.));
+        let hidden_width = (self.sideways_content_width(database_id) - visible_width).max(px(0.));
         let scroll_x = (self.table_scroll_x(database_id) - sideways).clamp(px(0.), hidden_width);
         self.table_scroll_x.insert(database_id, scroll_x);
         cx.notify();
@@ -2389,6 +2396,12 @@ impl Editor {
             items.push(ListItem::Gallery {
                 database: page.id,
                 card_count: self.shown_rows(page.id).len(),
+            });
+        } else if page.database.is_some() && self.shows_board(page.id) {
+            items.push(ListItem::ViewTabs(page.id));
+            items.push(ListItem::Board {
+                database: page.id,
+                columns_fingerprint: self.board_fingerprint(page.id),
             });
         } else if page.database.is_some() {
             items.push(ListItem::ViewTabs(page.id));
@@ -2573,6 +2586,7 @@ impl Editor {
                 Some(&ListItem::Gallery { database, .. }) => {
                     self.render_gallery(database, None, cx)
                 }
+                Some(&ListItem::Board { database, .. }) => self.render_board(database, None, cx),
                 Some(ListItem::Backlinks(_)) => self
                     .render_backlinks(cx)
                     .unwrap_or_else(|| div().into_any_element()),

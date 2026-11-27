@@ -11,9 +11,11 @@
 //! up to a few hundred of them.
 
 use atelier_core::{
-    CalendarDate, DocumentId, Property, PropertyType, PropertyValue, SelectOptionId,
+    CalendarDate, Database, DocumentId, Property, PropertyType, PropertyValue, SelectOptionId,
 };
-use gpui::{AnyElement, Context, CursorStyle, FontWeight, div, prelude::*, px};
+use gpui::{
+    AnyElement, Context, CursorStyle, Div, ElementId, FontWeight, Stateful, div, prelude::*, px,
+};
 
 use super::table::{checkbox, find_option, option_pill, ui_icon};
 use super::{Editor, displayed_icon, displayed_title};
@@ -80,6 +82,57 @@ fn value_preview(property: &Property, value: Option<&PropertyValue>) -> Option<A
 }
 
 impl Editor {
+    /// A row's card: its page's icon and title, then the non-empty values
+    /// of `shown_properties`. A click opens the page. Its width is the
+    /// caller's: a gallery's or a board column's.
+    pub(super) fn render_row_card(
+        &self,
+        database: &Database,
+        shown_properties: &[&Property],
+        row: DocumentId,
+        id: impl Into<ElementId>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let info = self.workspace.info(row);
+        let title = displayed_title(info.map_or("", |info| info.title.as_str())).to_string();
+        let values = self.workspace.property_values(row);
+        let previews: Vec<AnyElement> = shown_properties
+            .iter()
+            .filter_map(|property| {
+                let value = values.and_then(|values| database.visible_value(values, property.id));
+                value_preview(property, value)
+            })
+            .collect();
+        card(id)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(div().flex_none().child(displayed_icon(info)))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(title),
+                    ),
+            )
+            .children(previews.into_iter().map(|preview| {
+                div()
+                    .text_size(px(13.))
+                    .text_color(theme::text_muted())
+                    .child(preview)
+            }))
+            .on_click(cx.listener(move |editor, _, window, cx| {
+                window.focus(&editor.focus_handle, cx);
+                editor.close_fields(cx);
+                editor.open_page(row, cx);
+            }))
+    }
+
     /// A database's gallery: the cards of the first `limit` rows its shown
     /// view shows (all of them for `None`), then "+ New page".
     pub(super) fn render_gallery(
@@ -94,60 +147,26 @@ impl Editor {
         let view = self.shown_view(database_id, database);
         let shown_properties: Vec<&Property> = database.shown_properties(view).collect();
         let rows = self.shown_rows(database_id);
-        let cards = rows
+        let cards: Vec<AnyElement> = rows
             .iter()
             .take(limit.unwrap_or(usize::MAX))
             .enumerate()
             .map(|(index, &row)| {
-                let info = self.workspace.info(row);
-                let title =
-                    displayed_title(info.map_or("", |info| info.title.as_str())).to_string();
-                let values = self.workspace.property_values(row);
-                let previews = shown_properties.iter().filter_map(|property| {
-                    let value =
-                        values.and_then(|values| database.visible_value(values, property.id));
-                    value_preview(property, value)
-                });
-                card(("gallery-card", index))
-                    .debug_selector(move || format!("gallery-card-{index}"))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(div().flex_none().child(displayed_icon(info)))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .child(title),
-                            ),
-                    )
-                    .children(previews.map(|preview| {
-                        div()
-                            .text_size(px(13.))
-                            .text_color(theme::text_muted())
-                            .child(preview)
-                    }))
-                    .on_click(cx.listener(move |editor, _, window, cx| {
-                        window.focus(&editor.focus_handle, cx);
-                        editor.close_fields(cx);
-                        editor.open_page(row, cx);
-                    }))
-                    .into_any_element()
-            });
-        let new_card = card("gallery-new-card")
+                self.render_row_card(
+                    database,
+                    &shown_properties,
+                    row,
+                    ("gallery-card", index),
+                    cx,
+                )
+                .debug_selector(move || format!("gallery-card-{index}"))
+                .w(px(CARD_WIDTH))
+                .into_any_element()
+            })
+            .collect();
+        let new_card = new_page_card("gallery-new-card")
             .debug_selector(|| "gallery-new-card".to_string())
-            .items_center()
-            .justify_center()
-            .flex_row()
-            .gap(px(6.))
-            .text_color(theme::text_muted())
-            .child(ui_icon("icons/plus.svg", 16.).text_color(theme::text_muted()))
-            .child("New page")
+            .w(px(CARD_WIDTH))
             .on_click(cx.listener(move |editor, _, window, cx| {
                 window.focus(&editor.focus_handle, cx);
                 editor.add_table_row(database_id, cx);
@@ -166,12 +185,11 @@ impl Editor {
     }
 }
 
-/// An empty card: a bordered box of the gallery's width, lit under the
-/// mouse.
-fn card(id: impl Into<gpui::ElementId>) -> gpui::Stateful<gpui::Div> {
+/// An empty card: a bordered box, lit under the mouse. The caller sets its
+/// width.
+fn card(id: impl Into<ElementId>) -> Stateful<Div> {
     div()
         .id(id)
-        .w(px(CARD_WIDTH))
         .min_h(px(72.))
         .flex()
         .flex_col()
@@ -183,6 +201,20 @@ fn card(id: impl Into<gpui::ElementId>) -> gpui::Stateful<gpui::Div> {
         .text_size(px(14.))
         .cursor(CursorStyle::PointingHand)
         .hover(|style| style.bg(theme::hover()))
+}
+
+/// The "+ New page" card ending a gallery or a board column. The caller
+/// sets its width and what a click does.
+pub(super) fn new_page_card(id: impl Into<ElementId>) -> Stateful<Div> {
+    card(id)
+        .min_h(px(44.))
+        .items_center()
+        .justify_center()
+        .flex_row()
+        .gap(px(6.))
+        .text_color(theme::text_muted())
+        .child(ui_icon("icons/plus.svg", 16.).text_color(theme::text_muted()))
+        .child("New page")
 }
 
 #[cfg(test)]

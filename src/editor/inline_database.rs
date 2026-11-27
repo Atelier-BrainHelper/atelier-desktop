@@ -96,12 +96,21 @@ impl Editor {
         if sideways == px(0.) || self.shows_gallery(database_id) {
             return;
         }
-        let hidden_width = (table::table_width(self.shown_column_widths(database_id))
-            - px(theme::PAGE_WIDTH))
-        .max(px(0.));
+        let hidden_width =
+            (self.sideways_content_width(database_id) - px(theme::PAGE_WIDTH)).max(px(0.));
         let scroll_x = (self.table_scroll_x(database_id) - sideways).clamp(px(0.), hidden_width);
         self.table_scroll_x.insert(database_id, scroll_x);
         cx.notify();
+    }
+
+    /// How wide a database's shown content is, to scroll it sideways: its
+    /// table's columns, or its board's.
+    pub(super) fn sideways_content_width(&self, database_id: DocumentId) -> gpui::Pixels {
+        if self.shows_board(database_id) {
+            self.board_width(database_id)
+        } else {
+            table::table_width(self.shown_column_widths(database_id))
+        }
     }
 
     /// Whether a database's shown view is a gallery.
@@ -183,13 +192,27 @@ impl Editor {
                 )
                 .into_any_element();
         }
-        let row_elements: Vec<AnyElement> = rows
-            .iter()
-            .take(INLINE_ROW_LIMIT)
-            .enumerate()
-            .map(|(index, &row)| self.render_table_row(database_id, index, row, cx))
-            .collect();
-        let more_rows = self.render_more_rows_line(block_index, database_id, rows.len(), cx);
+        // Under the tabs: the board's columns, or the table's header, rows
+        // and "+ New page".
+        let body: Vec<AnyElement> = if self.shows_board(database_id) {
+            vec![self.render_board(database_id, Some(INLINE_ROW_LIMIT), cx)]
+        } else {
+            let mut table_parts = vec![self.render_table_header(database_id, cx)];
+            table_parts.extend(
+                rows.iter()
+                    .take(INLINE_ROW_LIMIT)
+                    .enumerate()
+                    .map(|(index, &row)| self.render_table_row(database_id, index, row, cx)),
+            );
+            table_parts.push(self.render_new_table_row(database_id, cx));
+            table_parts.extend(self.render_more_rows_line(
+                block_index,
+                database_id,
+                rows.len(),
+                cx,
+            ));
+            table_parts
+        };
         let table = div()
             .debug_selector(move || format!("inline-database-{block_index}"))
             .relative()
@@ -199,10 +222,7 @@ impl Editor {
             .flex()
             .flex_col()
             .child(self.render_view_tabs(database_id, cx))
-            .child(self.render_table_header(database_id, cx))
-            .children(row_elements)
-            .child(self.render_new_table_row(database_id, cx))
-            .children(more_rows);
+            .children(body);
         div()
             .flex()
             .flex_col()
