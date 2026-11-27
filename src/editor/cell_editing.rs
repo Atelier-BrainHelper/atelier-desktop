@@ -18,8 +18,8 @@
 use std::ops::Range;
 
 use atelier_core::{
-    DocumentId, EditKind, OptionColor, Property, PropertyId, PropertyType, PropertyValue,
-    SelectOptionId,
+    CalendarDate, DocumentId, EditKind, OptionColor, Property, PropertyId, PropertyType,
+    PropertyValue, SelectOptionId,
 };
 use gpui::{AnyElement, ClipboardItem, Context, CursorStyle, Div, div, prelude::*, px};
 
@@ -514,10 +514,11 @@ impl Editor {
         if !definition.is_edited_as_text() {
             return;
         }
-        let new_value = match definition.value_from_text(cell_editor.field.text()) {
-            Ok(new_value) => new_value,
-            Err(error) => return self.show_notice(error.to_string()),
-        };
+        let new_value =
+            match definition.value_from_text(cell_editor.field.text(), CalendarDate::today()) {
+                Ok(new_value) => new_value,
+                Err(error) => return self.show_notice(error.to_string()),
+            };
         if new_value == self.shown_value(cell_editor.row, cell_editor.property) {
             return;
         }

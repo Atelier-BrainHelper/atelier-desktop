@@ -71,6 +71,7 @@ pub(super) fn property_icon_path(kind: &PropertyType) -> &'static str {
         PropertyType::Phone => "icons/phone.svg",
         PropertyType::CreatedTime => "icons/clock.svg",
         PropertyType::LastEditedTime => "icons/history.svg",
+        PropertyType::Date => "icons/calendar.svg",
     }
 }
 
