@@ -7,8 +7,9 @@
 //!   again, with everything written since.
 //! - `--workspace <folder>`: the workspace in that folder (created if
 //!   needed). Useful to try things without touching one's real notes.
-//! - `--stress` and `--bench <n>`: generated workspaces, in memory only, so
-//!   they never mix with real notes.
+//! - `--stress`, `--bench <n>` and `--stress-databases [n]` (see
+//!   `stress_databases`): generated workspaces, in memory only, so they
+//!   never mix with real notes.
 //!
 //! Workspaces on disk are encrypted. Their key is kept in the OS keychain,
 //! or, with `--insecure-dev-keys`, in a plain file of the workspace folder:
@@ -22,6 +23,7 @@ use atelier_core::{
 };
 
 use crate::sample;
+use crate::stress_databases::StressDatabases;
 
 /// What the app opens at launch.
 pub enum Startup {
@@ -46,6 +48,11 @@ pub enum Startup {
 
 /// Reads the command line and opens the workspace to show.
 pub fn open_from_args() -> Startup {
+    let all_args: Vec<String> = std::env::args().collect();
+    if let Some(stress) = StressDatabases::from_args(&all_args) {
+        let (workspace, start_page) = stress.build();
+        return Startup::Ready(Box::new(workspace), start_page);
+    }
     let mut args = std::env::args().skip(1);
     let mut workspace_folder = None;
     let mut insecure_dev_keys = false;

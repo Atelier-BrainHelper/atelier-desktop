@@ -53,12 +53,14 @@ impl Editor {
     /// being typed for it, as that text filters them. `None` when it isn't a
     /// board, or groups by nothing.
     pub(super) fn shown_board_columns(&self, database_id: DocumentId) -> Option<Vec<BoardColumn>> {
-        let database = self.workspace.database(database_id)?;
-        let view = self
-            .filter_draft_view(database_id)
-            .unwrap_or_else(|| self.shown_view(database_id, database).clone());
-        self.workspace
-            .board_columns(database_id, &view, CalendarDate::today())
+        self.view_work.measure(|| {
+            let database = self.workspace.database(database_id)?;
+            let view = self
+                .filter_draft_view(database_id)
+                .unwrap_or_else(|| self.shown_view(database_id, database).clone());
+            self.workspace
+                .board_columns(database_id, &view, CalendarDate::today())
+        })
     }
 
     /// A fingerprint of a board's shape: how many cards each column has.

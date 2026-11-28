@@ -1,7 +1,8 @@
 //! Performance measurements printed in the terminal, to compare with the
 //! budget of `architecture/desktop-interface.md` (docs repository).
 //!
-//! Off by default. `--timings` (or `--stress`) turns them on, and each
+//! Off by default. `--timings` (or `--stress`, `--stress-databases`) turns
+//! them on, and each
 //! measurement is printed as one line:
 //!
 //! ```text
@@ -16,6 +17,7 @@
 //! types 250 keys by itself and prints how long each key took to handle and
 //! to show, and how long each save took ([`duration_summary`]).
 
+use std::cell::Cell;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -29,8 +31,14 @@ static TIMINGS_ENABLED: OnceLock<bool> = OnceLock::new();
 /// thing in `main`.
 pub fn start() {
     PROCESS_START.get_or_init(Instant::now);
-    TIMINGS_ENABLED
-        .get_or_init(|| std::env::args().any(|arg| arg == "--timings" || arg == "--stress"));
+    TIMINGS_ENABLED.get_or_init(|| {
+        std::env::args().any(|arg| {
+            matches!(
+                arg.as_str(),
+                "--timings" | "--stress" | "--stress-databases"
+            )
+        })
+    });
 }
 
 /// Whether measurements are printed.
@@ -74,6 +82,32 @@ pub fn duration_summary(durations: &[Duration]) -> String {
         at(0.95),
         at(1.)
     )
+}
+
+/// Time spent in one kind of work, and how many times it ran, since it was
+/// last read: how much a frame spends computing the views of databases
+/// (`--scroll-test` reads it at every frame).
+#[derive(Debug, Default)]
+pub struct WorkMeter {
+    spent: Cell<Duration>,
+    runs: Cell<u32>,
+}
+
+impl WorkMeter {
+    /// Runs `work`, adding its time to the meter.
+    pub fn measure<Output>(&self, work: impl FnOnce() -> Output) -> Output {
+        let started = Instant::now();
+        let output = work();
+        self.spent.set(self.spent.get() + started.elapsed());
+        self.runs.set(self.runs.get() + 1);
+        output
+    }
+
+    /// The time spent and the runs since the last call, and starts again
+    /// from zero.
+    pub fn take(&self) -> (Duration, u32) {
+        (self.spent.take(), self.runs.take())
+    }
 }
 
 /// The time between consecutive frames during an animation or a scroll.
@@ -145,6 +179,15 @@ impl FrameIntervals {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_work_meter_counts_runs_until_it_is_read() {
+        let meter = WorkMeter::default();
+        assert_eq!(meter.measure(|| 2 + 2), 4);
+        meter.measure(|| ());
+        assert_eq!(meter.take().1, 2);
+        assert_eq!(meter.take(), (Duration::ZERO, 0));
+    }
 
     #[test]
     fn regular_frames_are_never_late() {

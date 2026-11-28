@@ -29,6 +29,7 @@ mod perf;
 mod preferences;
 mod sample;
 mod startup;
+mod stress_databases;
 mod theme;
 mod window_frame;
 

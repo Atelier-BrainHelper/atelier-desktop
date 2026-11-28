@@ -29,18 +29,20 @@ impl Editor {
     /// The rows a database's shown view shows, in its order; while a
     /// filter's text is being typed for it, as that text filters them.
     pub(super) fn shown_rows(&self, database_id: DocumentId) -> Vec<DocumentId> {
-        let today = CalendarDate::today();
-        let Some(database) = self.workspace.database(database_id) else {
-            return Vec::new();
-        };
-        match self.filter_draft_view(database_id) {
-            Some(draft) => self.workspace.rows_shown_by(database_id, &draft, today),
-            None => {
-                let view = self.shown_view(database_id, database).id;
-                self.workspace.rows_in_view(database_id, view, today)
+        self.view_work.measure(|| {
+            let today = CalendarDate::today();
+            let Some(database) = self.workspace.database(database_id) else {
+                return Vec::new();
+            };
+            match self.filter_draft_view(database_id) {
+                Some(draft) => self.workspace.rows_shown_by(database_id, &draft, today),
+                None => {
+                    let view = self.shown_view(database_id, database).id;
+                    self.workspace.rows_in_view(database_id, view, today)
+                }
             }
-        }
-        .unwrap_or_else(|_| database.rows().to_vec())
+            .unwrap_or_else(|_| database.rows().to_vec())
+        })
     }
 
     /// `/` "Database – Inline": creates an empty database shown at

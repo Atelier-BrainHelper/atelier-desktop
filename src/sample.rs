@@ -257,7 +257,7 @@ pub fn fill_welcome(workspace: &mut Workspace) -> DocumentId {
 
 /// The ids of the options of a select, multi-select or status property, in
 /// their order.
-fn option_ids(
+pub(crate) fn option_ids(
     workspace: &Workspace,
     database_id: DocumentId,
     property: PropertyId,
@@ -439,11 +439,11 @@ const STRESS_WORDS: [&str; 24] = [
 /// A tiny random number generator with a fixed seed: the stress workspace is
 /// the same at every launch, so measurements can be compared. (Xorshift: a
 /// few lines, no dependency; not for anything that needs real randomness.)
-struct StressRandom(u64);
+pub(crate) struct StressRandom(pub(crate) u64);
 
 impl StressRandom {
     /// A number in `0..upper_bound`.
-    fn below(&mut self, upper_bound: usize) -> usize {
+    pub(crate) fn below(&mut self, upper_bound: usize) -> usize {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
@@ -451,7 +451,7 @@ impl StressRandom {
     }
 
     /// A sentence of a few random words.
-    fn sentence(&mut self) -> String {
+    pub(crate) fn sentence(&mut self) -> String {
         let word_count = 4 + self.below(24);
         let words: Vec<&str> = (0..word_count)
             .map(|_| STRESS_WORDS[self.below(STRESS_WORDS.len())])

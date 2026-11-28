@@ -110,6 +110,8 @@ mod view_menu;
 mod view_sorts;
 mod workspace_name;
 
+pub(crate) use page_cover::read_image_file;
+
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
@@ -700,6 +702,9 @@ pub struct Editor {
     reveal_caret_in_frame: bool,
     /// The automatic scroll of `--scroll-test`, while it runs.
     scroll_test: Option<ScrollTest>,
+    /// Time spent computing which rows and columns databases show
+    /// (filters, sorts, board columns), read by `--scroll-test`.
+    view_work: perf::WorkMeter,
     /// The workspace's revision when its changes were last noticed: a new
     /// revision restarts the save timer (see [`Editor::schedule_save`]).
     seen_revision: u64,
@@ -728,6 +733,10 @@ struct ScrollTest {
     warmup_frames_left: usize,
     frames_left: usize,
     frame_intervals: perf::FrameIntervals,
+    /// Time spent computing the views of databases, at each frame.
+    view_work_times: Vec<Duration>,
+    /// How many times views were computed, at each frame.
+    view_work_runs: Vec<u32>,
 }
 
 /// `--typing-test`: the editor types by itself, like a fast typist, and
@@ -877,7 +886,10 @@ impl Editor {
                     warmup_frames_left: SCROLL_TEST_WARMUP_FRAMES,
                     frames_left: SCROLL_TEST_FRAMES,
                     frame_intervals: perf::FrameIntervals::default(),
+                    view_work_times: Vec::new(),
+                    view_work_runs: Vec::new(),
                 }),
+            view_work: perf::WorkMeter::default(),
             seen_revision,
             save_task: None,
             unsaved_since: None,
@@ -2511,16 +2523,26 @@ impl Editor {
         let Some(scroll_test) = &mut self.scroll_test else {
             return;
         };
+        let (view_work_time, view_work_runs) = self.view_work.take();
         if scroll_test.warmup_frames_left > 0 {
             scroll_test.warmup_frames_left -= 1;
             window.request_animation_frame();
             return;
         }
         scroll_test.frame_intervals.record_frame();
+        scroll_test.view_work_times.push(view_work_time);
+        scroll_test.view_work_runs.push(view_work_runs);
         if scroll_test.frames_left == 0 {
             log::info!(
                 "timing: scroll test: {}",
                 scroll_test.frame_intervals.summary()
+            );
+            let runs = &scroll_test.view_work_runs;
+            log::info!(
+                "timing: database views computed per frame: {} (runs per frame: {} to {})",
+                perf::duration_summary(&scroll_test.view_work_times),
+                runs.iter().min().copied().unwrap_or(0),
+                runs.iter().max().copied().unwrap_or(0),
             );
             self.scroll_test = None;
             return;
