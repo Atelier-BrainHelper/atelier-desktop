@@ -105,6 +105,7 @@ mod text_field;
 mod text_menu;
 mod text_styles;
 mod trash;
+mod view_cache;
 mod view_filters;
 mod view_menu;
 mod view_sorts;
@@ -122,8 +123,8 @@ use std::{
 
 use atelier_core::{
     AssetId, Block, BlockId, BlockKind, CalendarDate, Caret, DatabaseDisplay, DocumentId,
-    DocumentKind, EditKind, Page, PageCaret, PageCover, PageDeletion, PageIcon, TextMark,
-    TextStyle, ViewId, Workspace, blocks_from_markdown, decode_blocks, next_boundary,
+    DocumentKind, EditKind, Page, PageCaret, PageCover, PageDeletion, PageIcon, SelectOptionId,
+    TextMark, TextStyle, ViewId, Workspace, blocks_from_markdown, decode_blocks, next_boundary,
     next_word_end, previous_boundary, previous_word_start,
 };
 use gpui::{
@@ -477,11 +478,20 @@ enum ListItem {
     },
     /// "+ New page" under a database's rows.
     NewTableRow(DocumentId),
-    /// A database's gallery, with how many cards it has (so the list
-    /// measures it again when that changes).
-    Gallery {
+    /// A line of a database's gallery: `card_count` cards from the
+    /// `first_card`-th one, with a fingerprint of what they show (so the
+    /// list measures the line again when a card could change height).
+    GalleryLine {
         database: DocumentId,
+        first_card: usize,
         card_count: usize,
+        content: u64,
+    },
+    /// "Load more" under a gallery showing only its first cards, with how
+    /// many are hidden.
+    GalleryLoadMore {
+        database: DocumentId,
+        hidden_count: usize,
     },
     /// A database's board, with a fingerprint of how many cards each
     /// column has (so the list measures it again when a card comes or
@@ -579,6 +589,17 @@ pub struct Editor {
     room_spaces: RefCell<HashMap<&'static str, equation_render::RoomSpaces>>,
     /// The decoded images of image blocks (see `image_blocks`).
     decoded_images: image_blocks::DecodedImages,
+    /// How many cards each board column shows (see `board`), once "Load
+    /// more" was clicked; by database and column option.
+    board_card_limits: HashMap<(DocumentId, Option<SelectOptionId>), usize>,
+    /// How many cards each gallery shows (see `gallery`), once "Load more"
+    /// was clicked.
+    gallery_card_limits: HashMap<DocumentId, usize>,
+    /// The rows each shown database view gives, kept until something
+    /// changes (see `view_cache`).
+    shown_rows_cache: view_cache::ViewCache<Vec<DocumentId>>,
+    /// The columns each shown board gives, kept the same way.
+    board_columns_cache: view_cache::ViewCache<Option<Vec<atelier_core::BoardColumn>>>,
     /// Counts the frames drawn: the decoded images drawn longest ago are
     /// forgotten first.
     frame_number: u64,
@@ -826,6 +847,10 @@ impl Editor {
             equation_renderer: equation_render::EquationRenderer::new(),
             room_spaces: RefCell::new(HashMap::new()),
             decoded_images: HashMap::new(),
+            board_card_limits: HashMap::new(),
+            gallery_card_limits: HashMap::new(),
+            shown_rows_cache: view_cache::ViewCache::default(),
+            board_columns_cache: view_cache::ViewCache::default(),
             frame_number: 0,
             cover_reposition: None,
             cover_picker: None,
@@ -2466,10 +2491,7 @@ impl Editor {
             .collect();
         if page.database.is_some() && self.shows_gallery(page.id) {
             items.push(ListItem::ViewTabs(page.id));
-            items.push(ListItem::Gallery {
-                database: page.id,
-                card_count: self.shown_rows(page.id).len(),
-            });
+            items.extend(self.gallery_list_items(page.id));
         } else if page.database.is_some() && self.shows_board(page.id) {
             items.push(ListItem::ViewTabs(page.id));
             items.push(ListItem::Board {
@@ -2595,8 +2617,9 @@ impl Editor {
         if let Some(BlockKind::Image { image }) =
             self.page().blocks.get(item_index).map(|block| block.kind)
         {
-            self.keep_block_image_decoded(image);
+            self.keep_image_decoded(image);
         }
+        self.keep_gallery_covers_decoded(item_index);
         let item_content = if item_index < block_count {
             let editor_focused = self.focus_handle.is_focused(window);
             let depth = self.page().blocks[item_index].depth;
@@ -2671,9 +2694,16 @@ impl Editor {
                     index,
                 }) => self.render_table_row(database, index, row, cx),
                 Some(&ListItem::NewTableRow(database)) => self.render_new_table_row(database, cx),
-                Some(&ListItem::Gallery { database, .. }) => {
-                    self.render_gallery(database, None, cx)
-                }
+                Some(&ListItem::GalleryLine {
+                    database,
+                    first_card,
+                    card_count,
+                    ..
+                }) => self.render_gallery_line(database, first_card, card_count, cx),
+                Some(&ListItem::GalleryLoadMore {
+                    database,
+                    hidden_count,
+                }) => self.render_gallery_load_more(database, hidden_count, cx),
                 Some(&ListItem::Board { database, .. }) => self.render_board(database, None, cx),
                 Some(ListItem::Backlinks(_)) => self
                     .render_backlinks(cx)

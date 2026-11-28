@@ -1,28 +1,63 @@
 //! A database's gallery view (ADR 0008): a grid of cards, one per row the
 //! view shows, in its order (its filters and sorts).
 //!
-//! A card shows the page's icon and title, then the values of the view's
-//! shown properties that aren't empty, read only. A click on a card opens
+//! A card shows the page's cover, its icon and title, then the values of
+//! the view's shown properties that aren't empty, read only. Covers come
+//! as a band at the top of every card once one of the gallery's cards has
+//! one (an empty band for the others), so the cards stay aligned. A click on a card opens
 //! its page, where its values are edited. A last card, "+ New page", adds a
 //! row (with the values the view's filters ask for) and opens it.
 //!
-//! The grid is drawn in one item of the page's list, like a database inside
-//! a page (see `inline_database`): its cards are all drawn, which is smooth
-//! up to a few hundred of them.
+//! In full page, each line of cards is one item of the page's list, so
+//! only the lines on screen are drawn, however many rows the database has.
+//! The gallery shows its first [`GALLERY_CARDS_PER_LOAD`] cards, then "Load
+//! more" adds as many again. Inside a page (see `inline_database`), the
+//! grid is drawn in the database's block, at most `INLINE_ROW_LIMIT` cards.
+
+use std::sync::Arc;
 
 use atelier_core::{
-    CalendarDate, Database, DocumentId, Property, PropertyType, PropertyValue, SelectOptionId,
+    BlockKind, CalendarDate, Database, DocumentId, Property, PropertyType, PropertyValue,
+    SelectOptionId,
 };
 use gpui::{
-    AnyElement, Context, CursorStyle, Div, ElementId, FontWeight, Stateful, div, prelude::*, px,
+    AnyElement, Context, CursorStyle, Div, ElementId, FontWeight, Image, ObjectFit, Stateful, div,
+    img, prelude::*, px,
 };
 
+use super::inline_database::INLINE_ROW_LIMIT;
 use super::table::{checkbox, find_option, option_pill, ui_icon};
-use super::{Editor, displayed_icon, displayed_title};
+use super::{Editor, ListItem, displayed_icon, displayed_title};
 use crate::theme;
 
 /// The width of a gallery card.
 const CARD_WIDTH: f32 = 240.;
+
+/// Space between two cards, across and down.
+const CARD_GAP: f32 = 16.;
+
+/// Cards a full-page gallery shows at first, and adds at each "Load more".
+pub(super) const GALLERY_CARDS_PER_LOAD: usize = 100;
+
+/// Where a card is shown, which decides what it does and shows.
+pub(super) enum CardRole {
+    /// In a gallery: a click opens its page, and it may show a cover.
+    Gallery(CardCover),
+    /// In a board: its page opens after a press that didn't drag it (see
+    /// `card_drag`), and it never shows a cover.
+    Board,
+}
+
+/// What a gallery's card shows above its title.
+pub(super) enum CardCover {
+    /// Nothing: no card of its gallery has a cover.
+    Hidden,
+    /// An empty band: its page has no cover (or it isn't decoded), but
+    /// other cards of its gallery have one.
+    Blank,
+    /// Its page's cover image.
+    Image(Arc<Image>),
+}
 
 /// What a card shows for a value, read only: the same as a table cell. `None`
 /// for an empty cell, and for the title and the times (the title heads the
@@ -82,17 +117,17 @@ fn value_preview(property: &Property, value: Option<&PropertyValue>) -> Option<A
 }
 
 impl Editor {
-    /// A row's card: its page's icon and title, then the non-empty values
-    /// of `shown_properties`. When `opens_on_click`, a click opens the page
-    /// (a board's cards open it themselves, after a press that didn't drag
-    /// them). Its width is the caller's: a gallery's or a board column's.
+    /// A row's card: in a gallery its cover, then its page's icon and
+    /// title, then the non-empty values of `shown_properties`. A gallery's
+    /// card opens its page on click (see [`CardRole`]). Its width is the
+    /// caller's: a gallery's or a board column's.
     pub(super) fn render_row_card(
         &self,
         database: &Database,
         shown_properties: &[&Property],
         row: DocumentId,
         id: impl Into<ElementId>,
-        opens_on_click: bool,
+        role: CardRole,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let info = self.workspace.info(row);
@@ -105,7 +140,22 @@ impl Editor {
                 value_preview(property, value)
             })
             .collect();
-        card(id)
+        let (opens_on_click, cover) = match role {
+            CardRole::Gallery(cover) => (true, cover),
+            CardRole::Board => (false, CardCover::Hidden),
+        };
+        let cover_band = match cover {
+            CardCover::Hidden => None,
+            CardCover::Blank => Some(cover_band().bg(theme::hover())),
+            CardCover::Image(image) => {
+                Some(cover_band().child(img(image).size_full().object_fit(ObjectFit::Cover)))
+            }
+        };
+        let content = div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .p(px(12.))
             .child(
                 div()
                     .flex()
@@ -127,7 +177,11 @@ impl Editor {
                     .text_size(px(13.))
                     .text_color(theme::text_muted())
                     .child(preview)
-            }))
+            }));
+        card(id)
+            .overflow_hidden()
+            .children(cover_band)
+            .child(content)
             .when(opens_on_click, |card| {
                 card.on_click(cx.listener(move |editor, _, window, cx| {
                     window.focus(&editor.focus_handle, cx);
@@ -137,12 +191,168 @@ impl Editor {
             })
     }
 
-    /// A database's gallery: the cards of the first `limit` rows its shown
-    /// view shows (all of them for `None`), then "+ New page".
-    pub(super) fn render_gallery(
+    /// The rows whose cards a gallery shows: the first ones of its shown
+    /// view, as many as "Load more" allows in full page, at most
+    /// `INLINE_ROW_LIMIT` inside a page.
+    fn gallery_card_rows(&self, database_id: DocumentId) -> Vec<DocumentId> {
+        let mut rows = self.shown_rows(database_id);
+        let limit = if self.page().id == database_id {
+            self.gallery_card_limit(database_id)
+        } else {
+            INLINE_ROW_LIMIT
+        };
+        rows.truncate(limit);
+        rows
+    }
+
+    /// Whether a gallery's cards show a cover band: when one of its cards'
+    /// pages has a cover image.
+    fn gallery_shows_covers(&self, card_rows: &[DocumentId]) -> bool {
+        card_rows.iter().any(|&row| {
+            self.workspace
+                .info(row)
+                .is_some_and(|info| info.cover.is_some())
+        })
+    }
+
+    /// What `row`'s card shows above its title, in a gallery that shows
+    /// covers or not. Its image must have been decoded for this frame (see
+    /// [`Editor::keep_gallery_covers_decoded`]).
+    fn card_cover(&self, row: DocumentId, gallery_shows_covers: bool) -> CardCover {
+        if !gallery_shows_covers {
+            return CardCover::Hidden;
+        }
+        self.workspace
+            .info(row)
+            .and_then(|info| info.cover)
+            .and_then(|image| self.decoded_images.get(&image))
+            .map_or(CardCover::Blank, |decoded| {
+                CardCover::Image(decoded.image.clone())
+            })
+    }
+
+    /// Decodes the covers of the gallery cards that the list's item
+    /// `item_index` shows, before it is drawn: a line of a full-page
+    /// gallery, or a gallery inside the page.
+    pub(super) fn keep_gallery_covers_decoded(&mut self, item_index: usize) {
+        let block_count = self.page().blocks.len();
+        let card_rows: Vec<DocumentId> = if item_index < block_count {
+            match self.page().blocks[item_index].kind {
+                BlockKind::Database { database } if self.shows_gallery(database) => {
+                    self.gallery_card_rows(database)
+                }
+                _ => return,
+            }
+        } else {
+            match self.listed_items.get(item_index) {
+                Some(&ListItem::GalleryLine {
+                    database,
+                    first_card,
+                    card_count,
+                    ..
+                }) => self
+                    .gallery_card_rows(database)
+                    .into_iter()
+                    .skip(first_card)
+                    .take(card_count)
+                    .collect(),
+                _ => return,
+            }
+        };
+        let covers: Vec<_> = card_rows
+            .iter()
+            .filter_map(|&row| self.workspace.info(row).and_then(|info| info.cover))
+            .collect();
+        for cover in covers {
+            self.keep_image_decoded(cover);
+        }
+    }
+
+    /// How many cards a full-page gallery shows, before its "Load more".
+    fn gallery_card_limit(&self, database_id: DocumentId) -> usize {
+        self.gallery_card_limits
+            .get(&database_id)
+            .copied()
+            .unwrap_or(GALLERY_CARDS_PER_LOAD)
+    }
+
+    /// "Load more" under a full-page gallery: it shows
+    /// [`GALLERY_CARDS_PER_LOAD`] more cards. Kept until the window closes.
+    fn load_more_gallery_cards(&mut self, database_id: DocumentId, cx: &mut Context<Self>) {
+        let limit = self.gallery_card_limit(database_id);
+        self.gallery_card_limits
+            .insert(database_id, limit + GALLERY_CARDS_PER_LOAD);
+        cx.notify();
+    }
+
+    /// How many cards fit side by side in a full-page gallery, from the
+    /// list's width in the last frame (at least one).
+    fn gallery_cards_per_line(&self) -> usize {
+        let list_width = f32::from(self.block_list.viewport_bounds().size.width);
+        let gallery_width = list_width - 2. * theme::DATABASE_SIDE_PADDING;
+        ((gallery_width + CARD_GAP) / (CARD_WIDTH + CARD_GAP))
+            .floor()
+            .max(1.) as usize
+    }
+
+    /// The items of the page's list for a full-page gallery: its shown
+    /// cards by lines (the "+ New page" card ends the last line once every
+    /// card is shown), then "Load more" when some are hidden.
+    pub(super) fn gallery_list_items(&self, database_id: DocumentId) -> Vec<ListItem> {
+        let rows = self.shown_rows(database_id);
+        let shown_count = rows.len().min(self.gallery_card_limit(database_id));
+        let hidden_count = rows.len() - shown_count;
+        let ends_with_new_card = hidden_count == 0;
+        let slot_count = shown_count + usize::from(ends_with_new_card);
+        let cards_per_line = self.gallery_cards_per_line();
+        let mut items = Vec::with_capacity(slot_count.div_ceil(cards_per_line) + 1);
+        let mut first_card = 0;
+        while first_card < slot_count {
+            let card_count = cards_per_line.min(slot_count - first_card);
+            let line_rows = &rows[first_card..(first_card + card_count).min(shown_count)];
+            items.push(ListItem::GalleryLine {
+                database: database_id,
+                first_card,
+                card_count,
+                content: self.gallery_line_fingerprint(line_rows),
+            });
+            first_card += card_count;
+        }
+        if hidden_count > 0 {
+            items.push(ListItem::GalleryLoadMore {
+                database: database_id,
+                hidden_count,
+            });
+        }
+        items
+    }
+
+    /// A fingerprint of what a line of cards shows: its pages, their icons,
+    /// titles, covers and values. It changes when a card of the line could
+    /// change height, so the list measures the line again.
+    fn gallery_line_fingerprint(&self, line_rows: &[DocumentId]) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for &row in line_rows {
+            row.hash(&mut hasher);
+            if let Some(info) = self.workspace.info(row) {
+                info.title.hash(&mut hasher);
+                format!("{:?}", info.icon).hash(&mut hasher);
+                info.cover.hash(&mut hasher);
+            }
+            format!("{:?}", self.workspace.property_values(row)).hash(&mut hasher);
+        }
+        hasher.finish()
+    }
+
+    /// One line of a full-page gallery: `card_count` cards from the
+    /// `first_card`-th shown one, the last being "+ New page" once every
+    /// card is shown.
+    pub(super) fn render_gallery_line(
         &self,
         database_id: DocumentId,
-        limit: Option<usize>,
+        first_card: usize,
+        card_count: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Some(database) = self.workspace.database(database_id) else {
@@ -150,10 +360,89 @@ impl Editor {
         };
         let view = self.shown_view(database_id, database);
         let shown_properties: Vec<&Property> = database.shown_properties(view).collect();
-        let rows = self.shown_rows(database_id);
-        let cards: Vec<AnyElement> = rows
+        let card_rows = self.gallery_card_rows(database_id);
+        let shows_covers = self.gallery_shows_covers(&card_rows);
+        let cards = (first_card..first_card + card_count).map(|index| match card_rows.get(index) {
+            Some(&row) => self
+                .render_row_card(
+                    database,
+                    &shown_properties,
+                    row,
+                    ("gallery-card", index),
+                    CardRole::Gallery(self.card_cover(row, shows_covers)),
+                    cx,
+                )
+                .debug_selector(move || format!("gallery-card-{index}"))
+                .w(px(CARD_WIDTH))
+                .into_any_element(),
+            _ => self.render_new_gallery_card(database_id, cx),
+        });
+        div()
+            .when(first_card == 0, |line| line.pt(px(12.)))
+            .pb(px(CARD_GAP))
+            .flex()
+            .flex_row()
+            .items_start()
+            .gap(px(CARD_GAP))
+            .children(cards)
+            .into_any_element()
+    }
+
+    /// "Load more" under a full-page gallery showing only its first cards.
+    pub(super) fn render_gallery_load_more(
+        &self,
+        database_id: DocumentId,
+        hidden_count: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div()
+            .pb(px(16.))
+            .child(
+                load_more_button(
+                    "gallery-load-more",
+                    hidden_count.min(GALLERY_CARDS_PER_LOAD),
+                )
+                .debug_selector(|| "gallery-load-more".to_string())
+                .w(px(CARD_WIDTH))
+                .on_click(cx.listener(move |editor, _, _, cx| {
+                    editor.load_more_gallery_cards(database_id, cx);
+                })),
+            )
+            .into_any_element()
+    }
+
+    /// The "+ New page" card ending a gallery: adds a row and opens it.
+    fn render_new_gallery_card(
+        &self,
+        database_id: DocumentId,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        new_page_card("gallery-new-card")
+            .debug_selector(|| "gallery-new-card".to_string())
+            .w(px(CARD_WIDTH))
+            .on_click(cx.listener(move |editor, _, window, cx| {
+                window.focus(&editor.focus_handle, cx);
+                editor.add_table_row(database_id, cx);
+            }))
+            .into_any_element()
+    }
+
+    /// A gallery inside a page: the cards of the first `INLINE_ROW_LIMIT`
+    /// rows its shown view shows, then "+ New page", in one grid.
+    pub(super) fn render_inline_gallery(
+        &self,
+        database_id: DocumentId,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(database) = self.workspace.database(database_id) else {
+            return div().into_any_element();
+        };
+        let view = self.shown_view(database_id, database);
+        let shown_properties: Vec<&Property> = database.shown_properties(view).collect();
+        let card_rows = self.gallery_card_rows(database_id);
+        let shows_covers = self.gallery_shows_covers(&card_rows);
+        let cards: Vec<AnyElement> = card_rows
             .iter()
-            .take(limit.unwrap_or(usize::MAX))
             .enumerate()
             .map(|(index, &row)| {
                 self.render_row_card(
@@ -161,7 +450,7 @@ impl Editor {
                     &shown_properties,
                     row,
                     ("gallery-card", index),
-                    true,
+                    CardRole::Gallery(self.card_cover(row, shows_covers)),
                     cx,
                 )
                 .debug_selector(move || format!("gallery-card-{index}"))
@@ -169,13 +458,7 @@ impl Editor {
                 .into_any_element()
             })
             .collect();
-        let new_card = new_page_card("gallery-new-card")
-            .debug_selector(|| "gallery-new-card".to_string())
-            .w(px(CARD_WIDTH))
-            .on_click(cx.listener(move |editor, _, window, cx| {
-                window.focus(&editor.focus_handle, cx);
-                editor.add_table_row(database_id, cx);
-            }));
+        let new_card = self.render_new_gallery_card(database_id, cx);
         div()
             .debug_selector(move || format!("gallery-{database_id:?}"))
             .pt(px(12.))
@@ -183,11 +466,20 @@ impl Editor {
             .flex()
             .flex_row()
             .flex_wrap()
-            .gap(px(16.))
+            .gap(px(CARD_GAP))
             .children(cards)
             .child(new_card)
             .into_any_element()
     }
+}
+
+/// The band at the top of a card that holds its cover.
+fn cover_band() -> Div {
+    div()
+        .w_full()
+        .h(px(theme::GALLERY_COVER_HEIGHT))
+        .flex_none()
+        .overflow_hidden()
 }
 
 /// An empty card: a bordered box, lit under the mouse. The caller sets its
@@ -198,8 +490,6 @@ fn card(id: impl Into<ElementId>) -> Stateful<Div> {
         .min_h(px(72.))
         .flex()
         .flex_col()
-        .gap(px(6.))
-        .p(px(12.))
         .rounded(px(8.))
         .border_1()
         .border_color(theme::border())
@@ -208,11 +498,32 @@ fn card(id: impl Into<ElementId>) -> Stateful<Div> {
         .hover(|style| style.bg(theme::hover()))
 }
 
+/// "Load more" at the end of a gallery or a board column that shows only
+/// its first cards: `count` more come with a click. The caller sets its
+/// width and what a click does.
+pub(super) fn load_more_button(id: impl Into<ElementId>, count: usize) -> Stateful<Div> {
+    div()
+        .id(id)
+        .h(px(32.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(6.))
+        .rounded(px(6.))
+        .text_size(px(14.))
+        .text_color(theme::text_muted())
+        .cursor(CursorStyle::PointingHand)
+        .hover(|style| style.bg(theme::hover()))
+        .child(ui_icon("icons/arrow-down.svg", 14.).text_color(theme::text_muted()))
+        .child(format!("Load {count} more"))
+}
+
 /// The "+ New page" card ending a gallery or a board column. The caller
 /// sets its width and what a click does.
 pub(super) fn new_page_card(id: impl Into<ElementId>) -> Stateful<Div> {
     card(id)
         .min_h(px(44.))
+        .p(px(12.))
         .items_center()
         .justify_center()
         .flex_row()
@@ -269,6 +580,112 @@ mod tests {
         click("gallery-card-0", cx);
         editor.read_with(cx, |editor, _| {
             assert_eq!(editor.history.current_page(), dune);
+        });
+    }
+
+    /// A "Books" gallery of `row_count` books.
+    fn big_gallery(row_count: usize) -> (Workspace, DocumentId) {
+        let mut workspace = Workspace::new();
+        let books = workspace.create_database("Books");
+        for number in 0..row_count {
+            workspace
+                .add_database_row(books, format!("Book {number}"))
+                .unwrap();
+        }
+        let view = workspace.database(books).unwrap().views()[0].id;
+        workspace
+            .edit_database(books, |database, _| {
+                database.set_view_layout(view, ViewLayout::Gallery)
+            })
+            .unwrap();
+        (workspace, books)
+    }
+
+    #[gpui::test]
+    fn a_big_gallery_draws_only_the_lines_on_screen(cx: &mut TestAppContext) {
+        let (workspace, books) = big_gallery(GALLERY_CARDS_PER_LOAD);
+        let (_, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+        assert!(is_drawn("gallery-card-0", cx));
+        assert!(is_drawn("gallery-card-1", cx), "several cards per line");
+        assert!(
+            !is_drawn("gallery-card-99", cx),
+            "the last lines are far below the window"
+        );
+    }
+
+    #[gpui::test]
+    fn load_more_shows_the_next_cards(cx: &mut TestAppContext) {
+        let (workspace, books) = big_gallery(GALLERY_CARDS_PER_LOAD + 30);
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        let load_more = |editor: &Editor| {
+            editor.listed_items.iter().find_map(|item| match item {
+                ListItem::GalleryLoadMore { hidden_count, .. } => Some(*hidden_count),
+                _ => None,
+            })
+        };
+        editor.read_with(cx, |editor, _| assert_eq!(load_more(editor), Some(30)));
+        editor.update(cx, |editor, cx| editor.load_more_gallery_cards(books, cx));
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(load_more(editor), None, "every card is shown");
+            let shown_cards: usize = editor
+                .listed_items
+                .iter()
+                .map(|item| match item {
+                    ListItem::GalleryLine { card_count, .. } => *card_count,
+                    _ => 0,
+                })
+                .sum();
+            assert_eq!(
+                shown_cards,
+                GALLERY_CARDS_PER_LOAD + 30 + 1,
+                "and the new card"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn a_card_shows_its_page_cover_and_the_others_a_blank_band(cx: &mut TestAppContext) {
+        let (mut workspace, books, _, [dune, emma]) = books();
+        // The header of a PNG is enough for the workspace to take it.
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        png.extend_from_slice(&[0, 0, 0, 2, 0, 0, 0, 1]);
+        let image = workspace.add_image(png).unwrap();
+        workspace.edit_page(dune, |page| {
+            page.cover = Some(atelier_core::PageCover::centered(image));
+        });
+        let view = workspace.database(books).unwrap().views()[0].id;
+        workspace
+            .edit_database(books, |database, _| {
+                database.set_view_layout(view, ViewLayout::Gallery)
+            })
+            .unwrap();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        assert!(is_drawn("gallery-card-0", cx));
+        editor.read_with(cx, |editor, _| {
+            assert!(
+                editor.decoded_images.contains_key(&image),
+                "decoded to draw"
+            );
+            assert!(matches!(editor.card_cover(dune, true), CardCover::Image(_)));
+            assert!(matches!(editor.card_cover(emma, true), CardCover::Blank));
+            let card_rows = editor.gallery_card_rows(books);
+            assert!(editor.gallery_shows_covers(&card_rows));
+        });
+    }
+
+    #[gpui::test]
+    fn without_covers_cards_have_no_band(cx: &mut TestAppContext) {
+        let (workspace, books) = big_gallery(3);
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        editor.read_with(cx, |editor, _| {
+            let card_rows = editor.gallery_card_rows(books);
+            assert!(!editor.gallery_shows_covers(&card_rows));
+            assert!(matches!(
+                editor.card_cover(card_rows[0], false),
+                CardCover::Hidden
+            ));
         });
     }
 

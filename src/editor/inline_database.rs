@@ -28,21 +28,30 @@ pub(super) const INLINE_ROW_LIMIT: usize = 50;
 impl Editor {
     /// The rows a database's shown view shows, in its order; while a
     /// filter's text is being typed for it, as that text filters them.
+    ///
+    /// Kept until the workspace, the view or the day changes (see
+    /// `view_cache`).
     pub(super) fn shown_rows(&self, database_id: DocumentId) -> Vec<DocumentId> {
-        self.view_work.measure(|| {
-            let today = CalendarDate::today();
-            let Some(database) = self.workspace.database(database_id) else {
-                return Vec::new();
-            };
-            match self.filter_draft_view(database_id) {
-                Some(draft) => self.workspace.rows_shown_by(database_id, &draft, today),
-                None => {
-                    let view = self.shown_view(database_id, database).id;
-                    self.workspace.rows_in_view(database_id, view, today)
-                }
-            }
-            .unwrap_or_else(|_| database.rows().to_vec())
-        })
+        let today = CalendarDate::today();
+        let Some(database) = self.workspace.database(database_id) else {
+            return Vec::new();
+        };
+        let view = self
+            .filter_draft_view(database_id)
+            .unwrap_or_else(|| self.shown_view(database_id, database).clone());
+        self.shown_rows_cache.get_or_compute(
+            database_id,
+            self.workspace.revision(),
+            today,
+            &view,
+            || {
+                self.view_work.measure(|| {
+                    self.workspace
+                        .rows_shown_by(database_id, &view, today)
+                        .unwrap_or_else(|_| database.rows().to_vec())
+                })
+            },
+        )
     }
 
     /// `/` "Database – Inline": creates an empty database shown at
@@ -184,7 +193,7 @@ impl Editor {
                         // The gallery's own controls take presses.
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(self.render_view_tabs(database_id, cx))
-                        .child(self.render_gallery(database_id, Some(INLINE_ROW_LIMIT), cx))
+                        .child(self.render_inline_gallery(database_id, cx))
                         .children(self.render_more_rows_line(
                             block_index,
                             database_id,

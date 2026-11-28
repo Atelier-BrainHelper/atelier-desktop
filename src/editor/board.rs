@@ -12,9 +12,10 @@
 //! A card is dragged to another column, or another place, by its body (see
 //! `card_drag`); a press without a drag opens its page.
 //!
-//! Like a gallery, a board is drawn in one item of the page's list. It
-//! scrolls sideways when its columns are wider than the window, like a
-//! table.
+//! A board is drawn in one item of the page's list. It scrolls sideways
+//! when its columns are wider than the window, like a table. So that a big
+//! database stays quick to draw, each column shows its first
+//! [`BOARD_CARDS_PER_LOAD`] cards, then "Load more" adds as many again.
 
 use atelier_core::{
     BoardColumn, CalendarDate, DocumentId, EditKind, Property, PropertyType, SelectOptionId,
@@ -27,7 +28,7 @@ use gpui::{
 
 use super::Editor;
 use super::card_drag::card_drop_line;
-use super::gallery::new_page_card;
+use super::gallery::{CardRole, load_more_button, new_page_card};
 use super::table::{find_option, option_pill};
 use crate::theme;
 
@@ -35,6 +36,9 @@ use crate::theme;
 const COLUMN_WIDTH: f32 = 260.;
 /// The space between two columns.
 const COLUMN_GAP: f32 = 12.;
+
+/// Cards a board's column shows at first, and adds at each "Load more".
+pub(super) const BOARD_CARDS_PER_LOAD: usize = 25;
 
 impl Editor {
     /// Whether a database's shown view is a board.
@@ -52,26 +56,60 @@ impl Editor {
     /// The columns of a database's shown board; while a filter's text is
     /// being typed for it, as that text filters them. `None` when it isn't a
     /// board, or groups by nothing.
+    /// Kept until the workspace, the view or the day changes (see
+    /// `view_cache`).
     pub(super) fn shown_board_columns(&self, database_id: DocumentId) -> Option<Vec<BoardColumn>> {
-        self.view_work.measure(|| {
-            let database = self.workspace.database(database_id)?;
-            let view = self
-                .filter_draft_view(database_id)
-                .unwrap_or_else(|| self.shown_view(database_id, database).clone());
-            self.workspace
-                .board_columns(database_id, &view, CalendarDate::today())
-        })
+        let today = CalendarDate::today();
+        let database = self.workspace.database(database_id)?;
+        let view = self
+            .filter_draft_view(database_id)
+            .unwrap_or_else(|| self.shown_view(database_id, database).clone());
+        self.board_columns_cache.get_or_compute(
+            database_id,
+            self.workspace.revision(),
+            today,
+            &view,
+            || {
+                self.view_work
+                    .measure(|| self.workspace.board_columns(database_id, &view, today))
+            },
+        )
     }
 
-    /// A fingerprint of a board's shape: how many cards each column has.
-    /// It changes when a card comes, goes or changes column.
+    /// A fingerprint of a board's shape: how many cards each column has,
+    /// and how many it shows. It changes when a card comes, goes or changes
+    /// column, and at each "Load more".
     pub(super) fn board_fingerprint(&self, database_id: DocumentId) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         for column in self.shown_board_columns(database_id).unwrap_or_default() {
             column.rows.len().hash(&mut hasher);
+            self.board_column_limit(database_id, column.option)
+                .hash(&mut hasher);
         }
         hasher.finish()
+    }
+
+    /// How many cards a board's column shows, before its "Load more".
+    fn board_column_limit(&self, database_id: DocumentId, option: Option<SelectOptionId>) -> usize {
+        self.board_card_limits
+            .get(&(database_id, option))
+            .copied()
+            .unwrap_or(BOARD_CARDS_PER_LOAD)
+    }
+
+    /// "Load more" under a board's column: it shows
+    /// [`BOARD_CARDS_PER_LOAD`] more cards. Kept until the window closes.
+    fn load_more_cards(
+        &mut self,
+        database_id: DocumentId,
+        option: Option<SelectOptionId>,
+        cx: &mut Context<Self>,
+    ) {
+        let limit = self.board_column_limit(database_id, option);
+        self.board_card_limits
+            .insert((database_id, option), limit + BOARD_CARDS_PER_LOAD);
+        cx.notify();
     }
 
     /// How wide a board's columns are, side by side.
@@ -163,13 +201,18 @@ impl Editor {
                 };
                 // The cards, with the line showing where a dragged card
                 // would land above one of them.
-                let mut cards: Vec<AnyElement> = Vec::new();
-                for (card_index, &row) in column
+                let column_limit = self.board_column_limit(database_id, option);
+                let shown_count = column
                     .rows
-                    .iter()
-                    .take(limit.unwrap_or(usize::MAX))
-                    .enumerate()
-                {
+                    .len()
+                    .min(column_limit)
+                    .min(limit.unwrap_or(usize::MAX));
+                // Inside a page, the line under the database opens it in
+                // full page instead.
+                let loads_more = shown_count < column.rows.len()
+                    && limit.is_none_or(|limit| column_limit < limit);
+                let mut cards: Vec<AnyElement> = Vec::new();
+                for (card_index, &row) in column.rows.iter().take(shown_count).enumerate() {
                     let lands_above = drop_target.is_some_and(|target| {
                         target.column == column_index && target.before == Some(row)
                     });
@@ -184,7 +227,7 @@ impl Editor {
                             &shown_properties,
                             row,
                             ("board-card", card_number),
-                            false,
+                            CardRole::Board,
                             cx,
                         )
                         .debug_selector(move || format!("board-card-{column_index}-{card_index}"))
@@ -221,6 +264,21 @@ impl Editor {
                     .is_some_and(|target| target.column == column_index && target.before.is_none());
                 if lands_at_end {
                     cards.push(card_drop_line());
+                }
+                if loads_more {
+                    let hidden_count = column.rows.len() - shown_count;
+                    cards.push(
+                        load_more_button(
+                            ("board-load-more", column_index),
+                            hidden_count.min(BOARD_CARDS_PER_LOAD),
+                        )
+                        .debug_selector(move || format!("board-load-more-{column_index}"))
+                        .w_full()
+                        .on_click(cx.listener(move |editor, _, _, cx| {
+                            editor.load_more_cards(database_id, option, cx);
+                        }))
+                        .into_any_element(),
+                    );
                 }
                 let column_bounds = self.board_bounds.clone();
                 let new_card = new_page_card(("board-new-card", column_index))
@@ -377,6 +435,39 @@ mod tests {
                 .unwrap();
         }
         (workspace, tasks, status)
+    }
+
+    #[gpui::test]
+    fn a_long_column_shows_its_first_cards_then_load_more(cx: &mut TestAppContext) {
+        let (mut workspace, tasks, status) = tasks(true);
+        let not_started = workspace
+            .database(tasks)
+            .unwrap()
+            .property(status)
+            .unwrap()
+            .kind
+            .option_ids()[0];
+        for number in 0..BOARD_CARDS_PER_LOAD + 5 {
+            let row = workspace
+                .add_database_row(tasks, format!("Task {number}"))
+                .unwrap();
+            workspace
+                .set_property_value(row, status, PropertyValue::Status(not_started))
+                .unwrap();
+        }
+        let (_, cx) = open_editor_on(cx, workspace, tasks, Caret::new(0, 0));
+        cx.simulate_resize(gpui::size(px(1600.), px(20000.)));
+        // Column 1 is "Not started": Write, then the new tasks.
+        let last_shown = BOARD_CARDS_PER_LOAD - 1;
+        assert!(is_drawn(format!("board-card-1-{last_shown}").leak(), cx));
+        assert!(!is_drawn(
+            format!("board-card-1-{BOARD_CARDS_PER_LOAD}").leak(),
+            cx
+        ));
+        click("board-load-more-1", cx);
+        let last_card = BOARD_CARDS_PER_LOAD + 5;
+        assert!(is_drawn(format!("board-card-1-{last_card}").leak(), cx));
+        assert!(!is_drawn("board-load-more-1", cx), "every card is shown");
     }
 
     #[gpui::test]

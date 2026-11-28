@@ -9,9 +9,10 @@
 //! - An image is drawn at its own width, at most the text's, never
 //!   cropped: its height follows its proportions.
 //!
-//! Memory: an image is decoded when its block is drawn (the page's list
-//! only draws the blocks on screen), and the editor keeps at most
-//! [`DECODED_IMAGE_LIMIT`] decoded images, forgetting the ones drawn
+//! Memory: an image is decoded when its block (or a gallery card showing
+//! it as a cover) is drawn, and the page's list only draws what is on
+//! screen. The editor keeps at most [`DECODED_IMAGE_LIMIT`] decoded images
+//! besides those drawn in the current frame, forgetting the ones drawn
 //! longest ago.
 
 use std::collections::HashMap;
@@ -31,9 +32,9 @@ use crate::theme;
 /// How many decoded images the editor keeps at most.
 pub(super) const DECODED_IMAGE_LIMIT: usize = 24;
 
-/// An image of a block, decoded and ready to draw.
+/// An image of a block or a cover, decoded and ready to draw.
 pub(super) struct DecodedImage {
-    image: Arc<Image>,
+    pub(super) image: Arc<Image>,
     /// Its width and height in pixels, when its header could be read.
     size: Option<(u32, u32)>,
     /// The frame it was last drawn in: the oldest go first.
@@ -90,10 +91,12 @@ fn read_dropped_file(path: &Path) -> Result<ReadFile, String> {
 pub(super) type DecodedImages = HashMap<AssetId, DecodedImage>;
 
 impl Editor {
-    /// Decodes an image block's image if it isn't yet, and marks it as
-    /// drawn in this frame. Past [`DECODED_IMAGE_LIMIT`] images, the one
-    /// drawn longest ago is forgotten.
-    pub(super) fn keep_block_image_decoded(&mut self, image: AssetId) {
+    /// Decodes an image if it isn't yet, and marks it as drawn in this
+    /// frame. Past [`DECODED_IMAGE_LIMIT`] images, the one drawn longest ago
+    /// is forgotten, never one drawn in this frame: a screen showing more
+    /// images than the limit would otherwise decode them again at every
+    /// frame.
+    pub(super) fn keep_image_decoded(&mut self, image: AssetId) {
         let frame = self.frame_number;
         if let Some(decoded) = self.decoded_images.get_mut(&image) {
             decoded.last_drawn = frame;
@@ -109,6 +112,7 @@ impl Editor {
             && let Some(oldest) = self
                 .decoded_images
                 .iter()
+                .filter(|(_, decoded)| decoded.last_drawn < frame)
                 .min_by_key(|(_, decoded)| decoded.last_drawn)
                 .map(|(id, _)| *id)
         {

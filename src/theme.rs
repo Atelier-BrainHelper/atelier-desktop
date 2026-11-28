@@ -524,6 +524,9 @@ pub const ICON_PICKER_LIST_HEIGHT: f32 = 272.;
 /// Height of a page's cover image.
 pub const PAGE_COVER_HEIGHT: f32 = 220.;
 
+/// Height of the cover band at the top of a gallery's cards.
+pub const GALLERY_COVER_HEIGHT: f32 = 132.;
+
 // --- Cover patterns and the cover picker (ADR 0017) ---------------------------
 
 /// The paper under a pattern cover.

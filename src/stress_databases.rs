@@ -2,7 +2,7 @@
 //! images, the way `--stress` measures pages (see `sample`). It lives in
 //! memory only, so it never mixes with real notes.
 //!
-//! It holds three pages, each opened at launch with `--open`:
+//! It holds four pages, each opened at launch with `--open`:
 //!
 //! - `--open tasks` (the default): a database of `n` rows
 //!   (`--stress-databases <n>`, 10,000 by default) with every common
@@ -14,6 +14,9 @@
 //! - `--open photos`: a page with a cover and an image block per photo of
 //!   `--photos <folder>` (JPEG, PNG, GIF, WebP, HEIC). Without a folder,
 //!   generated pictures stand in for photos.
+//! - `--open gallery`: a database of pages shown as a gallery, each page
+//!   with one of those photos as its cover (`--gallery-pages <n>`, 300 by
+//!   default; the photos are used again in turn when there are fewer).
 //!
 //! Building it prints how long each view of the big database takes to
 //! compute, once, outside any frame.
@@ -21,13 +24,14 @@
 //! ```text
 //! cargo run --release -- --stress-databases 50000 --layout board --scroll-test
 //! cargo run --release -- --stress-databases --open photos --photos ~/Pictures/Trip
+//! cargo run --release -- --stress-databases --open gallery --gallery-pages 500 --photos ~/Pictures/Trip
 //! ```
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use atelier_core::{
-    Block, BlockKind, CalendarDate, DatabaseDisplay, DocumentId, Filter, FilterCondition,
+    AssetId, Block, BlockKind, CalendarDate, DatabaseDisplay, DocumentId, Filter, FilterCondition,
     MAX_IMAGE_BYTES, NumberFormat, OptionColor, PageCover, PageIcon, PropertyId, PropertyType,
     PropertyValue, SelectOption, SortDirection, ViewId, ViewLayout, Workspace,
 };
@@ -42,6 +46,9 @@ pub const DEFAULT_ROW_COUNT: usize = 10_000;
 /// Databases shown inside the "inline" page, and rows in each.
 const INLINE_DATABASE_COUNT: usize = 20;
 const INLINE_DATABASE_ROWS: usize = 200;
+
+/// Pages of the cover gallery when `--gallery-pages` has no number.
+pub const DEFAULT_GALLERY_PAGE_COUNT: usize = 300;
 
 /// Rows added between two saves while generating, as the app's autosave
 /// would.
@@ -64,6 +71,8 @@ pub enum StartPage {
     Inline,
     /// The page of photos.
     Photos,
+    /// The gallery of pages with covers.
+    Gallery,
 }
 
 /// What `--stress-databases` builds, read from the command line.
@@ -78,11 +87,14 @@ pub struct StressDatabases {
     pub first_view: String,
     /// The folder of photos, if any.
     pub photos: Option<PathBuf>,
+    /// Pages of the gallery whose cards show covers.
+    pub gallery_page_count: usize,
 }
 
 impl StressDatabases {
-    /// Reads `--stress-databases [n]`, `--open`, `--layout` and `--photos`
-    /// from the command line; `None` without `--stress-databases`.
+    /// Reads `--stress-databases [n]`, `--open`, `--layout`, `--photos` and
+    /// `--gallery-pages` from the command line; `None` without
+    /// `--stress-databases`.
     pub fn from_args(args: &[String]) -> Option<Self> {
         let position = args.iter().position(|arg| arg == "--stress-databases")?;
         let value_after = |flag: &str| {
@@ -98,6 +110,7 @@ impl StressDatabases {
         let start_page = match value_after("--open").as_deref() {
             Some("inline") => StartPage::Inline,
             Some("photos") => StartPage::Photos,
+            Some("gallery") => StartPage::Gallery,
             _ => StartPage::Tasks,
         };
         Some(Self {
@@ -105,6 +118,9 @@ impl StressDatabases {
             start_page,
             first_view: value_after("--layout").unwrap_or_else(|| "table".to_string()),
             photos: value_after("--photos").map(PathBuf::from),
+            gallery_page_count: value_after("--gallery-pages")
+                .and_then(|count| count.parse().ok())
+                .unwrap_or(DEFAULT_GALLERY_PAGE_COUNT),
         })
     }
 
@@ -129,14 +145,29 @@ impl StressDatabases {
         perf::report("inline databases built", inline_started.elapsed());
 
         let photos_started = Instant::now();
-        let photos_page = add_photos_page(&mut workspace, self.photos.as_deref());
+        let pictures = match self.photos.as_deref() {
+            Some(folder) => read_photos(folder),
+            None => generated_pictures(GENERATED_PICTURE_COUNT, GENERATED_PICTURE_SIZE),
+        };
+        let images = add_images(&mut workspace, pictures);
+        let photos_page = add_photos_page(&mut workspace, &images);
         perf::report("photos page built", photos_started.elapsed());
+
+        let gallery_started = Instant::now();
+        let gallery = add_cover_gallery(
+            &mut workspace,
+            &mut random,
+            &images,
+            self.gallery_page_count,
+        );
+        perf::report("cover gallery built", gallery_started.elapsed());
 
         perf::report("stress-databases workspace built", build_started.elapsed());
         let start_page = match self.start_page {
             StartPage::Tasks => tasks,
             StartPage::Inline => inline_page,
             StartPage::Photos => photos_page,
+            StartPage::Gallery => gallery,
         };
         (workspace, start_page)
     }
@@ -417,26 +448,26 @@ fn add_inline_databases(workspace: &mut Workspace, random: &mut StressRandom) ->
     page
 }
 
-/// Adds the page of photos: a cover, then each photo of `folder` (or
-/// generated pictures) as an image block under a line of text. Returns it.
-fn add_photos_page(workspace: &mut Workspace, folder: Option<&Path>) -> DocumentId {
-    let pictures = match folder {
-        Some(folder) => read_photos(folder),
-        None => generated_pictures(),
-    };
+/// Adds `pictures` to the workspace's images, and returns their ids. A
+/// picture the workspace refuses is left out.
+fn add_images(workspace: &mut Workspace, pictures: Vec<Vec<u8>>) -> Vec<AssetId> {
     let total_bytes: usize = pictures.iter().map(Vec::len).sum();
     log::info!(
         "stress-databases: {} pictures, {:.1} MB in all",
         pictures.len(),
         total_bytes as f64 / 1_000_000.
     );
-    let page = workspace.create_page(format!("Photos: {} images", pictures.len()));
-    let mut cover = None;
-    for (picture_number, bytes) in pictures.into_iter().enumerate() {
-        let Ok(image) = workspace.add_image(bytes) else {
-            continue;
-        };
-        cover.get_or_insert(image);
+    pictures
+        .into_iter()
+        .filter_map(|bytes| workspace.add_image(bytes).ok())
+        .collect()
+}
+
+/// Adds the page of photos: the first image as its cover, then each image
+/// as an image block under a line of text. Returns it.
+fn add_photos_page(workspace: &mut Workspace, images: &[AssetId]) -> DocumentId {
+    let page = workspace.create_page(format!("Photos: {} images", images.len()));
+    for (picture_number, &image) in images.iter().enumerate() {
         workspace.edit_page(page, |page| {
             let last_block = page.blocks.len() - 1;
             let image_block = page.place_image_block(last_block, image);
@@ -448,9 +479,45 @@ fn add_photos_page(workspace: &mut Workspace, folder: Option<&Path>) -> Document
     }
     workspace.edit_page(page, |page| {
         page.icon = Some(PageIcon::emoji("📷"));
-        page.cover = cover.map(PageCover::centered);
+        page.cover = images.first().copied().map(PageCover::centered);
     });
     page
+}
+
+/// Adds a database of `page_count` task pages shown as a gallery, each page
+/// with one of `images` as its cover, in turn (none without images).
+/// Returns it.
+fn add_cover_gallery(
+    workspace: &mut Workspace,
+    random: &mut StressRandom,
+    images: &[AssetId],
+    page_count: usize,
+) -> DocumentId {
+    let (gallery, views) = add_tasks_database(
+        workspace,
+        random,
+        &format!("Gallery: {page_count} pages with covers"),
+        page_count,
+    );
+    put_view_first(workspace, gallery, &views, "gallery");
+    workspace.edit_page(gallery, |page| page.icon = Some(PageIcon::emoji("🖼️")));
+    if images.is_empty() {
+        return gallery;
+    }
+    let rows = workspace
+        .open_database(gallery)
+        .map(|database| database.rows().to_vec())
+        .unwrap_or_default();
+    for (page_number, row) in rows.into_iter().enumerate() {
+        let cover = images[page_number % images.len()];
+        workspace.edit_page(row, |page| page.cover = Some(PageCover::centered(cover)));
+        if page_number % ROWS_BETWEEN_SAVES == 0 {
+            workspace
+                .save_changes()
+                .expect("the workspace is in memory");
+        }
+    }
+    gallery
 }
 
 /// The photos of `folder`, sorted by name, at most [`MOST_PHOTOS`]. HEIC
@@ -488,11 +555,10 @@ fn read_photos(folder: &Path) -> Vec<Vec<u8>> {
     photos
 }
 
-/// Pictures made up on the spot, when there is no folder of photos: soft
-/// gradients of different colors, saved as PNG.
-fn generated_pictures() -> Vec<Vec<u8>> {
-    let (width, height) = GENERATED_PICTURE_SIZE;
-    (0..GENERATED_PICTURE_COUNT)
+/// `count` pictures of `size` made up on the spot, when there is no folder
+/// of photos: soft gradients of different colors, saved as PNG.
+fn generated_pictures(count: usize, (width, height): (u32, u32)) -> Vec<Vec<u8>> {
+    (0..count)
         .map(|picture_number| {
             let hue_shift = (picture_number * 37 % 256) as u8;
             let mut pixels = Vec::with_capacity((width * height * 3) as usize);
@@ -632,6 +698,7 @@ mod tests {
         assert_eq!(stress.start_page, StartPage::Photos);
         assert_eq!(stress.first_view, "board");
         assert_eq!(stress.photos, Some(PathBuf::from("/tmp/trip")));
+        assert_eq!(stress.gallery_page_count, DEFAULT_GALLERY_PAGE_COUNT);
     }
 
     #[test]
@@ -655,5 +722,64 @@ mod tests {
             database.views()[0].layout,
             ViewLayout::Board { group_by: Some(_) }
         ));
+    }
+
+    /// Builds a cover gallery of `page_count` pages from `images`, and
+    /// checks every page got a cover, in turn, and the gallery comes first.
+    fn check_cover_gallery(workspace: &mut Workspace, images: &[AssetId], page_count: usize) {
+        let mut random = StressRandom(7);
+        let gallery = add_cover_gallery(workspace, &mut random, images, page_count);
+        let database = workspace.open_database(gallery).unwrap();
+        assert_eq!(database.views()[0].layout, ViewLayout::Gallery);
+        let rows = database.rows().to_vec();
+        assert_eq!(rows.len(), page_count);
+        for (page_number, row) in rows.into_iter().enumerate() {
+            assert_eq!(
+                workspace.info(row).and_then(|info| info.cover),
+                Some(images[page_number % images.len()]),
+                "page {page_number}"
+            );
+        }
+    }
+
+    #[test]
+    fn hundreds_of_gallery_pages_take_the_pictures_in_turn_as_covers() {
+        let mut workspace = Workspace::new();
+        let images = add_images(&mut workspace, generated_pictures(7, (16, 9)));
+        assert_eq!(images.len(), 7);
+        check_cover_gallery(&mut workspace, &images, 300);
+    }
+
+    #[test]
+    fn a_folder_gives_its_images_and_skips_other_files() {
+        let folder = std::env::temp_dir().join(format!(
+            "atelier-stress-photos-{}",
+            atelier_core::AssetId::new().0
+        ));
+        std::fs::create_dir_all(&folder).unwrap();
+        for (number, picture) in generated_pictures(3, (8, 8)).into_iter().enumerate() {
+            std::fs::write(folder.join(format!("photo-{number}.png")), picture).unwrap();
+        }
+        std::fs::write(folder.join("notes.txt"), "not an image").unwrap();
+        let photos = read_photos(&folder);
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(photos.len(), 3);
+    }
+
+    /// The same gallery with real photos, from the folder in the
+    /// `ATELIER_PHOTOS` environment variable. Slow (it reads the photos),
+    /// so only run on demand:
+    ///
+    /// ```text
+    /// ATELIER_PHOTOS=~/Pictures/Trip cargo test --release -- --ignored gallery_of_real_photos
+    /// ```
+    #[test]
+    #[ignore = "reads a folder of photos given by ATELIER_PHOTOS"]
+    fn a_gallery_of_real_photos_fills_hundreds_of_pages() {
+        let folder = std::env::var("ATELIER_PHOTOS").expect("ATELIER_PHOTOS names a folder");
+        let mut workspace = Workspace::new();
+        let images = add_images(&mut workspace, read_photos(Path::new(&folder)));
+        assert!(!images.is_empty(), "the folder holds photos");
+        check_cover_gallery(&mut workspace, &images, 500);
     }
 }
