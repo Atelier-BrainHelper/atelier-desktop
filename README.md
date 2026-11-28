@@ -74,6 +74,7 @@ scripts/run.sh                              # the same, signed on macOS (see bel
 | `--insecure-dev-keys` | Keeps the workspace key in a plain file of the workspace folder (`insecure-dev-keys/`) instead of the system keychain. **Not secure**: for tests, scripts, and Linux without a Secret Service. Use it with `--workspace` on a throwaway folder. |
 | `--bench [block count]` | A page of generated blocks (10,000 by default) in memory, nothing saved: `--bench 50000`. For speed checks, in a release build. |
 | `--stress` | A big generated workspace in memory, nothing saved: 2,000 pages up to 6 levels deep, pages of 10,000, 20,000 and 50,000 blocks, and a "Stress test" page that explains it. Prints timings. |
+| `--stress-databases [row count]` | A generated workspace to measure databases and images, in memory, nothing saved: a database of 10,000 rows by default, inline databases, a page of photos, a gallery with covers. Prints timings. Its own options are [below](#databases-and-images-stress-databases). |
 | `--timings` | Prints timings in the terminal: time to the first frame, to open a page, to show a key… |
 | `--typing-test` | Types by itself, like a fast typist, then prints how long keys took to handle and to show, and how long saves took. Use it on a throwaway workspace: `--workspace /tmp/try --typing-test`. |
 | `--scroll-test` | Scrolls the open page by itself, then prints how regular the frames were. Pairs with `--bench`. |
@@ -86,12 +87,58 @@ cargo run --release -- --bench 10000 --scroll-test
 cargo run --release -- --workspace /tmp/try --insecure-dev-keys --typing-test --timings
 ```
 
-### Prototypes (examples)
+### Databases and images: `--stress-databases`
+
+`--stress-databases [row count]` builds four pages; `--open` picks the one
+shown at launch. The other options refine them.
+
+| Option | What it does |
+|---|---|
+| `--open tasks` | *(default)* The big database: every common property type, and four views (table, board by status, gallery, a table that filters and sorts). |
+| `--open inline` | A page holding 20 databases of 200 rows, shown in the page as tables, boards and galleries in turn. |
+| `--open photos` | A page with a cover and one image block per photo. |
+| `--open gallery` | A database of pages shown as a gallery, each page with a photo as its cover. |
+| `--layout table\|board\|gallery\|filtered` | Which view of the big database comes first (`table` by default). |
+| `--photos <folder>` | The photos to use (JPEG, PNG, GIF, WebP, HEIC; at most 200). Without it, generated pictures stand in for photos. |
+| `--gallery-pages <n>` | Pages in the gallery (300 by default); the photos are used again in turn when there are fewer. |
+| `--on-disk` | Keeps the workspace in an encrypted database in a temporary folder (emptied at each launch with it), as the app keeps yours: reading an image then costs what it costs for real. Without it, everything stays in memory. |
 
 ```bash
-cargo run --release --example motion      # animations (springs)
-cargo run --release --example whiteboard  # infinite canvas: draw, pan, pinch
-cargo run --release --example fonts       # compares the bundled fonts
+cargo run --release -- --stress-databases 50000 --layout board --scroll-test
+cargo run --release -- --stress-databases --open inline --scroll-test
+cargo run --release -- --stress-databases --on-disk --open photos --photos ~/Pictures/Trip --scroll-test
+cargo run --release -- --stress-databases --on-disk --open gallery --gallery-pages 500 --photos ~/Pictures/Trip --scroll-test
+```
+
+To see the peak memory too, run the built app through `/usr/bin/time -l`
+on macOS (`/usr/bin/time -v` on Linux):
+
+```bash
+cargo build --release
+/usr/bin/time -l target/release/atelier --stress-databases --open gallery --scroll-test
+```
+
+### Prototypes (examples)
+
+Small standalone windows that tried an idea before it went into the app.
+
+```bash
+cargo run --release --example motion                  # animations (springs), with the mouse
+cargo run --release --example motion -- --autoplay    # plays every animation in a loop
+cargo run --release --example whiteboard              # infinite canvas: draw, pan, pinch
+cargo run --release --example fonts                   # compares the bundled fonts
+```
+
+The whiteboard takes these options:
+
+| Option | What it does |
+|---|---|
+| `--strokes <n>` | Fills the board with `n` random scribbles (10,000 without a number). |
+| `--zoom <z>` | Starts at that zoom (`0.04` shows every scribble). |
+| `--pan-test` | Moves and zooms by itself, then prints how regular the frames were. |
+
+```bash
+cargo run --release --example whiteboard -- --strokes 20000 --pan-test
 ```
 
 ### Signed builds on macOS: `scripts/run.sh`
@@ -146,7 +193,28 @@ mv ~/Library/Application\ Support/Atelier/workspaces/<id> ~/Desktop/atelier-old-
 ```bash
 scripts/check.sh    # formatting, lints (warnings are errors), every test: before every commit
 cargo test          # the tests only, UI tests included
+cargo test gallery  # only the tests whose name holds "gallery"
 ```
+
+Some tests are too slow for every run and only run on demand
+(`--ignored`):
+
+| Test | What it does |
+|---|---|
+| `a_gallery_of_real_photos_fills_hundreds_of_pages` | Builds a gallery of hundreds of pages with the photos of the folder in `ATELIER_PHOTOS` as covers. |
+
+```bash
+ATELIER_PHOTOS=~/Pictures/Trip cargo test --release -- --ignored gallery_of_real_photos
+```
+
+## Other scripts
+
+| Script | What it does |
+|---|---|
+| `scripts/bundle-macos.sh [label]` | Builds `Atelier.app`, signed, inside a `.dmg`, in `target/bundle/`. Signed with `ATELIER_SIGNING_IDENTITY` when set, ad hoc otherwise. |
+| `scripts/bundle-linux.sh [label]` | Builds an AppImage in `target/bundle/` (needs `appimagetool`). |
+| `scripts/release.sh [--dry-run] [--clean] <version>` | Cuts a release: checks the three repositories, merges `proto` into `main`, tags `v<version>` and pushes; the tag starts the GitHub workflow that publishes the DMG and the AppImage. `--dry-run` checks everything and changes nothing. |
+| `scripts/generate_icon_keywords.py <downloads folder>` | Rebuilds the search keywords of the icon picker (`assets/search/*.tsv`) from downloaded emoji and icon data (see the script's header). |
 
 ## Branches
 
