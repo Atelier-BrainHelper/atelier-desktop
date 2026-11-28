@@ -7,7 +7,10 @@
 //! screen, never larger than the photo itself, and turned the way the
 //! camera says (EXIF orientation). Decoding a photo takes a moment, so it
 //! happens off the interface's thread; until then, its place is drawn
-//! empty.
+//! empty. A few images are decoded at once ([`DECODES_AT_ONCE`]), so the
+//! interface keeps some of the computer's cores while a gallery fills up;
+//! the last asked for come first, since they are what the user now looks
+//! at, and an image no longer on screen by its turn is not decoded.
 //!
 //! The editor keeps the copies drawn last ([`ImageUse::kept_count`] of each
 //! use), never forgetting one drawn in the current frame: a screen showing
@@ -30,6 +33,11 @@ use crate::theme;
 /// Pixels of a Retina screen per point of the interface: copies are made
 /// for it, so they stay sharp there.
 const SCREEN_SCALE: f32 = 2.;
+
+/// How many images are decoded at the same time. Each one keeps a core
+/// busy for a moment; scrolling a gallery of photos decoded them all at
+/// once before, and the interface missed frames for lack of cores.
+const DECODES_AT_ONCE: usize = 4;
 
 /// Where an image is drawn, which sets the size of its decoded copy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -92,6 +100,18 @@ pub(super) struct DecodedImages {
     /// Copies forgotten since the last frame, still in the window's
     /// textures.
     forgotten: Vec<Arc<RenderImage>>,
+    /// Images waiting for their turn to be decoded, the last asked for at
+    /// the end: it is decoded first.
+    waiting: Vec<WaitingImage>,
+    /// How many images are being decoded, at most [`DECODES_AT_ONCE`].
+    decoding_count: usize,
+}
+
+/// An image waiting to be decoded, with its stored bytes.
+struct WaitingImage {
+    image: AssetId,
+    image_use: ImageUse,
+    bytes: Arc<[u8]>,
 }
 
 impl DecodedImages {
@@ -132,6 +152,33 @@ impl DecodedImages {
                 self.forgotten.push(copy);
             }
         }
+        let images = &self.images;
+        self.waiting
+            .retain(|waiting| images.contains_key(&(waiting.image, waiting.image_use)));
+    }
+
+    /// The next image to decode if one may start now: the last asked for
+    /// still on screen (drawn in `current_frame`). Those waiting but no
+    /// longer on screen are forgotten on the way; they are asked for again
+    /// if they come back.
+    fn next_to_decode(&mut self, current_frame: u64) -> Option<WaitingImage> {
+        if self.decoding_count >= DECODES_AT_ONCE {
+            return None;
+        }
+        while let Some(waiting) = self.waiting.pop() {
+            let key = (waiting.image, waiting.image_use);
+            match self.images.get(&key) {
+                Some(decoded) if decoded.last_drawn >= current_frame => {
+                    self.decoding_count += 1;
+                    return Some(waiting);
+                }
+                Some(_) => {
+                    self.images.remove(&key);
+                }
+                None => {}
+            }
+        }
+        None
     }
 }
 
@@ -189,25 +236,46 @@ impl Editor {
             },
         );
         self.decoded_images.forget_old(image_use, frame);
-        let decoding = cx
-            .background_executor()
-            .spawn(async move { decode_copy(&bytes, image_use) });
-        cx.spawn(async move |editor, cx| {
-            let Some(copy) = decoding.await else {
-                return;
-            };
-            editor
-                .update(cx, |editor, cx| {
-                    // Forgotten meanwhile: nothing to keep it for.
-                    if let Some(decoded) = editor.decoded_images.images.get_mut(&(image, image_use))
-                    {
-                        decoded.copy = Some(Arc::new(copy));
-                        cx.notify();
-                    }
-                })
-                .ok();
-        })
-        .detach();
+        self.decoded_images.waiting.push(WaitingImage {
+            image,
+            image_use,
+            bytes,
+        });
+        self.start_waiting_decodes(cx);
+    }
+
+    /// Starts decoding waiting images, as many as may run at once, off the
+    /// interface's thread. Each one, when done, is kept (unless forgotten
+    /// meanwhile), lets the next start, and draws the window again.
+    fn start_waiting_decodes(&mut self, cx: &mut Context<Self>) {
+        while let Some(WaitingImage {
+            image,
+            image_use,
+            bytes,
+        }) = self.decoded_images.next_to_decode(self.frame_number)
+        {
+            let decoding = cx
+                .background_executor()
+                .spawn(async move { decode_copy(&bytes, image_use) });
+            cx.spawn(async move |editor, cx| {
+                let copy = decoding.await;
+                editor
+                    .update(cx, |editor, cx| {
+                        editor.decoded_images.decoding_count -= 1;
+                        // Forgotten meanwhile: nothing to keep it for.
+                        if let Some(copy) = copy
+                            && let Some(decoded) =
+                                editor.decoded_images.images.get_mut(&(image, image_use))
+                        {
+                            decoded.copy = Some(Arc::new(copy));
+                            cx.notify();
+                        }
+                        editor.start_waiting_decodes(cx);
+                    })
+                    .ok();
+            })
+            .detach();
+        }
     }
 
     /// Removes the copies forgotten since the last frame from the window's
@@ -264,6 +332,65 @@ mod tests {
         let first_pixel = &copy.as_bytes(0).unwrap()[..4];
         assert_eq!(first_pixel, [10, 30, 200, 255]);
         assert!(decode_copy(b"not an image", ImageUse::Block).is_none());
+    }
+
+    /// `decoded` asked for `image` in `frame`, as `keep_image_decoded` does.
+    fn ask_for(decoded: &mut DecodedImages, image: AssetId, frame: u64) {
+        decoded.images.insert(
+            (image, ImageUse::CardCover),
+            DecodedImage {
+                natural_size: None,
+                copy: None,
+                last_drawn: frame,
+            },
+        );
+        decoded.waiting.push(WaitingImage {
+            image,
+            image_use: ImageUse::CardCover,
+            bytes: Arc::from(Vec::new()),
+        });
+    }
+
+    #[test]
+    fn a_few_images_are_decoded_at_once_the_last_asked_for_first() {
+        let mut decoded = DecodedImages::default();
+        let images: Vec<AssetId> = (0..DECODES_AT_ONCE + 2).map(|_| AssetId::new()).collect();
+        for &image in &images {
+            ask_for(&mut decoded, image, 1);
+        }
+        let started: Vec<AssetId> = std::iter::from_fn(|| decoded.next_to_decode(1))
+            .map(|waiting| waiting.image)
+            .collect();
+        let last_asked_for: Vec<AssetId> =
+            images.iter().rev().take(DECODES_AT_ONCE).copied().collect();
+        assert_eq!(started, last_asked_for);
+        // One done: the next may start.
+        decoded.decoding_count -= 1;
+        assert_eq!(
+            decoded.next_to_decode(1).map(|waiting| waiting.image),
+            Some(images[1])
+        );
+    }
+
+    #[test]
+    fn an_image_no_longer_on_screen_is_not_decoded() {
+        let mut decoded = DecodedImages::default();
+        let scrolled_past = AssetId::new();
+        let on_screen = AssetId::new();
+        ask_for(&mut decoded, scrolled_past, 1);
+        ask_for(&mut decoded, on_screen, 2);
+        decoded
+            .images
+            .get_mut(&(on_screen, ImageUse::CardCover))
+            .unwrap()
+            .last_drawn = 3;
+        assert_eq!(
+            decoded.next_to_decode(3).map(|waiting| waiting.image),
+            Some(on_screen)
+        );
+        assert!(decoded.next_to_decode(3).is_none());
+        // Forgotten, so it is asked for again if it comes back.
+        assert!(decoded.get(scrolled_past, ImageUse::CardCover).is_none());
     }
 
     #[test]
