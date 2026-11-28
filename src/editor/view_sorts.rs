@@ -22,8 +22,7 @@ use atelier_core::{
     Database, DocumentId, EditKind, PropertyId, PropertyType, SortDirection, View, ViewId,
 };
 use gpui::{
-    AnyElement, Context, Div, ElementId, FontWeight, MouseButton, SharedString, Stateful, div,
-    prelude::*, px,
+    AnyElement, Context, Div, ElementId, FontWeight, SharedString, Stateful, div, prelude::*, px,
 };
 
 use super::Editor;
@@ -188,23 +187,12 @@ impl Editor {
                     .text_color(theme::menu_text_secondary())
                     .child(ui_icon(direction_icon(sort.direction), 14.))
                     .child(direction_label(sort.direction));
-                let remove = div()
-                    .id(("view-sort-remove", index))
-                    .debug_selector(move || format!("view-sort-remove-{index}"))
-                    .ml(px(4.))
-                    .size(px(20.))
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(4.))
-                    .hover(|style| style.bg(theme::hover()))
-                    .child(ui_icon("icons/x.svg", 14.).text_color(theme::menu_text_secondary()))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(move |editor, _, _, cx| {
+                let remove = menu::remove_button("view-sort-remove", index).on_click(cx.listener(
+                    move |editor, _, _, cx| {
                         cx.stop_propagation();
                         editor.set_view_sort(database_id, view_id, property_id, None, cx);
-                    }));
+                    },
+                ));
                 let line = menu::button_with_icon(
                     ("view-sort", index),
                     property_icon_of(property, theme::MENU_ICON_SIZE),
@@ -309,11 +297,11 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use atelier_core::{Caret, PropertyValue, Workspace};
-    use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
+    use gpui::{Entity, TestAppContext, VisualTestContext};
 
     use super::*;
     use crate::editor::ListItem;
-    use crate::editor::test_support::open_editor_on;
+    use crate::editor::test_support::{click, is_drawn, open_editor_on};
 
     /// A "Books" database whose rows are, in manual order, Sapiens (by
     /// Harari), Dune (by Herbert) and Emma (by Austen), with an "Author"
@@ -335,19 +323,6 @@ mod tests {
                 .unwrap();
         }
         (workspace, books, author)
-    }
-
-    fn click(selector: &'static str, cx: &mut VisualTestContext) {
-        cx.run_until_parked();
-        let bounds = cx
-            .debug_bounds(selector)
-            .unwrap_or_else(|| panic!("{selector} is drawn"));
-        cx.simulate_click(bounds.center(), Modifiers::none());
-    }
-
-    fn is_drawn(selector: &'static str, cx: &mut VisualTestContext) -> bool {
-        cx.run_until_parked();
-        cx.debug_bounds(selector).is_some()
     }
 
     /// The titles of the table's rows, top to bottom.

@@ -968,7 +968,9 @@ mod tests {
     use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
 
     use super::*;
-    use crate::editor::test_support::{handle_of_block, open_editor, outline, point_in_block};
+    use crate::editor::test_support::{
+        click, handle_of_block, open_editor, outline, point_in_block,
+    };
 
     const TEXT: BlockKind = BlockKind::Paragraph;
 
@@ -993,14 +995,6 @@ mod tests {
         let handle = handle_of_block(editor, block_index, cx);
         cx.simulate_mouse_down(handle, MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_up(handle, MouseButton::Left, Modifiers::none());
-    }
-
-    fn click(selector: &'static str, cx: &mut VisualTestContext) {
-        cx.run_until_parked();
-        let bounds = cx
-            .debug_bounds(selector)
-            .unwrap_or_else(|| panic!("{selector} is drawn"));
-        cx.simulate_click(bounds.center(), Modifiers::none());
     }
 
     /// `None` when the menu is closed; otherwise its open sub-menu, if any.

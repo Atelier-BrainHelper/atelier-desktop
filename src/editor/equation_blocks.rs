@@ -98,15 +98,10 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use atelier_core::{Block, BlockKind, Workspace};
-    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+    use gpui::{Modifiers, TestAppContext};
 
     use super::*;
-    use crate::editor::test_support::open_editor_on;
-
-    fn is_drawn(selector: &'static str, cx: &mut VisualTestContext) -> bool {
-        cx.run_until_parked();
-        cx.debug_bounds(selector).is_some()
-    }
+    use crate::editor::test_support::{is_drawn, open_editor_on};
 
     /// A page with a paragraph, then an equation block with `source`.
     fn page_with_equation(source: &str) -> (Workspace, atelier_core::DocumentId) {

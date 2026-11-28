@@ -19,18 +19,13 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use atelier_core::{DocumentId, EditKind};
-use gpui::{
-    AnyElement, Bounds, Context, MouseDownEvent, Pixels, Point, anchored, deferred, div, point,
-    prelude::*, px,
-};
+use gpui::{AnyElement, Bounds, Context, MouseDownEvent, Pixels, Point, px};
 
+use super::drag_label::drag_label;
 use super::{Editor, displayed_title};
-use crate::theme;
 
 /// How far the mouse moves, in pixels, before a press becomes a drag.
 const DRAG_START_DISTANCE: f32 = 4.;
-/// Where the dragged rows' label sits, from the pointer.
-const DRAG_LABEL_OFFSET: f32 = 12.;
 
 /// The table's rows drawn in the last frame, top to bottom, with where.
 pub(super) type TableRowsBounds = Rc<RefCell<Vec<(DocumentId, Bounds<Pixels>)>>>;
@@ -298,36 +293,7 @@ impl Editor {
             }
             rows => format!("{} pages", rows.len()),
         };
-        let offset = px(DRAG_LABEL_OFFSET);
-        Some(
-            deferred(
-                anchored()
-                    .position(drag.position + point(offset, offset))
-                    .snap_to_window_with_margin(px(8.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .max_w(px(theme::SIDEBAR_DRAG_LABEL_WIDTH))
-                            .h(px(theme::SIDEBAR_ROW_HEIGHT))
-                            .px(px(10.))
-                            .rounded(px(6.))
-                            .bg(theme::surface())
-                            .border_1()
-                            .border_color(theme::border())
-                            .shadow_lg()
-                            .opacity(0.92)
-                            .text_size(px(14.))
-                            .text_color(theme::text())
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(label),
-                    ),
-            )
-            .with_priority(2)
-            .into_any_element(),
-        )
+        Some(drag_label(None, label, drag.position))
     }
 }
 
@@ -337,7 +303,7 @@ mod tests {
     use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, point};
 
     use super::*;
-    use crate::editor::test_support::open_editor_on;
+    use crate::editor::test_support::{click, is_drawn, open_editor_on};
 
     /// A "Books" database with four rows, and their ids.
     fn books() -> (Workspace, DocumentId, Vec<DocumentId>) {
@@ -348,19 +314,6 @@ mod tests {
             .map(|title| workspace.add_database_row(books, *title).unwrap())
             .collect();
         (workspace, books, rows)
-    }
-
-    fn click(selector: &'static str, cx: &mut VisualTestContext) {
-        cx.run_until_parked();
-        let bounds = cx
-            .debug_bounds(selector)
-            .unwrap_or_else(|| panic!("{selector} is drawn"));
-        cx.simulate_click(bounds.center(), Modifiers::none());
-    }
-
-    fn is_drawn(selector: &'static str, cx: &mut VisualTestContext) -> bool {
-        cx.run_until_parked();
-        cx.debug_bounds(selector).is_some()
     }
 
     fn row_order(

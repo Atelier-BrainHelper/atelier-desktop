@@ -289,6 +289,27 @@ pub(super) fn button_with_icon(
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
+/// The small "×" at the end of a menu line that removes what the line
+/// stands for (a view's sort, a filter). Its id is `(name, index)`, and
+/// tests find it as `"{name}-{index}"`. A press on it doesn't reach the
+/// line under it; the caller adds the click, which should stop there too
+/// (`cx.stop_propagation()`) so the line's own click doesn't run.
+pub(super) fn remove_button(name: &'static str, index: usize) -> Stateful<Div> {
+    div()
+        .id((name, index))
+        .debug_selector(move || format!("{name}-{index}"))
+        .ml(px(4.))
+        .size(px(20.))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .hover(|style| style.bg(theme::hover()))
+        .child(icon("icons/x.svg", 14.).text_color(theme::menu_text_secondary()))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
 /// A button showing any content on the left instead of an icon and a
 /// label (an option's pill), and its shortcut or tick on the right.
 pub(super) fn button_with_content(

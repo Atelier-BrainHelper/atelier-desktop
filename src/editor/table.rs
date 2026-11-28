@@ -1190,10 +1190,10 @@ fn square_button(
 #[cfg(test)]
 mod tests {
     use atelier_core::{Caret, PropertyType, ViewLayout, Workspace};
-    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+    use gpui::TestAppContext;
 
     use super::*;
-    use crate::editor::test_support::open_editor_on;
+    use crate::editor::test_support::{click, is_drawn, open_editor_on};
 
     /// A "Books" database with an "Author" column and one row, and a second
     /// view, "Short", that hides "Author".
@@ -1213,19 +1213,6 @@ mod tests {
             })
             .unwrap();
         (workspace, books, first_view, short_view)
-    }
-
-    fn click(selector: &'static str, cx: &mut VisualTestContext) {
-        cx.run_until_parked();
-        let bounds = cx
-            .debug_bounds(selector)
-            .unwrap_or_else(|| panic!("{selector} is drawn"));
-        cx.simulate_click(bounds.center(), Modifiers::none());
-    }
-
-    fn is_drawn(selector: &'static str, cx: &mut VisualTestContext) -> bool {
-        cx.run_until_parked();
-        cx.debug_bounds(selector).is_some()
     }
 
     #[gpui::test]

@@ -70,6 +70,7 @@ mod column_resize;
 mod cover_pattern;
 mod cover_picker;
 mod date_editor;
+mod drag_label;
 mod emoji_colors;
 mod equation_blocks;
 mod equation_editor;

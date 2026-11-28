@@ -523,25 +523,12 @@ fn seconds_since_1970() -> u64 {
 #[cfg(test)]
 mod tests {
     use atelier_core::{Caret, DocumentId, Workspace};
-    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+    use gpui::TestAppContext;
 
     use super::*;
-    use crate::editor::test_support::open_editor_on;
+    use crate::editor::test_support::{click, is_drawn, open_editor_on};
 
     /// Clicks the middle of the element drawn with this debug selector.
-    fn click(selector: &'static str, cx: &mut VisualTestContext) {
-        cx.run_until_parked();
-        let bounds = cx
-            .debug_bounds(selector)
-            .unwrap_or_else(|| panic!("{selector} is drawn"));
-        cx.simulate_click(bounds.center(), Modifiers::none());
-    }
-
-    fn is_drawn(selector: &'static str, cx: &mut VisualTestContext) -> bool {
-        cx.run_until_parked();
-        cx.debug_bounds(selector).is_some()
-    }
-
     /// Two top-level pages, "Today" then "Ideas".
     fn two_pages() -> (Workspace, DocumentId, DocumentId) {
         let mut workspace = Workspace::new();

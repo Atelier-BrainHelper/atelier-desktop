@@ -534,28 +534,15 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use atelier_core::{BlockKind, Caret};
-    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+    use gpui::{TestAppContext, VisualTestContext};
 
     use super::*;
-    use crate::editor::test_support::open_editor;
+    use crate::editor::test_support::{click, is_drawn, open_editor};
 
     const PAGE: &[(BlockKind, &str, usize)] = &[
         (BlockKind::Title, "T", 0),
         (BlockKind::Paragraph, "hello world", 0),
     ];
-
-    fn click(selector: &'static str, cx: &mut VisualTestContext) {
-        cx.run_until_parked();
-        let bounds = cx
-            .debug_bounds(selector)
-            .unwrap_or_else(|| panic!("{selector} is drawn"));
-        cx.simulate_click(bounds.center(), Modifiers::none());
-    }
-
-    fn is_drawn(selector: &'static str, cx: &mut VisualTestContext) -> bool {
-        cx.run_until_parked();
-        cx.debug_bounds(selector).is_some()
-    }
 
     /// A page whose paragraph "hello world" has "hello" selected.
     fn hello_selected(cx: &mut TestAppContext) -> (gpui::Entity<Editor>, &mut VisualTestContext) {

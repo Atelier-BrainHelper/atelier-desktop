@@ -14,7 +14,7 @@ use atelier_core::{
     PagePropertiesValues, PageStore, StoreChanges, StoreError, StoredDocument, Workspace,
     WorkspaceSettings,
 };
-use gpui::{Entity, Pixels, Point, TestAppContext, VisualTestContext, point, px};
+use gpui::{Entity, Modifiers, Pixels, Point, TestAppContext, VisualTestContext, point, px};
 
 use super::Editor;
 use crate::theme;
@@ -55,6 +55,24 @@ pub(super) fn open_editor_on(
     editor.update(cx, |editor, cx| editor.set_caret(caret, cx));
     cx.run_until_parked();
     (editor, cx)
+}
+
+/// Clicks the middle of the element tagged `selector` (`debug_selector`),
+/// once everything pending has run. Panics when it isn't drawn, which
+/// makes the test fail with its name.
+pub(super) fn click(selector: &'static str, cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    let bounds = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} is drawn"));
+    cx.simulate_click(bounds.center(), Modifiers::none());
+}
+
+/// Whether the element tagged `selector` (`debug_selector`) is on screen,
+/// once everything pending has run.
+pub(super) fn is_drawn(selector: &'static str, cx: &mut VisualTestContext) -> bool {
+    cx.run_until_parked();
+    cx.debug_bounds(selector).is_some()
 }
 
 /// The open page as `(text, depth)` pairs, title included.

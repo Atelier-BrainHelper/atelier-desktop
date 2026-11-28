@@ -388,9 +388,9 @@ fn render_pattern_card(
 mod tests {
     use super::*;
     use atelier_core::{BlockKind, Caret};
-    use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
+    use gpui::{Entity, TestAppContext, VisualTestContext};
 
-    use crate::editor::test_support::open_editor;
+    use crate::editor::test_support::{click, open_editor};
 
     const PAGE: &[(BlockKind, &str, usize)] = &[
         (BlockKind::Title, "T", 0),
@@ -406,12 +406,6 @@ mod tests {
             let page = editor.history.current_page();
             editor.open_cover_picker(page, point(px(100.), px(100.)), cx);
         });
-        cx.run_until_parked();
-    }
-
-    fn click(element: &'static str, cx: &mut VisualTestContext) {
-        let center = cx.debug_bounds(element).unwrap().center();
-        cx.simulate_click(center, Modifiers::none());
         cx.run_until_parked();
     }
 

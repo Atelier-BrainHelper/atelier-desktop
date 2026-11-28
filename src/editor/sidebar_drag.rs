@@ -21,12 +21,11 @@ use std::time::Duration;
 
 use atelier_core::{DocumentId, DocumentKind, PagePlace};
 use gpui::{
-    AnyElement, Bounds, Context, MouseDownEvent, Pixels, Point, Task, anchored, deferred, div,
-    point, prelude::*, px,
+    AnyElement, Bounds, Context, MouseDownEvent, Pixels, Point, Task, point, prelude::*, px,
 };
 
+use super::drag_label::drag_label;
 use super::{Editor, displayed_icon, displayed_title};
-use crate::theme;
 
 /// How far the mouse moves, in pixels, before a press becomes a drag.
 const DRAG_START_DISTANCE: f32 = 4.;
@@ -37,8 +36,6 @@ const ROW_EDGE_SHARE: f32 = 0.25;
 const UNFOLD_DELAY: Duration = Duration::from_millis(600);
 /// Distance from the top or bottom of the list where a drag scrolls it.
 const DRAG_SCROLL_EDGE: f32 = 32.;
-/// Where the dragged page's label sits, from the pointer.
-const DRAG_LABEL_OFFSET: f32 = 12.;
 
 /// Where one row of the tree was drawn in the last frame.
 #[derive(Clone, Copy, Debug)]
@@ -306,35 +303,11 @@ impl Editor {
         let drag = self.sidebar_drag.as_ref().filter(|drag| drag.moved)?;
         let info = self.workspace.info(drag.page);
         let title = displayed_title(info.map_or("", |info| info.title.as_str())).to_string();
-        let offset = px(DRAG_LABEL_OFFSET);
-        Some(
-            deferred(
-                anchored()
-                    .position(drag.position + point(offset, offset))
-                    .snap_to_window_with_margin(px(8.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .max_w(px(theme::SIDEBAR_DRAG_LABEL_WIDTH))
-                            .h(px(theme::SIDEBAR_ROW_HEIGHT))
-                            .px(px(10.))
-                            .rounded(px(6.))
-                            .bg(theme::surface())
-                            .border_1()
-                            .border_color(theme::border())
-                            .shadow_lg()
-                            .opacity(0.92)
-                            .text_size(px(14.))
-                            .text_color(theme::text())
-                            .child(displayed_icon(info))
-                            .child(div().truncate().child(title)),
-                    ),
-            )
-            .with_priority(2)
-            .into_any_element(),
-        )
+        Some(drag_label(
+            Some(displayed_icon(info).into_any_element()),
+            title,
+            drag.position,
+        ))
     }
 }
 

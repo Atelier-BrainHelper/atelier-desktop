@@ -719,7 +719,7 @@ mod tests {
     use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
 
     use super::*;
-    use crate::editor::test_support::open_editor_on;
+    use crate::editor::test_support::{click, is_drawn, open_editor_on};
 
     /// A "Books" database with an "Author" column and one row.
     fn books() -> (Workspace, DocumentId, PropertyId) {
@@ -730,19 +730,6 @@ mod tests {
             .unwrap();
         workspace.add_database_row(books, "Dune").unwrap();
         (workspace, books, author)
-    }
-
-    fn click(selector: &'static str, cx: &mut VisualTestContext) {
-        cx.run_until_parked();
-        let bounds = cx
-            .debug_bounds(selector)
-            .unwrap_or_else(|| panic!("{selector} is drawn"));
-        cx.simulate_click(bounds.center(), Modifiers::none());
-    }
-
-    fn is_drawn(selector: &'static str, cx: &mut VisualTestContext) -> bool {
-        cx.run_until_parked();
-        cx.debug_bounds(selector).is_some()
     }
 
     fn first_view_shows(

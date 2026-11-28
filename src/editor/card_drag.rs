@@ -17,18 +17,14 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use atelier_core::{DocumentId, EditKind, SelectOptionId, ViewId};
-use gpui::{
-    AnyElement, Bounds, Context, MouseDownEvent, Pixels, Point, anchored, deferred, div, point,
-    prelude::*, px,
-};
+use gpui::{AnyElement, Bounds, Context, MouseDownEvent, Pixels, Point, div, prelude::*, px};
 
+use super::drag_label::drag_label;
 use super::{Editor, displayed_title};
 use crate::theme;
 
 /// How far the mouse moves, in pixels, before a press becomes a drag.
 const DRAG_START_DISTANCE: f32 = 4.;
-/// Where the dragged card's title sits, from the pointer.
-const DRAG_LABEL_OFFSET: f32 = 12.;
 
 /// Where the boards' columns and cards were drawn in the last frame.
 #[derive(Default)]
@@ -257,36 +253,7 @@ impl Editor {
         let drag = self.card_drag.as_ref().filter(|drag| drag.moved)?;
         let info = self.workspace.info(drag.row);
         let label = displayed_title(info.map_or("", |info| info.title.as_str())).to_string();
-        let offset = px(DRAG_LABEL_OFFSET);
-        Some(
-            deferred(
-                anchored()
-                    .position(drag.position + point(offset, offset))
-                    .snap_to_window_with_margin(px(8.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .max_w(px(theme::SIDEBAR_DRAG_LABEL_WIDTH))
-                            .h(px(theme::SIDEBAR_ROW_HEIGHT))
-                            .px(px(10.))
-                            .rounded(px(6.))
-                            .bg(theme::surface())
-                            .border_1()
-                            .border_color(theme::border())
-                            .shadow_lg()
-                            .opacity(0.92)
-                            .text_size(px(14.))
-                            .text_color(theme::text())
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(label),
-                    ),
-            )
-            .with_priority(2)
-            .into_any_element(),
-        )
+        Some(drag_label(None, label, drag.position))
     }
 }
 
@@ -303,7 +270,7 @@ pub(super) fn card_drop_line() -> AnyElement {
 #[cfg(test)]
 mod tests {
     use atelier_core::{Caret, PropertyId, PropertyType, PropertyValue, ViewLayout, Workspace};
-    use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
+    use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, point};
 
     use super::*;
     use crate::editor::test_support::open_editor_on;

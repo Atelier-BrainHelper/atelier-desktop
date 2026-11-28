@@ -29,12 +29,12 @@ use atelier_core::{
     CalendarDate, Database, DateTarget, DocumentId, EditKind, Filter, FilterCondition, Property,
     PropertyType, SelectOptionId, View, ViewId,
 };
-use gpui::{AnyElement, Context, MouseButton, div, prelude::*, px};
+use gpui::{AnyElement, Context, div, prelude::*, px};
 
 use super::Editor;
 use super::cell_editing::options_of;
 use super::menu::{self, Shortcut};
-use super::table::{option_pill, property_icon_of, ui_icon};
+use super::table::{option_pill, property_icon_of};
 use super::text_field::TextField;
 use super::view_menu::{ViewMenu, ViewMenuPage};
 use super::view_sorts::view_setting_chip;
@@ -584,23 +584,12 @@ impl Editor {
             .enumerate()
             .filter_map(|(position, filter)| {
                 let property = database.property(filter.property)?;
-                let remove = div()
-                    .id(("view-filter-remove", position))
-                    .debug_selector(move || format!("view-filter-remove-{position}"))
-                    .ml(px(4.))
-                    .size(px(20.))
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(4.))
-                    .hover(|style| style.bg(theme::hover()))
-                    .child(ui_icon("icons/x.svg", 14.).text_color(theme::menu_text_secondary()))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(move |editor, _, _, cx| {
+                let remove = menu::remove_button("view-filter-remove", position).on_click(
+                    cx.listener(move |editor, _, _, cx| {
                         cx.stop_propagation();
                         editor.remove_view_filter(position, cx);
-                    }));
+                    }),
+                );
                 let line = menu::button_with_icon(
                     ("view-filter", position),
                     property_icon_of(property, theme::MENU_ICON_SIZE),
@@ -817,11 +806,11 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use atelier_core::{Caret, PropertyId, PropertyValue, Workspace};
-    use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
+    use gpui::{Entity, TestAppContext, VisualTestContext};
 
     use super::*;
     use crate::editor::ListItem;
-    use crate::editor::test_support::open_editor_on;
+    use crate::editor::test_support::{click, is_drawn, open_editor_on};
 
     /// A "Books" database: Dune (Herbert, done, owned, 9.5), Emma (Austen,
     /// not started, 7) and Persuasion (Austen, in progress, owned, no
@@ -870,19 +859,6 @@ mod tests {
             }
         }
         (workspace, books, author, status)
-    }
-
-    fn click(selector: &'static str, cx: &mut VisualTestContext) {
-        cx.run_until_parked();
-        let bounds = cx
-            .debug_bounds(selector)
-            .unwrap_or_else(|| panic!("{selector} is drawn"));
-        cx.simulate_click(bounds.center(), Modifiers::none());
-    }
-
-    fn is_drawn(selector: &'static str, cx: &mut VisualTestContext) -> bool {
-        cx.run_until_parked();
-        cx.debug_bounds(selector).is_some()
     }
 
     /// The titles of the table's rows, top to bottom.

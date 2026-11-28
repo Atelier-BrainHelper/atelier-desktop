@@ -17,8 +17,8 @@
 //! table.
 
 use atelier_core::{
-    BoardColumn, CalendarDate, DocumentId, EditKind, Property, PropertyType, PropertyValue,
-    SelectOptionId, ViewLayout,
+    BoardColumn, CalendarDate, DocumentId, EditKind, Property, PropertyType, SelectOptionId,
+    ViewLayout,
 };
 use gpui::{
     AnyElement, Context, CursorStyle, MouseButton, MouseDownEvent, Pixels, canvas, div, prelude::*,
@@ -111,14 +111,8 @@ impl Editor {
             return;
         };
         self.give_new_row_its_filter_values(database_id, row);
-        let result = match option {
-            Some(option) => {
-                let value = match kind {
-                    PropertyType::Status { .. } => PropertyValue::Status(option),
-                    _ => PropertyValue::Select(option),
-                };
-                self.workspace.set_property_value(row, group_by, value)
-            }
+        let result = match option.and_then(|option| kind.option_value(option)) {
+            Some(value) => self.workspace.set_property_value(row, group_by, value),
             None => self.workspace.clear_property_value(row, group_by),
         };
         if let Err(error) = result {
@@ -345,24 +339,11 @@ impl Editor {
 
 #[cfg(test)]
 mod tests {
-    use atelier_core::{Caret, DatabaseDisplay, PropertyId, Workspace};
-    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+    use atelier_core::{Caret, DatabaseDisplay, PropertyId, PropertyValue, Workspace};
+    use gpui::TestAppContext;
 
     use super::*;
-    use crate::editor::test_support::open_editor_on;
-
-    fn click(selector: &'static str, cx: &mut VisualTestContext) {
-        cx.run_until_parked();
-        let bounds = cx
-            .debug_bounds(selector)
-            .unwrap_or_else(|| panic!("{selector} is drawn"));
-        cx.simulate_click(bounds.center(), Modifiers::none());
-    }
-
-    fn is_drawn(selector: &'static str, cx: &mut VisualTestContext) -> bool {
-        cx.run_until_parked();
-        cx.debug_bounds(selector).is_some()
-    }
+    use crate::editor::test_support::{click, is_drawn, open_editor_on};
 
     /// A "Tasks" database with a status and rows Write (not started) and
     /// Ship (done), its first view a board when `as_board`.

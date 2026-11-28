@@ -251,23 +251,10 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use atelier_core::{Caret, Workspace};
-    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+    use gpui::{Modifiers, TestAppContext};
 
     use super::*;
-    use crate::editor::test_support::open_editor_on;
-
-    fn click(selector: &'static str, cx: &mut VisualTestContext) {
-        cx.run_until_parked();
-        let bounds = cx
-            .debug_bounds(selector)
-            .unwrap_or_else(|| panic!("{selector} is drawn"));
-        cx.simulate_click(bounds.center(), Modifiers::none());
-    }
-
-    fn is_drawn(selector: &'static str, cx: &mut VisualTestContext) -> bool {
-        cx.run_until_parked();
-        cx.debug_bounds(selector).is_some()
-    }
+    use crate::editor::test_support::{click, is_drawn, open_editor_on};
 
     /// A "Notes" page with an inline "Books" database (its second block)
     /// holding `row_count` rows, then a paragraph.
