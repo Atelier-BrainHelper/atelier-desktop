@@ -4,7 +4,8 @@
 //! The file itself is kept encrypted in the workspace (`Workspace::add_file`).
 //! - "Open" writes a decrypted copy in a folder of the system's temporary
 //!   folder and opens it with the system's app for its kind. That folder is
-//!   emptied each time the app starts: decrypted copies don't stay around.
+//!   emptied when the app quits, so decrypted copies don't stay around
+//!   between sessions; launching empties it too, in case the app crashed.
 //! - "Save a copy…" asks where to save it, then writes it there.
 //!
 //! `/file` asks for a file; files dropped on a block go below it (see
@@ -12,7 +13,7 @@
 
 use std::path::{Path, PathBuf};
 
-use atelier_core::{AssetId, DocumentId};
+use atelier_core::{AssetId, DocumentId, PendingAsset};
 use gpui::{AnyElement, Context, CursorStyle, FontWeight, div, prelude::*, px};
 
 use super::Editor;
@@ -25,9 +26,25 @@ fn opened_files_folder() -> PathBuf {
     std::env::temp_dir().join("atelier-opened-files")
 }
 
-/// Empties the folder of opened files, left by an earlier run.
+/// Empties the folder of opened files: when the app quits, and when it
+/// starts, for copies a crash left behind (otherwise the folder is already
+/// gone, and checking costs nothing).
 pub(super) fn forget_opened_files() {
     let _ = std::fs::remove_dir_all(opened_files_folder());
+}
+
+/// Reads `pending` and writes it at `path` (creating its folder): what
+/// "Open" and "Save a copy…" do off the interface's thread, since a large
+/// file takes a moment to read from the encrypted workspace.
+fn write_file_copy(pending: PendingAsset, path: &Path) -> Result<(), String> {
+    let bytes = pending
+        .read()
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "the file can't be read".to_string())?;
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+    }
+    std::fs::write(path, &bytes).map_err(|error| error.to_string())
 }
 
 /// A size in bytes, as people read it: `512 B`, `12 KB`, `3.4 MB`.
@@ -62,19 +79,16 @@ fn safe_file_name(name: &str) -> String {
 
 impl Editor {
     /// "Open": writes a decrypted copy of the file in the folder of opened
-    /// files, and opens it with the system's app.
+    /// files (read and written off the interface's thread), and opens it
+    /// with the system's app.
     fn open_block_file(&mut self, file: AssetId, name: String, cx: &mut Context<Self>) {
-        let Some(bytes) = self.workspace.asset(file) else {
-            return self.show_notice("The file can't be read");
-        };
-        let folder = opened_files_folder().join(file.0.to_string());
-        let path = folder.join(safe_file_name(&name));
+        let pending = self.workspace.pending_asset(file);
+        let path = opened_files_folder()
+            .join(file.0.to_string())
+            .join(safe_file_name(&name));
         let written = cx.background_executor().spawn({
             let path = path.clone();
-            async move {
-                std::fs::create_dir_all(&folder)?;
-                std::fs::write(&path, &bytes)
-            }
+            async move { write_file_copy(pending, &path) }
         });
         cx.spawn(async move |editor, cx| {
             let result = written.await;
@@ -91,11 +105,10 @@ impl Editor {
         .detach();
     }
 
-    /// "Save a copy…": asks where, then writes the file there.
+    /// "Save a copy…": asks where, then reads the file and writes it there,
+    /// off the interface's thread.
     fn save_block_file_copy(&mut self, file: AssetId, name: String, cx: &mut Context<Self>) {
-        let Some(bytes) = self.workspace.asset(file) else {
-            return self.show_notice("The file can't be read");
-        };
+        let pending = self.workspace.pending_asset(file);
         let downloads = std::env::var_os("HOME")
             .map(|home| Path::new(&home).join("Downloads"))
             .unwrap_or_else(std::env::temp_dir);
@@ -104,7 +117,10 @@ impl Editor {
             let Ok(Ok(Some(path))) = chosen.await else {
                 return;
             };
-            let result = std::fs::write(&path, &bytes);
+            let result = cx
+                .background_executor()
+                .spawn(async move { write_file_copy(pending, &path) })
+                .await;
             editor
                 .update(cx, |editor, cx| {
                     if let Err(error) = result {
@@ -207,6 +223,39 @@ mod tests {
         assert_eq!(readable_size(512), "512 B");
         assert_eq!(readable_size(12 * 1024), "12 KB");
         assert_eq!(readable_size(3_565_158), "3.4 MB");
+    }
+
+    #[gpui::test]
+    fn quitting_erases_the_decrypted_copies_of_opened_files(cx: &mut TestAppContext) {
+        let mut workspace = Workspace::new();
+        let page = workspace.create_page("Trip");
+        let (_editor, cx) = open_editor_on(cx, workspace, page, Caret::new(0, 0));
+        // A copy written by "Open" during the session.
+        let opened = opened_files_folder().join("a-file");
+        std::fs::create_dir_all(&opened).unwrap();
+        std::fs::write(opened.join("Ticket.pdf"), b"%PDF ticket").unwrap();
+        let app: &mut TestAppContext = cx;
+        app.update(|cx| cx.shutdown());
+        assert!(!opened_files_folder().exists());
+    }
+
+    #[test]
+    fn a_saved_file_is_copied_on_another_thread_into_a_new_folder() {
+        let mut workspace = Workspace::new();
+        let ticket = workspace.add_file(b"%PDF ticket".to_vec()).unwrap();
+        workspace.save_changes().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("opened").join("Ticket.pdf");
+        let pending = workspace.pending_asset(ticket);
+        let copy_path = path.clone();
+        let written = std::thread::spawn(move || write_file_copy(pending, &copy_path))
+            .join()
+            .unwrap();
+        assert_eq!(written, Ok(()));
+        assert_eq!(std::fs::read(&path).unwrap(), b"%PDF ticket");
+
+        let unknown = workspace.pending_asset(AssetId::new());
+        assert!(write_file_copy(unknown, &path).is_err());
     }
 
     #[test]

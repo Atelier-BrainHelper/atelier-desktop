@@ -805,7 +805,8 @@ impl Editor {
     ///
     /// If `start_page` is not a page of `workspace`.
     pub fn new(mut workspace: Workspace, start_page: DocumentId, cx: &mut Context<Self>) -> Self {
-        // Decrypted copies of files opened in an earlier run don't stay.
+        // Decrypted copies of opened files go when the app quits; only a
+        // crash leaves some behind.
         file_blocks::forget_opened_files();
         let title_length = workspace
             .open_page(start_page)
@@ -1014,16 +1015,18 @@ impl Editor {
         }));
     }
 
-    /// Quitting: hides the app at once, so quitting feels instant, then
-    /// closes the workspace, which saves and, for at most
-    /// [`CLOSING_TIME_LIMIT`], deletes the images and files no page uses any
-    /// more and gives their space back to the disk (ADR 0022).
+    /// Quitting: hides the app at once, so quitting feels instant, erases
+    /// the decrypted copies of opened files, then closes the workspace,
+    /// which saves and, for at most [`CLOSING_TIME_LIMIT`], deletes the
+    /// images and files no page uses any more and gives their space back to
+    /// the disk (ADR 0022).
     #[cfg_attr(test, allow(unused_variables))]
     fn close_workspace(&mut self, cx: &mut Context<Self>) {
         // GPUI's test platform can't hide an app (it panics): the tests
         // check the rest of closing.
         #[cfg(not(test))]
         cx.hide();
+        file_blocks::forget_opened_files();
         // The editor goes right after: it keeps an empty workspace meanwhile.
         let workspace = std::mem::replace(&mut self.workspace, Workspace::new());
         match workspace.close(CLOSING_TIME_LIMIT) {
