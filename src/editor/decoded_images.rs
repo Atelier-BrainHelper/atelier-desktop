@@ -5,8 +5,9 @@
 //! 48 MB, even on a card 240 pixels wide. So each image is decoded **once
 //! for each use** ([`ImageUse`]) at the size that use needs on a Retina
 //! screen, never larger than the photo itself, and turned the way the
-//! camera says (EXIF orientation). Decoding a photo takes a moment, so it
-//! happens off the interface's thread; until then, its place is drawn
+//! camera says (EXIF orientation). Reading a photo from the encrypted
+//! workspace (about 20 ms) and decoding it take a moment, so both happen
+//! off the interface's thread (ADR 0021); until then, its place is drawn
 //! empty. A few images are decoded at once ([`DECODES_AT_ONCE`]), so the
 //! interface keeps some of the computer's cores while a gallery fills up;
 //! the last asked for come first, since they are what the user now looks
@@ -22,7 +23,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 use std::sync::Arc;
 
-use atelier_core::{AssetId, image_size};
+use atelier_core::{AssetId, PendingAsset, image_size};
 use gpui::{Context, RenderImage, Window};
 use image::{DynamicImage, Frame, ImageDecoder, ImageReader};
 
@@ -84,9 +85,6 @@ impl ImageUse {
 
 /// An image decoded for one use.
 pub(super) struct DecodedImage {
-    /// Its natural width and height in pixels, read from its header at
-    /// once, so its block has the right size before it is decoded.
-    pub(super) natural_size: Option<(u32, u32)>,
     /// The copy to draw; `None` while it is decoded, or if it can't be.
     pub(super) copy: Option<Arc<RenderImage>>,
     /// The frame it was last drawn in: the oldest go first.
@@ -103,21 +101,32 @@ pub(super) struct DecodedImages {
     /// Images waiting for their turn to be decoded, the last asked for at
     /// the end: it is decoded first.
     waiting: Vec<WaitingImage>,
-    /// How many images are being decoded, at most [`DECODES_AT_ONCE`].
+    /// How many images are being read and decoded, at most
+    /// [`DECODES_AT_ONCE`].
     decoding_count: usize,
+    /// The natural width and height of the images read so far, in pixels,
+    /// kept for the whole session (a few bytes each): an image block takes
+    /// its real height as soon as its image was read once.
+    natural_sizes: HashMap<AssetId, (u32, u32)>,
 }
 
-/// An image waiting to be decoded, with its stored bytes.
+/// An image waiting to be read and decoded.
 struct WaitingImage {
     image: AssetId,
     image_use: ImageUse,
-    bytes: Arc<[u8]>,
+    /// Its bytes, read off the interface's thread when its turn comes.
+    pending: PendingAsset,
 }
 
 impl DecodedImages {
     /// The image decoded for `image_use`, if it was asked for.
     pub(super) fn get(&self, image: AssetId, image_use: ImageUse) -> Option<&DecodedImage> {
         self.images.get(&(image, image_use))
+    }
+
+    /// The natural width and height of `image` in pixels, once it was read.
+    pub(super) fn natural_size(&self, image: AssetId) -> Option<(u32, u32)> {
+        self.natural_sizes.get(&image).copied()
     }
 
     /// The copy of `image` for `image_use`, once decoded.
@@ -210,9 +219,9 @@ pub(super) fn decode_copy(bytes: &[u8], image_use: ImageUse) -> Option<RenderIma
 }
 
 impl Editor {
-    /// Makes sure `image` is decoded for `image_use` (off the interface's
-    /// thread the first time; the window is drawn again when it is ready),
-    /// and marks it as drawn in this frame.
+    /// Makes sure `image` is decoded for `image_use` (read and decoded off
+    /// the interface's thread the first time; the window is drawn again
+    /// when it is ready), and marks it as drawn in this frame.
     pub(super) fn keep_image_decoded(
         &mut self,
         image: AssetId,
@@ -224,13 +233,10 @@ impl Editor {
             decoded.last_drawn = frame;
             return;
         }
-        let Some(bytes) = self.workspace.asset(image) else {
-            return;
-        };
+        let pending = self.workspace.pending_asset(image);
         self.decoded_images.images.insert(
             (image, image_use),
             DecodedImage {
-                natural_size: image_size(&bytes),
                 copy: None,
                 last_drawn: frame,
             },
@@ -239,26 +245,47 @@ impl Editor {
         self.decoded_images.waiting.push(WaitingImage {
             image,
             image_use,
-            bytes,
+            pending,
         });
         self.start_waiting_decodes(cx);
     }
 
-    /// Starts decoding waiting images, as many as may run at once, off the
-    /// interface's thread. Each one, when done, is kept (unless forgotten
+    /// Starts reading and decoding waiting images, as many as may run at
+    /// once, off the interface's thread. Each one's natural size is kept as
+    /// soon as it is read; its copy, when decoded, is kept (unless forgotten
     /// meanwhile), lets the next start, and draws the window again.
     fn start_waiting_decodes(&mut self, cx: &mut Context<Self>) {
         while let Some(WaitingImage {
             image,
             image_use,
-            bytes,
+            pending,
         }) = self.decoded_images.next_to_decode(self.frame_number)
         {
-            let decoding = cx
-                .background_executor()
-                .spawn(async move { decode_copy(&bytes, image_use) });
+            let background = cx.background_executor().clone();
             cx.spawn(async move |editor, cx| {
-                let copy = decoding.await;
+                let reading = background.spawn(async move { pending.read() });
+                let bytes = match reading.await {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        log::warn!("an image can't be read: {error}");
+                        None
+                    }
+                };
+                let copy = match bytes {
+                    Some(bytes) => {
+                        if let Some(size) = image_size(&bytes) {
+                            editor
+                                .update(cx, |editor, cx| {
+                                    editor.remember_natural_size(image, size, cx);
+                                })
+                                .ok();
+                        }
+                        background
+                            .spawn(async move { decode_copy(&bytes, image_use) })
+                            .await
+                    }
+                    None => None,
+                };
                 editor
                     .update(cx, |editor, cx| {
                         editor.decoded_images.decoding_count -= 1;
@@ -275,6 +302,14 @@ impl Editor {
                     .ok();
             })
             .detach();
+        }
+    }
+
+    /// Keeps the natural size of `image`, read from its bytes, and draws the
+    /// window again if it is new: an image block takes its real height.
+    fn remember_natural_size(&mut self, image: AssetId, size: (u32, u32), cx: &mut Context<Self>) {
+        if self.decoded_images.natural_sizes.insert(image, size) != Some(size) {
+            cx.notify();
         }
     }
 
@@ -339,7 +374,6 @@ mod tests {
         decoded.images.insert(
             (image, ImageUse::CardCover),
             DecodedImage {
-                natural_size: None,
                 copy: None,
                 last_drawn: frame,
             },
@@ -347,7 +381,7 @@ mod tests {
         decoded.waiting.push(WaitingImage {
             image,
             image_use: ImageUse::CardCover,
-            bytes: Arc::from(Vec::new()),
+            pending: atelier_core::Workspace::new().pending_asset(image),
         });
     }
 
@@ -402,7 +436,6 @@ mod tests {
             decoded.images.insert(
                 (image, ImageUse::Block),
                 DecodedImage {
-                    natural_size: None,
                     copy: None,
                     last_drawn: frame as u64,
                 },
@@ -422,7 +455,6 @@ mod tests {
             on_screen.images.insert(
                 (image, ImageUse::Block),
                 DecodedImage {
-                    natural_size: None,
                     copy: None,
                     last_drawn: 7,
                 },

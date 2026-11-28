@@ -1,6 +1,9 @@
 //! `--stress-databases`: a generated workspace to measure databases and
 //! images, the way `--stress` measures pages (see `sample`). It lives in
-//! memory only, so it never mixes with real notes.
+//! memory only, so it never mixes with real notes, unless `--on-disk` asks
+//! for an encrypted database in a temporary folder, as the app keeps a
+//! real workspace: reading an image from it then costs what it costs the
+//! user (ADR 0021). That folder is emptied at each `--on-disk` launch.
 //!
 //! It holds four pages, each opened at launch with `--open`:
 //!
@@ -25,6 +28,7 @@
 //! cargo run --release -- --stress-databases 50000 --layout board --scroll-test
 //! cargo run --release -- --stress-databases --open photos --photos ~/Pictures/Trip
 //! cargo run --release -- --stress-databases --open gallery --gallery-pages 500 --photos ~/Pictures/Trip
+//! cargo run --release -- --stress-databases --on-disk --open gallery --photos ~/Pictures/Trip
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -33,7 +37,8 @@ use std::time::Instant;
 use atelier_core::{
     AssetId, Block, BlockKind, CalendarDate, DatabaseDisplay, DocumentId, Filter, FilterCondition,
     MAX_IMAGE_BYTES, NumberFormat, OptionColor, PageCover, PageIcon, PropertyId, PropertyType,
-    PropertyValue, SelectOption, SortDirection, ViewId, ViewLayout, Workspace,
+    PropertyValue, SelectOption, SortDirection, SqlitePageStore, ViewId, ViewLayout, Workspace,
+    WorkspaceKey,
 };
 
 use crate::editor::read_image_file;
@@ -53,6 +58,24 @@ pub const DEFAULT_GALLERY_PAGE_COUNT: usize = 300;
 /// Rows added between two saves while generating, as the app's autosave
 /// would.
 const ROWS_BETWEEN_SAVES: usize = 500;
+
+/// The temporary folder of `--on-disk`, emptied at each launch with it.
+const ON_DISK_FOLDER: &str = "atelier-stress-on-disk";
+
+/// An empty workspace in an encrypted database, in a temporary folder
+/// emptied first (`--on-disk`). Panics if it can't be created: there is
+/// nothing to measure then.
+fn on_disk_workspace() -> Workspace {
+    let folder = std::env::temp_dir().join(ON_DISK_FOLDER);
+    // Left by the previous launch, if any.
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).expect("the temporary folder of --on-disk");
+    let key = WorkspaceKey::generate().expect("a key for --on-disk");
+    let store = SqlitePageStore::open_encrypted(&folder.join("workspace.db"), &key)
+        .expect("the database of --on-disk");
+    log::info!("stress-databases: on disk in {}", folder.display());
+    Workspace::open(store).expect("an empty workspace")
+}
 
 /// Most photos read from `--photos`: enough to fill a long page.
 const MOST_PHOTOS: usize = 200;
@@ -89,11 +112,14 @@ pub struct StressDatabases {
     pub photos: Option<PathBuf>,
     /// Pages of the gallery whose cards show covers.
     pub gallery_page_count: usize,
+    /// Whether the workspace is kept in an encrypted database on disk
+    /// (`--on-disk`) rather than in memory.
+    pub on_disk: bool,
 }
 
 impl StressDatabases {
-    /// Reads `--stress-databases [n]`, `--open`, `--layout`, `--photos` and
-    /// `--gallery-pages` from the command line; `None` without
+    /// Reads `--stress-databases [n]`, `--open`, `--layout`, `--photos`,
+    /// `--gallery-pages` and `--on-disk` from the command line; `None` without
     /// `--stress-databases`.
     pub fn from_args(args: &[String]) -> Option<Self> {
         let position = args.iter().position(|arg| arg == "--stress-databases")?;
@@ -121,6 +147,7 @@ impl StressDatabases {
             gallery_page_count: value_after("--gallery-pages")
                 .and_then(|count| count.parse().ok())
                 .unwrap_or(DEFAULT_GALLERY_PAGE_COUNT),
+            on_disk: args.iter().any(|arg| arg == "--on-disk"),
         })
     }
 
@@ -128,7 +155,11 @@ impl StressDatabases {
     pub fn build(&self) -> (Workspace, DocumentId) {
         let build_started = Instant::now();
         let mut random = StressRandom(0x5eed_da7a_ba5e_0001);
-        let mut workspace = Workspace::new();
+        let mut workspace = if self.on_disk {
+            on_disk_workspace()
+        } else {
+            Workspace::new()
+        };
 
         let (tasks, views) = add_tasks_database(
             &mut workspace,
@@ -161,6 +192,11 @@ impl StressDatabases {
             self.gallery_page_count,
         );
         perf::report("cover gallery built", gallery_started.elapsed());
+        // Everything saved: images are then read from the store, as in a
+        // workspace opened from disk.
+        if let Err(error) = workspace.save_changes() {
+            log::warn!("stress-databases: the workspace can't be saved: {error}");
+        }
 
         perf::report("stress-databases workspace built", build_started.elapsed());
         let start_page = match self.start_page {
@@ -699,6 +735,10 @@ mod tests {
         assert_eq!(stress.first_view, "board");
         assert_eq!(stress.photos, Some(PathBuf::from("/tmp/trip")));
         assert_eq!(stress.gallery_page_count, DEFAULT_GALLERY_PAGE_COUNT);
+        assert!(!stress.on_disk, "in memory unless asked");
+        let on_disk =
+            StressDatabases::from_args(&args("atelier --stress-databases --on-disk")).unwrap();
+        assert!(on_disk.on_disk);
     }
 
     #[test]

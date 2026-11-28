@@ -8,9 +8,10 @@
 //!   for covers. The cursor then waits in the text block below the image.
 //! - An image is drawn at its own width, at most the text's, never
 //!   cropped: its height follows its proportions.
-//! - An image is decoded when its block is drawn (the page's list only
-//!   draws what is on screen), into a copy no wider than the page (see
-//!   `decoded_images`).
+//! - An image is read and decoded when its block is drawn (the page's list
+//!   only draws what is on screen), off the interface's thread, into a copy
+//!   no wider than the page (see `decoded_images`). Until its image is read
+//!   once, a block keeps a 16:9 place.
 
 use std::path::{Path, PathBuf};
 
@@ -198,7 +199,7 @@ impl Editor {
         let text_width =
             theme::PAGE_WIDTH - 2. * theme::PAGE_SIDE_PADDING - theme::INDENT_WIDTH * depth as f32;
         let decoded = self.decoded_images.get(image, ImageUse::Block);
-        let (width, height) = match decoded.and_then(|decoded| decoded.natural_size) {
+        let (width, height) = match self.decoded_images.natural_size(image) {
             Some((natural_width, natural_height)) if natural_width > 0 => {
                 let width = (natural_width as f32).min(text_width);
                 (width, width * natural_height as f32 / natural_width as f32)
