@@ -293,6 +293,34 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_saved_page_with_many_inline_databases_stays_open(cx: &mut TestAppContext) {
+        // More databases than the workspace keeps loaded pages: loading them
+        // all must not push the open page out of memory.
+        let mut workspace = Workspace::new();
+        let notes = workspace.create_page("Notes");
+        for number in 0..20 {
+            let last_block = workspace.page(notes).unwrap().blocks.len() - 1;
+            workspace
+                .create_sub_database(
+                    notes,
+                    last_block,
+                    format!("Table {number}"),
+                    DatabaseDisplay::Inline,
+                )
+                .unwrap();
+        }
+        // Only saved pages can leave memory.
+        workspace.save_changes().unwrap();
+        let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        cx.simulate_resize(gpui::size(px(1200.), px(20000.)));
+        cx.run_until_parked();
+        assert!(is_drawn("inline-database-20", cx));
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.page().id, notes);
+        });
+    }
+
+    #[gpui::test]
     fn only_the_first_rows_are_shown_and_a_line_opens_the_rest(cx: &mut TestAppContext) {
         let (workspace, notes, books) = notes_with_books(INLINE_ROW_LIMIT + 3);
         let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));

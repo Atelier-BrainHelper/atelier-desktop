@@ -2380,6 +2380,10 @@ impl Editor {
                 _ => None,
             })
             .collect();
+        // Before loading them: a page showing more databases than the
+        // workspace keeps loaded pages must not push itself out of memory.
+        self.workspace
+            .set_pages_in_view(std::iter::once(page_id).chain(inline_databases.iter().copied()));
         for database_id in inline_databases {
             self.workspace.open_database(database_id);
         }
