@@ -70,6 +70,7 @@ mod column_resize;
 mod cover_pattern;
 mod cover_picker;
 mod date_editor;
+mod decoded_images;
 mod drag_label;
 mod emoji_colors;
 mod equation_blocks;
@@ -588,7 +589,7 @@ pub struct Editor {
     /// when a block in that font is drawn.
     room_spaces: RefCell<HashMap<&'static str, equation_render::RoomSpaces>>,
     /// The decoded images of image blocks (see `image_blocks`).
-    decoded_images: image_blocks::DecodedImages,
+    decoded_images: decoded_images::DecodedImages,
     /// How many cards each board column shows (see `board`), once "Load
     /// more" was clicked; by database and column option.
     board_card_limits: HashMap<(DocumentId, Option<SelectOptionId>), usize>,
@@ -846,7 +847,7 @@ impl Editor {
             cover_images: HashMap::new(),
             equation_renderer: equation_render::EquationRenderer::new(),
             room_spaces: RefCell::new(HashMap::new()),
-            decoded_images: HashMap::new(),
+            decoded_images: decoded_images::DecodedImages::default(),
             board_card_limits: HashMap::new(),
             gallery_card_limits: HashMap::new(),
             shown_rows_cache: view_cache::ViewCache::default(),
@@ -2617,9 +2618,9 @@ impl Editor {
         if let Some(BlockKind::Image { image }) =
             self.page().blocks.get(item_index).map(|block| block.kind)
         {
-            self.keep_image_decoded(image);
+            self.keep_image_decoded(image, decoded_images::ImageUse::Block, cx);
         }
-        self.keep_gallery_covers_decoded(item_index);
+        self.keep_gallery_covers_decoded(item_index, cx);
         let item_content = if item_index < block_count {
             let editor_focused = self.focus_handle.is_focused(window);
             let depth = self.page().blocks[item_index].depth;
@@ -3854,6 +3855,7 @@ impl Render for Editor {
         self.schedule_save(cx);
         self.prepare_caret_reveal();
         self.run_scroll_test(window);
+        self.release_forgotten_images(window);
         if let Some(test) = &self.typing_test
             && let Some(typed_at) = test.borrow_mut().waiting_key.take()
         {

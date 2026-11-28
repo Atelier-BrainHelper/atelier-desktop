@@ -8,38 +8,21 @@
 //!   for covers. The cursor then waits in the text block below the image.
 //! - An image is drawn at its own width, at most the text's, never
 //!   cropped: its height follows its proportions.
-//!
-//! Memory: an image is decoded when its block (or a gallery card showing
-//! it as a cover) is drawn, and the page's list only draws what is on
-//! screen. The editor keeps at most [`DECODED_IMAGE_LIMIT`] decoded images
-//! besides those drawn in the current frame, forgetting the ones drawn
-//! longest ago.
+//! - An image is decoded when its block is drawn (the page's list only
+//!   draws what is on screen), into a copy no wider than the page (see
+//!   `decoded_images`).
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
-use atelier_core::{AssetId, BlockKind, EditKind, ImageKind, MAX_FILE_BYTES, image_size};
+use atelier_core::{AssetId, BlockKind, EditKind, ImageKind, MAX_FILE_BYTES};
 use gpui::{
-    AnyElement, Context, ExternalPaths, Image, ObjectFit, PathPromptOptions, div, img, prelude::*,
-    px,
+    AnyElement, Context, ExternalPaths, ObjectFit, PathPromptOptions, div, img, prelude::*, px,
 };
 
 use super::Editor;
-use super::page_cover::{convert_heic_to_jpeg, image_format, is_heic};
+use super::decoded_images::ImageUse;
+use super::page_cover::{convert_heic_to_jpeg, is_heic};
 use crate::theme;
-
-/// How many decoded images the editor keeps at most.
-pub(super) const DECODED_IMAGE_LIMIT: usize = 24;
-
-/// An image of a block or a cover, decoded and ready to draw.
-pub(super) struct DecodedImage {
-    pub(super) image: Arc<Image>,
-    /// Its width and height in pixels, when its header could be read.
-    size: Option<(u32, u32)>,
-    /// The frame it was last drawn in: the oldest go first.
-    last_drawn: u64,
-}
 
 /// A file read from disk, before the workspace keeps it.
 pub(super) enum ReadFile {
@@ -87,47 +70,7 @@ fn read_dropped_file(path: &Path) -> Result<ReadFile, String> {
     }
 }
 
-/// The decoded images of image blocks, by image.
-pub(super) type DecodedImages = HashMap<AssetId, DecodedImage>;
-
 impl Editor {
-    /// Decodes an image if it isn't yet, and marks it as drawn in this
-    /// frame. Past [`DECODED_IMAGE_LIMIT`] images, the one drawn longest ago
-    /// is forgotten, never one drawn in this frame: a screen showing more
-    /// images than the limit would otherwise decode them again at every
-    /// frame.
-    pub(super) fn keep_image_decoded(&mut self, image: AssetId) {
-        let frame = self.frame_number;
-        if let Some(decoded) = self.decoded_images.get_mut(&image) {
-            decoded.last_drawn = frame;
-            return;
-        }
-        let Some(bytes) = self.workspace.asset(image) else {
-            return;
-        };
-        let Some(kind) = ImageKind::of(&bytes) else {
-            return;
-        };
-        if self.decoded_images.len() >= DECODED_IMAGE_LIMIT
-            && let Some(oldest) = self
-                .decoded_images
-                .iter()
-                .filter(|(_, decoded)| decoded.last_drawn < frame)
-                .min_by_key(|(_, decoded)| decoded.last_drawn)
-                .map(|(id, _)| *id)
-        {
-            self.decoded_images.remove(&oldest);
-        }
-        self.decoded_images.insert(
-            image,
-            DecodedImage {
-                image: Arc::new(Image::from_bytes(image_format(kind), bytes.to_vec())),
-                size: image_size(&bytes),
-                last_drawn: frame,
-            },
-        );
-    }
-
     /// `/image` and `/file`: asks for a file, then puts it at
     /// `block_index` (an image becomes an image block, anything else a file
     /// block).
@@ -254,8 +197,8 @@ impl Editor {
         let depth = self.page().blocks[block_index].depth;
         let text_width =
             theme::PAGE_WIDTH - 2. * theme::PAGE_SIDE_PADDING - theme::INDENT_WIDTH * depth as f32;
-        let decoded = self.decoded_images.get(&image);
-        let (width, height) = match decoded.and_then(|decoded| decoded.size) {
+        let decoded = self.decoded_images.get(image, ImageUse::Block);
+        let (width, height) = match decoded.and_then(|decoded| decoded.natural_size) {
             Some((natural_width, natural_height)) if natural_width > 0 => {
                 let width = (natural_width as f32).min(text_width);
                 (width, width * natural_height as f32 / natural_width as f32)
@@ -270,13 +213,9 @@ impl Editor {
             .max_w_full()
             .rounded(px(4.))
             .overflow_hidden();
-        let picture = match decoded {
-            Some(decoded) => frame
-                .child(
-                    img(decoded.image.clone())
-                        .size_full()
-                        .object_fit(ObjectFit::Contain),
-                )
+        let picture = match decoded.and_then(|decoded| decoded.copy.clone()) {
+            Some(copy) => frame
+                .child(img(copy).size_full().object_fit(ObjectFit::Contain))
                 .into_any_element(),
             None => frame.bg(theme::hover()).into_any_element(),
         };

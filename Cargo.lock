@@ -475,6 +475,7 @@ dependencies = [
  "emojis",
  "gpui",
  "gpui_platform",
+ "image",
  "latex-rust",
  "log",
  "tempfile",

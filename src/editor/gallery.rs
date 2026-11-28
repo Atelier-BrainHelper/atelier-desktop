@@ -21,17 +21,18 @@ use atelier_core::{
     SelectOptionId,
 };
 use gpui::{
-    AnyElement, Context, CursorStyle, Div, ElementId, FontWeight, Image, ObjectFit, Stateful, div,
-    img, prelude::*, px,
+    AnyElement, Context, CursorStyle, Div, ElementId, FontWeight, ObjectFit, RenderImage, Stateful,
+    div, img, prelude::*, px,
 };
 
+use super::decoded_images::ImageUse;
 use super::inline_database::INLINE_ROW_LIMIT;
 use super::table::{checkbox, find_option, option_pill, ui_icon};
 use super::{Editor, ListItem, displayed_icon, displayed_title};
 use crate::theme;
 
 /// The width of a gallery card.
-const CARD_WIDTH: f32 = 240.;
+pub(super) const CARD_WIDTH: f32 = 240.;
 
 /// Space between two cards, across and down.
 const CARD_GAP: f32 = 16.;
@@ -55,8 +56,8 @@ pub(super) enum CardCover {
     /// An empty band: its page has no cover (or it isn't decoded), but
     /// other cards of its gallery have one.
     Blank,
-    /// Its page's cover image.
-    Image(Arc<Image>),
+    /// Its page's cover, decoded at the card's size.
+    Image(Arc<RenderImage>),
 }
 
 /// What a card shows for a value, read only: the same as a table cell. `None`
@@ -225,16 +226,18 @@ impl Editor {
         self.workspace
             .info(row)
             .and_then(|info| info.cover)
-            .and_then(|image| self.decoded_images.get(&image))
-            .map_or(CardCover::Blank, |decoded| {
-                CardCover::Image(decoded.image.clone())
-            })
+            .and_then(|image| self.decoded_images.copy(image, ImageUse::CardCover))
+            .map_or(CardCover::Blank, CardCover::Image)
     }
 
     /// Decodes the covers of the gallery cards that the list's item
     /// `item_index` shows, before it is drawn: a line of a full-page
     /// gallery, or a gallery inside the page.
-    pub(super) fn keep_gallery_covers_decoded(&mut self, item_index: usize) {
+    pub(super) fn keep_gallery_covers_decoded(
+        &mut self,
+        item_index: usize,
+        cx: &mut Context<Self>,
+    ) {
         let block_count = self.page().blocks.len();
         let card_rows: Vec<DocumentId> = if item_index < block_count {
             match self.page().blocks[item_index].kind {
@@ -264,7 +267,7 @@ impl Editor {
             .filter_map(|&row| self.workspace.info(row).and_then(|info| info.cover))
             .collect();
         for cover in covers {
-            self.keep_image_decoded(cover);
+            self.keep_image_decoded(cover, ImageUse::CardCover, cx);
         }
     }
 
@@ -648,9 +651,11 @@ mod tests {
     #[gpui::test]
     fn a_card_shows_its_page_cover_and_the_others_a_blank_band(cx: &mut TestAppContext) {
         let (mut workspace, books, _, [dune, emma]) = books();
-        // The header of a PNG is enough for the workspace to take it.
-        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
-        png.extend_from_slice(&[0, 0, 0, 2, 0, 0, 0, 1]);
+        let photo = image::RgbImage::from_pixel(800, 600, image::Rgb([20, 120, 200]));
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgb8(photo)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
         let image = workspace.add_image(png).unwrap();
         workspace.edit_page(dune, |page| {
             page.cover = Some(atelier_core::PageCover::centered(image));
@@ -664,9 +669,13 @@ mod tests {
         let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
         assert!(is_drawn("gallery-card-0", cx));
         editor.read_with(cx, |editor, _| {
+            let copy = editor
+                .decoded_images
+                .copy(image, ImageUse::CardCover)
+                .expect("decoded to draw");
             assert!(
-                editor.decoded_images.contains_key(&image),
-                "decoded to draw"
+                copy.size(0).width.0 <= 2 * CARD_WIDTH as i32,
+                "a copy at the card's size"
             );
             assert!(matches!(editor.card_cover(dune, true), CardCover::Image(_)));
             assert!(matches!(editor.card_cover(emma, true), CardCover::Blank));

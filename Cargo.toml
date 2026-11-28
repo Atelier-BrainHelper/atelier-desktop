@@ -46,6 +46,12 @@ log = "0.4.35"
 # (SIL OFL 1.1).
 latex-rust = "3.0.3"
 
+# Decodes images and makes smaller copies of them to draw (photos in image
+# blocks and on gallery cards), off the interface's thread (approved on
+# 2026-11-28). GPUI already uses it: same version, and only formats it
+# enables too, so nothing more is compiled. MIT OR Apache-2.0.
+image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "ba63a022c9a22ca66d68ef2a8f0bb9b5b0a9984d", features = ["wayland", "x11"] }
 
