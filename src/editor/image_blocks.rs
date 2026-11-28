@@ -274,6 +274,41 @@ mod tests {
     }
 
     #[gpui::test]
+    fn quitting_deletes_a_file_whose_block_was_deleted(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("workspace.db");
+        let open = || Workspace::open(atelier_core::SqlitePageStore::open(&path).unwrap()).unwrap();
+        let mut workspace = open();
+        let page = workspace.create_page("Trip");
+        let (editor, cx) = open_editor_on(cx, workspace, page, Caret::new(1, 0));
+        editor.update(cx, |editor, cx| {
+            let archive = ReadFile::Other {
+                name: "Photos.zip".to_string(),
+                bytes: b"PK archive".to_vec(),
+            };
+            editor.place_media(1, vec![Ok(archive)], cx);
+        });
+        let archive = editor.read_with(cx, |editor, _| editor.page().block_assets()[0]);
+        // Deleted, and undo could still bring it back while the app runs.
+        editor.update(cx, |editor, cx| {
+            editor.start_undo_step(EditKind::Other);
+            editor.edit_page(|page| {
+                page.blocks
+                    .retain(|block| !matches!(block.kind, BlockKind::File { .. }));
+            });
+            editor.set_caret(Caret::new(1, 0), cx);
+            cx.notify();
+        });
+        // Quitting closes the window: done from the app, not the window.
+        let app: &mut TestAppContext = cx;
+        app.update(|cx| cx.shutdown());
+        assert!(
+            open().asset(archive).is_none(),
+            "gone from the database once the app quit"
+        );
+    }
+
+    #[gpui::test]
     fn a_file_that_is_not_an_image_is_reported(cx: &mut TestAppContext) {
         let mut workspace = Workspace::new();
         let page = workspace.create_page("Trip");

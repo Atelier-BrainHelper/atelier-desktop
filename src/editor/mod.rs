@@ -366,6 +366,12 @@ type BlockLayouts = Rc<RefCell<Vec<Option<TextLayout>>>>;
 /// text never shows up late, even when scrolling fast.
 const BLOCK_LIST_OVERDRAW: f32 = 800.;
 
+/// How long quitting may spend deleting unused images and files and giving
+/// their space back, once the app is hidden (about 40 ms per photo). Short,
+/// so opening the app again right after finds it closed; the rest waits for
+/// the next quit.
+const CLOSING_TIME_LIMIT: Duration = Duration::from_secs(1);
+
 /// Space between the top of the page and its icon or title.
 const PAGE_TOP_PADDING: f32 = 48.;
 
@@ -808,9 +814,10 @@ impl Editor {
             .len();
         let caret = Caret::new(0, title_length);
         let seen_revision = workspace.revision();
-        // Quitting (Cmd+Q, or closing the last window) saves first.
-        cx.on_app_quit(|editor, _| {
-            editor.save_now();
+        // Quitting (Cmd+Q, or closing the last window) saves, then tidies the
+        // workspace up.
+        cx.on_app_quit(|editor, cx| {
+            editor.close_workspace(cx);
             async {}
         })
         .detach();
@@ -1007,8 +1014,34 @@ impl Editor {
         }));
     }
 
-    /// Saves every change now (after the timer, when changing page, when
-    /// quitting). If saving fails, the changes stay in memory and the next
+    /// Quitting: hides the app at once, so quitting feels instant, then
+    /// closes the workspace, which saves and, for at most
+    /// [`CLOSING_TIME_LIMIT`], deletes the images and files no page uses any
+    /// more and gives their space back to the disk (ADR 0022).
+    #[cfg_attr(test, allow(unused_variables))]
+    fn close_workspace(&mut self, cx: &mut Context<Self>) {
+        // GPUI's test platform can't hide an app (it panics): the tests
+        // check the rest of closing.
+        #[cfg(not(test))]
+        cx.hide();
+        // The editor goes right after: it keeps an empty workspace meanwhile.
+        let workspace = std::mem::replace(&mut self.workspace, Workspace::new());
+        match workspace.close(CLOSING_TIME_LIMIT) {
+            Ok(tidy_up) if tidy_up.removed_assets > 0 || !tidy_up.finished => log::info!(
+                "closing: {} unused files deleted{}",
+                tidy_up.removed_assets,
+                if tidy_up.finished {
+                    ""
+                } else {
+                    ", the rest at the next closing"
+                }
+            ),
+            Ok(_) => {}
+            Err(error) => log::error!("the workspace couldn't be closed cleanly: {error}"),
+        }
+    }
+
+    /// Saves every change now (after the timer, when changing page). If saving fails, the changes stay in memory and the next
     /// change tries again.
     fn save_now(&mut self) {
         self.save_task = None;
