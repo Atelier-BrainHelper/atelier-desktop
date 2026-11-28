@@ -465,7 +465,7 @@ impl Editor {
             return;
         };
         let view_id = self.shown_view(database_id, database).id;
-        let Some(property) = database.property(property_id).cloned() else {
+        let Some(property) = database.source().property(property_id).cloned() else {
             return;
         };
         self.add_view_filter(database_id, view_id, &property, cx);
@@ -583,7 +583,7 @@ impl Editor {
             .iter()
             .enumerate()
             .filter_map(|(position, filter)| {
-                let property = database.property(filter.property)?;
+                let property = database.source().property(filter.property)?;
                 let remove = menu::remove_button("view-filter-remove", position).on_click(
                     cx.listener(move |editor, _, _, cx| {
                         cx.stop_propagation();
@@ -615,6 +615,7 @@ impl Editor {
         }
 
         let add_lines: Vec<AnyElement> = database
+            .source()
             .properties()
             .iter()
             .enumerate()
@@ -671,7 +672,7 @@ impl Editor {
         let Some(filter) = view.filters.get(position) else {
             return sections;
         };
-        let Some(property) = database.property(filter.property) else {
+        let Some(property) = database.source().property(filter.property) else {
             return sections;
         };
         let current_choice = choice_of(&filter.condition);
@@ -784,7 +785,7 @@ impl Editor {
             .iter()
             .enumerate()
             .filter_map(|(position, filter)| {
-                let property = database.property(filter.property)?;
+                let property = database.source().property(filter.property)?;
                 Some(
                     view_setting_chip(
                         ("filter-chip", position),
@@ -839,6 +840,7 @@ mod tests {
         let options = workspace
             .database(books)
             .unwrap()
+            .source()
             .property(status)
             .unwrap()
             .kind
@@ -985,11 +987,16 @@ mod tests {
         assert_eq!(shown_titles(&editor, cx), ["Dune", "Foundation"]);
         editor.read_with(cx, |editor, _| {
             let database = editor.workspace.database(books).unwrap();
-            let new_row = *database.rows().last().unwrap();
-            let done = database.property(status).unwrap().kind.option_ids()[2];
+            let new_row = *database.source().rows().last().unwrap();
+            let done = database
+                .source()
+                .property(status)
+                .unwrap()
+                .kind
+                .option_ids()[2];
             let values = editor.workspace.property_values(new_row).unwrap();
             assert_eq!(
-                database.visible_value(values, status),
+                database.source().visible_value(values, status),
                 Some(&PropertyValue::Status(done))
             );
         });
@@ -1034,7 +1041,7 @@ mod tests {
             let database = editor.workspace.database(tasks).unwrap();
             let values = editor.workspace.property_values(rent).unwrap();
             let today = CalendarDate::today();
-            let Some(value) = database.visible_value(values, due) else {
+            let Some(value) = database.source().visible_value(values, due) else {
                 panic!("the date was saved");
             };
             assert_eq!(

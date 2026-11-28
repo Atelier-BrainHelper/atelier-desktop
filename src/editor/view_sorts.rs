@@ -177,7 +177,7 @@ impl Editor {
             .iter()
             .enumerate()
             .filter_map(|(index, sort)| {
-                let property = database.property(sort.property)?;
+                let property = database.source().property(sort.property)?;
                 let property_id = property.id;
                 let new_direction = flipped(sort.direction);
                 let direction = div()
@@ -225,6 +225,7 @@ impl Editor {
         }
 
         let add_lines: Vec<AnyElement> = database
+            .source()
             .properties()
             .iter()
             .enumerate()
@@ -275,7 +276,7 @@ impl Editor {
             .iter()
             .enumerate()
             .filter_map(|(index, sort)| {
-                let property = database.property(sort.property)?;
+                let property = database.source().property(sort.property)?;
                 Some(
                     view_setting_chip(
                         ("sort-chip", index),

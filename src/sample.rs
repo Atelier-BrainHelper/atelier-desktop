@@ -264,7 +264,7 @@ pub(crate) fn option_ids(
 ) -> Vec<atelier_core::SelectOptionId> {
     workspace
         .database(database_id)
-        .and_then(|database| database.property(property))
+        .and_then(|database| database.source().property(property))
         .map(|property| property.kind.option_ids())
         .unwrap_or_default()
 }

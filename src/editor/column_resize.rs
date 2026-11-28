@@ -72,7 +72,7 @@ impl Editor {
         let Some((shown_view, definition)) = self
             .workspace
             .database(database)
-            .and_then(|db| Some((db.view(view)?, db.property(property)?)))
+            .and_then(|db| Some((db.view(view)?, db.source().property(property)?)))
         else {
             return;
         };

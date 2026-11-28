@@ -256,6 +256,7 @@ impl Editor {
             IconTarget::Property(database, property) => self
                 .workspace
                 .database(database)?
+                .source()
                 .property(property)?
                 .icon
                 .as_ref(),
@@ -321,7 +322,7 @@ impl Editor {
             }
             IconTarget::Property(database, property) => {
                 self.workspace.edit_database(database, |database, _| {
-                    database.set_property_icon(property, icon)
+                    database.source_mut().set_property_icon(property, icon)
                 })
             }
             IconTarget::View(database, view) => self

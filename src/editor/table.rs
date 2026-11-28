@@ -247,7 +247,7 @@ impl Editor {
         let title = self
             .workspace
             .database(database_id)
-            .map(|database| database.title_property().id);
+            .map(|database| database.source().title_property().id);
         if let Some(title) = title {
             self.start_cell_edit(row_id, title, cx);
         }
@@ -649,8 +649,8 @@ impl Editor {
             .shown_properties(shown_view)
             .enumerate()
             .map(|(column_index, property)| {
-                let value =
-                    row_values.and_then(|values| database.visible_value(values, property.id));
+                let value = row_values
+                    .and_then(|values| database.source().visible_value(values, property.id));
                 let cell_number = row_index * MAX_COLUMNS + column_index;
                 self.render_cell(
                     table_cell(self.column_width_in(shown_view, property)),
@@ -723,7 +723,7 @@ impl Editor {
         // The line showing where dragged rows would land: above this row,
         // or below it when it is the last one.
         let drop_gap = self.row_drop_gap(database_id);
-        let row_count = database.rows().len();
+        let row_count = database.source().rows().len();
         let drop_line_above = drop_gap == Some(row_index);
         let drop_line_below = drop_gap == Some(row_count) && row_index + 1 == row_count;
         let drop_line = |at_top: bool| {
@@ -931,14 +931,15 @@ impl Editor {
         let database = self.workspace.database(database_id)?;
         let row_values = self.workspace.property_values(row_id);
         let lines: Vec<AnyElement> = database
+            .source()
             .properties()
             .iter()
             .enumerate()
             // The title is the page's own title, just above.
             .filter(|(_, property)| property.kind != PropertyType::Title)
             .map(|(column_index, property)| {
-                let value =
-                    row_values.and_then(|values| database.visible_value(values, property.id));
+                let value = row_values
+                    .and_then(|values| database.source().visible_value(values, property.id));
                 let value_area = div()
                     .flex_1()
                     .min_w_0()
@@ -1099,7 +1100,7 @@ impl Editor {
         let row_count = self
             .workspace
             .database(database_id)
-            .map_or(0, |database| database.rows().len());
+            .map_or(0, |database| database.source().rows().len());
         let all_selected = row_count > 0 && selected_count == row_count;
         div()
             .id("select-all-rows")
@@ -1274,7 +1275,13 @@ mod tests {
         let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
         click("new-row-button", cx);
         editor.read_with(cx, |editor, _| {
-            let rows = editor.workspace.database(books).unwrap().rows().to_vec();
+            let rows = editor
+                .workspace
+                .database(books)
+                .unwrap()
+                .source()
+                .rows()
+                .to_vec();
             assert_eq!(rows.len(), 2);
             assert_eq!(editor.history.current_page(), rows[1]);
         });
@@ -1311,7 +1318,13 @@ mod tests {
                 books,
                 "the page doesn't open"
             );
-            let rows = editor.workspace.database(books).unwrap().rows().to_vec();
+            let rows = editor
+                .workspace
+                .database(books)
+                .unwrap()
+                .source()
+                .rows()
+                .to_vec();
             assert_eq!(rows.len(), 2);
             assert_eq!(editor.workspace.info(rows[1]).unwrap().title, "Foundation");
             assert!(editor.cell_editor.is_none());

@@ -48,7 +48,7 @@ impl Editor {
                 self.view_work.measure(|| {
                     self.workspace
                         .rows_shown_by(database_id, &view, today)
-                        .unwrap_or_else(|_| database.rows().to_vec())
+                        .unwrap_or_else(|_| database.source().rows().to_vec())
                 })
             },
         )
@@ -297,7 +297,16 @@ mod tests {
         cx.run_until_parked();
         editor.read_with(cx, |editor, _| {
             assert_eq!(editor.history.current_page(), notes);
-            assert_eq!(editor.workspace.database(books).unwrap().rows().len(), 3);
+            assert_eq!(
+                editor
+                    .workspace
+                    .database(books)
+                    .unwrap()
+                    .source()
+                    .rows()
+                    .len(),
+                3
+            );
         });
     }
 
@@ -366,6 +375,7 @@ mod tests {
                 .workspace
                 .database(database)
                 .unwrap()
+                .source()
                 .properties()
                 .iter()
                 .map(|property| property.name.as_str())

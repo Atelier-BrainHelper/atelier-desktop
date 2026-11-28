@@ -286,6 +286,7 @@ mod tests {
         let options = workspace
             .database(tasks)
             .unwrap()
+            .source()
             .property(status)
             .unwrap()
             .kind
@@ -339,9 +340,14 @@ mod tests {
     ) -> Option<usize> {
         editor.read_with(cx, |editor, _| {
             let database = editor.workspace.database(tasks).unwrap();
-            let options = database.property(status).unwrap().kind.option_ids();
+            let options = database
+                .source()
+                .property(status)
+                .unwrap()
+                .kind
+                .option_ids();
             let values = editor.workspace.property_values(row).unwrap();
-            match database.visible_value(values, status) {
+            match database.source().visible_value(values, status) {
                 Some(PropertyValue::Status(option)) => {
                     options.iter().position(|candidate| candidate == option)
                 }
@@ -378,7 +384,13 @@ mod tests {
         let to = point(read_card.center().x, read_card.top() + px(4.));
         drag(from, to, cx);
         editor.read_with(cx, |editor, _| {
-            let rows = editor.workspace.database(tasks).unwrap().rows().to_vec();
+            let rows = editor
+                .workspace
+                .database(tasks)
+                .unwrap()
+                .source()
+                .rows()
+                .to_vec();
             assert_eq!(rows, [write, ship, read]);
         });
     }

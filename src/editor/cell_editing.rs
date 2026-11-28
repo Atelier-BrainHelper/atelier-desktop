@@ -446,6 +446,7 @@ impl Editor {
         let definition = self
             .workspace
             .database(database_id)?
+            .source()
             .property(property)?
             .clone();
         Some((database_id, definition))
@@ -456,7 +457,7 @@ impl Editor {
         let database_id = self.workspace.info(row)?.parent?;
         let database = self.workspace.database(database_id)?;
         let values = self.workspace.property_values(row)?;
-        database.visible_value(values, property).cloned()
+        database.source().visible_value(values, property).cloned()
     }
 
     /// Starts editing a cell (saving the field open before, if any). Cells

@@ -137,7 +137,8 @@ impl Editor {
         let previews: Vec<AnyElement> = shown_properties
             .iter()
             .filter_map(|property| {
-                let value = values.and_then(|values| database.visible_value(values, property.id));
+                let value =
+                    values.and_then(|values| database.source().visible_value(values, property.id));
                 value_preview(property, value)
             })
             .collect();
@@ -710,7 +711,13 @@ mod tests {
         let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
         click("gallery-new-card", cx);
         editor.read_with(cx, |editor, _| {
-            let rows = editor.workspace.database(books).unwrap().rows().to_vec();
+            let rows = editor
+                .workspace
+                .database(books)
+                .unwrap()
+                .source()
+                .rows()
+                .to_vec();
             assert_eq!(rows.len(), 3);
             assert_eq!(editor.history.current_page(), rows[2]);
         });

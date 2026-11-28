@@ -70,6 +70,7 @@ impl Editor {
             return Vec::new();
         };
         database
+            .source()
             .rows()
             .iter()
             .copied()
@@ -112,7 +113,7 @@ impl Editor {
         let Some(database) = self.workspace.database(database_id) else {
             return;
         };
-        let all_rows = database.rows().to_vec();
+        let all_rows = database.source().rows().to_vec();
         let all_selected =
             !all_rows.is_empty() && all_rows.iter().all(|row| self.selected_rows.contains(row));
         self.selected_rows = if all_selected { Vec::new() } else { all_rows };
@@ -220,12 +221,14 @@ impl Editor {
         };
         // Dropped where they already are: no undo step for nothing.
         let mut preview = database.clone();
-        if preview.move_rows(&drag.rows, gap).is_err() || preview.rows() == database.rows() {
+        if preview.source_mut().move_rows(&drag.rows, gap).is_err()
+            || preview.source().rows() == database.source().rows()
+        {
             return true;
         }
         self.start_undo_step(EditKind::Other);
         if let Err(error) = self.workspace.edit_database(database_id, |database, _| {
-            database.move_rows(&drag.rows, gap)
+            database.source_mut().move_rows(&drag.rows, gap)
         }) {
             self.show_notice(error.to_string());
         }
@@ -247,11 +250,17 @@ impl Editor {
     /// its last drawn row.
     fn row_gap_at(&self, database_id: DocumentId, mouse_y: Pixels) -> Option<usize> {
         let database = self.workspace.database(database_id)?;
-        let index_of = |row: DocumentId| database.rows().iter().position(|&each| each == row);
+        let index_of = |row: DocumentId| {
+            database
+                .source()
+                .rows()
+                .iter()
+                .position(|&each| each == row)
+        };
         let all_drawn_rows = self.table_row_bounds.borrow();
         let drawn_rows: Vec<&(DocumentId, Bounds<Pixels>)> = all_drawn_rows
             .iter()
-            .filter(|(row, _)| database.rows().contains(row))
+            .filter(|(row, _)| database.source().rows().contains(row))
             .collect();
         match drawn_rows
             .iter()
@@ -322,7 +331,13 @@ mod tests {
         cx: &mut VisualTestContext,
     ) -> Vec<DocumentId> {
         editor.read_with(cx, |editor, _| {
-            editor.workspace.database(books).unwrap().rows().to_vec()
+            editor
+                .workspace
+                .database(books)
+                .unwrap()
+                .source()
+                .rows()
+                .to_vec()
         })
     }
 

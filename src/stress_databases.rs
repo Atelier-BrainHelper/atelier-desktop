@@ -542,7 +542,7 @@ fn add_cover_gallery(
     }
     let rows = workspace
         .open_database(gallery)
-        .map(|database| database.rows().to_vec())
+        .map(|database| database.source().rows().to_vec())
         .unwrap_or_default();
     for (page_number, row) in rows.into_iter().enumerate() {
         let cover = images[page_number % images.len()];
@@ -757,7 +757,7 @@ mod tests {
         let (tasks, views) = add_tasks_database(&mut workspace, &mut random, "Tasks", 50);
         put_view_first(&mut workspace, tasks, &views, "board");
         let database = workspace.database(tasks).unwrap();
-        assert_eq!(database.rows().len(), 50);
+        assert_eq!(database.source().rows().len(), 50);
         assert!(matches!(
             database.views()[0].layout,
             ViewLayout::Board { group_by: Some(_) }
@@ -771,7 +771,7 @@ mod tests {
         let gallery = add_cover_gallery(workspace, &mut random, images, page_count);
         let database = workspace.open_database(gallery).unwrap();
         assert_eq!(database.views()[0].layout, ViewLayout::Gallery);
-        let rows = database.rows().to_vec();
+        let rows = database.source().rows().to_vec();
         assert_eq!(rows.len(), page_count);
         for (page_number, row) in rows.into_iter().enumerate() {
             assert_eq!(

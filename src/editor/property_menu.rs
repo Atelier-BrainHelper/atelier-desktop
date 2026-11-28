@@ -162,7 +162,7 @@ impl Editor {
         let Some(definition) = self
             .workspace
             .database(database)
-            .and_then(|database| database.property(property))
+            .and_then(|database| database.source().property(property))
         else {
             return;
         };
@@ -203,7 +203,7 @@ impl Editor {
         let current_name = self
             .workspace
             .database(menu.database)
-            .and_then(|database| database.property(property))
+            .and_then(|database| database.source().property(property))
             .map(|definition| definition.name.clone());
         if new_name.is_empty() || current_name.as_deref() == Some(new_name.as_str()) {
             return;
@@ -213,7 +213,9 @@ impl Editor {
             &mut self.notice,
             self.workspace
                 .edit_database(menu.database, |database, rows| {
-                    database.rename_property(property, new_name, rows.iter_mut())
+                    database
+                        .source_mut()
+                        .rename_property(property, new_name, rows.iter_mut())
                 }),
         );
     }
@@ -266,7 +268,7 @@ impl Editor {
         let Some(old_kind) = self
             .workspace
             .database(database)
-            .and_then(|database| database.property(property))
+            .and_then(|database| database.source().property(property))
             .map(|definition| definition.kind.clone())
         else {
             return;
@@ -313,7 +315,7 @@ impl Editor {
         let current_color = self
             .workspace
             .database(database)
-            .and_then(|database| database.property(property))
+            .and_then(|database| database.source().property(property))
             .and_then(|definition| {
                 options_of(&definition.kind)
                     .into_iter()
@@ -330,7 +332,9 @@ impl Editor {
         report(
             &mut self.notice,
             self.workspace.edit_database(database, |database, rows| {
-                database.recolor_option(property, option, next_color, rows.iter_mut())
+                database
+                    .source_mut()
+                    .recolor_option(property, option, next_color, rows.iter_mut())
             }),
         );
         cx.notify();
@@ -361,7 +365,9 @@ impl Editor {
         report(
             &mut self.notice,
             self.workspace.edit_database(database, |database, rows| {
-                database.duplicate_property(property, rows.iter_mut())
+                database
+                    .source_mut()
+                    .duplicate_property(property, rows.iter_mut())
             }),
         );
     }
@@ -388,7 +394,7 @@ impl Editor {
         if let Some(definition) = self
             .workspace
             .database(database)
-            .and_then(|database| database.property(property))
+            .and_then(|database| database.source().property(property))
         {
             cx.write_to_clipboard(ClipboardItem::new_string(definition.name.clone()));
         }
@@ -421,7 +427,7 @@ impl Editor {
         let definition = menu.property.and_then(|property| {
             self.workspace
                 .database(menu.database)
-                .and_then(|database| database.property(property))
+                .and_then(|database| database.source().property(property))
         });
         let mut lines: Vec<AnyElement> = Vec::new();
         match (menu.page, definition) {

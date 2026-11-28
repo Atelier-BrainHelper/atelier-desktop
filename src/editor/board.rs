@@ -140,7 +140,7 @@ impl Editor {
         let Some(kind) = self
             .workspace
             .database(database_id)
-            .and_then(|database| database.property(group_by))
+            .and_then(|database| database.source().property(group_by))
             .map(|property| property.kind.clone())
         else {
             return;
@@ -175,7 +175,9 @@ impl Editor {
         };
         let view = self.shown_view(database_id, database);
         let group_by = match view.layout {
-            ViewLayout::Board { group_by } => group_by.and_then(|id| database.property(id)),
+            ViewLayout::Board { group_by } => {
+                group_by.and_then(|id| database.source().property(id))
+            }
             _ => None,
         };
         let (Some(group_by), Some(columns)) = (group_by, self.shown_board_columns(database_id))
@@ -354,6 +356,7 @@ impl Editor {
             .database(database_id)
             .is_some_and(|database| {
                 database
+                    .source()
                     .properties()
                     .iter()
                     .any(|property| atelier_core::can_group_by(&property.kind))
@@ -416,6 +419,7 @@ mod tests {
         let options = workspace
             .database(tasks)
             .unwrap()
+            .source()
             .property(status)
             .unwrap()
             .kind
@@ -443,6 +447,7 @@ mod tests {
         let not_started = workspace
             .database(tasks)
             .unwrap()
+            .source()
             .property(status)
             .unwrap()
             .kind
@@ -493,12 +498,17 @@ mod tests {
         click("board-new-card-2", cx);
         editor.read_with(cx, |editor, _| {
             let database = editor.workspace.database(tasks).unwrap();
-            let new_row = *database.rows().last().unwrap();
+            let new_row = *database.source().rows().last().unwrap();
             assert_eq!(editor.history.current_page(), new_row);
-            let in_progress = database.property(status).unwrap().kind.option_ids()[1];
+            let in_progress = database
+                .source()
+                .property(status)
+                .unwrap()
+                .kind
+                .option_ids()[1];
             let values = editor.workspace.property_values(new_row).unwrap();
             assert_eq!(
-                database.visible_value(values, status),
+                database.source().visible_value(values, status),
                 Some(&PropertyValue::Status(in_progress))
             );
         });
