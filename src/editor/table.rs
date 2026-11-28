@@ -1043,7 +1043,7 @@ fn table_cell(width: Pixels) -> gpui::Div {
 }
 
 /// A select or multi-select option, as a colored pill. A status shows a
-/// dot before its name, as in Notion.
+/// dot before its name.
 pub(super) fn option_pill(name: &str, color: OptionColor, is_status: bool) -> AnyElement {
     let (background, text_color) = theme::option_colors(color);
     div()

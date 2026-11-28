@@ -44,7 +44,7 @@ impl Editor {
     }
 
     /// `/` "Database – Inline": creates an empty database shown at
-    /// `block_index` of the open page, with a "Tags" column as Notion does,
+    /// `block_index` of the open page, with a "Tags" column,
     /// and puts the cursor in the text block right below it (adding an
     /// empty paragraph if there is none). The page stays open.
     pub(super) fn create_inline_database(&mut self, block_index: usize, cx: &mut Context<Self>) {

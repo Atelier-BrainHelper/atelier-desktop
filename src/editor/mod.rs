@@ -285,14 +285,14 @@ pub fn bind_keys(cx: &mut App) {
         shortcut(&format!("{command_key}-x"), Box::new(Cut)),
         shortcut(&format!("{command_key}-v"), Box::new(Paste)),
         shortcut(&format!("{command_key}-enter"), Box::new(ToggleTodo)),
-        // Nesting blocks, as in Notion.
+        // Nesting blocks.
         shortcut("tab", Box::new(Indent)),
         shortcut("shift-tab", Box::new(Outdent)),
-        // Selecting whole blocks, as in Notion (ADR 0010).
+        // Selecting whole blocks (ADR 0010).
         shortcut("shift-up", Box::new(SelectBlockUp)),
         shortcut("shift-down", Box::new(SelectBlockDown)),
         shortcut(&format!("{command_key}-d"), Box::new(DuplicateBlocks)),
-        // Text styles, as in Notion (Ctrl instead of Cmd outside macOS).
+        // Text styles (Ctrl instead of Cmd outside macOS).
         shortcut(&format!("{command_key}-b"), Box::new(ToggleBold)),
         shortcut(&format!("{command_key}-i"), Box::new(ToggleItalic)),
         shortcut(&format!("{command_key}-u"), Box::new(ToggleUnderline)),
@@ -306,13 +306,13 @@ pub fn bind_keys(cx: &mut App) {
         shortcut(&format!("{command_key}-,"), Box::new(ToggleSettings)),
         shortcut(&format!("{command_key}-s"), Box::new(ToggleSidebar)),
         shortcut(&format!("{command_key}-\\"), Box::new(ToggleSidebar)),
-        // Moving blocks up and down, with their children, as in Notion.
+        // Moving blocks up and down, with their children.
         shortcut(&format!("{command_key}-shift-up"), Box::new(MoveBlocksUp)),
         shortcut(
             &format!("{command_key}-shift-down"),
             Box::new(MoveBlocksDown),
         ),
-        // "Turn into…": same shortcuts as Notion.
+        // "Turn into…": Cmd+Alt and a digit.
         shortcut(&format!("{command_key}-alt-0"), Box::new(TurnIntoText)),
         shortcut(&format!("{command_key}-alt-1"), Box::new(TurnIntoHeading1)),
         shortcut(&format!("{command_key}-alt-2"), Box::new(TurnIntoHeading2)),
@@ -321,7 +321,7 @@ pub fn bind_keys(cx: &mut App) {
         shortcut(&format!("{command_key}-alt-5"), Box::new(TurnIntoBulleted)),
         shortcut(&format!("{command_key}-alt-6"), Box::new(TurnIntoNumbered)),
         shortcut(&format!("{command_key}-alt-7"), Box::new(TurnIntoToggle)),
-        // Back and forward between pages, as in Notion and web browsers.
+        // Back and forward between pages, as in web browsers.
         shortcut(&format!("{command_key}-["), Box::new(GoBack)),
         shortcut(&format!("{command_key}-]"), Box::new(GoForward)),
         shortcut(&format!("{command_key}-z"), Box::new(Undo)),
@@ -405,8 +405,7 @@ enum SlashMenuItem {
 }
 
 impl SlashMenuItem {
-    /// Every item, in menu order: "Page" comes right after "Text", as in
-    /// Notion.
+    /// Every item, in menu order: "Page" comes right after "Text".
     fn all() -> Vec<SlashMenuItem> {
         let mut items: Vec<SlashMenuItem> = BlockKind::MENU
             .into_iter()
@@ -1594,8 +1593,7 @@ impl Editor {
             return;
         }
         // Escape undoes one thing at a time: a menu, then the selected
-        // blocks or text; with nothing left, it selects the cursor's block,
-        // as in Notion.
+        // blocks or text; with nothing left, it selects the cursor's block.
         if self.page_menu.take().is_some()
             || self.slash_menu.take().is_some()
             || self.mention_menu.take().is_some()
@@ -2013,7 +2011,7 @@ impl Editor {
         }
     }
 
-    /// Gives a new database a "Tags" column, as Notion does, and opens it.
+    /// Gives a new database a "Tags" column, and opens it.
     fn open_new_database(&mut self, database_id: DocumentId, cx: &mut Context<Self>) {
         if let Err(error) = self.workspace.add_property(
             database_id,
@@ -2075,7 +2073,7 @@ impl Editor {
 
     /// Applies the chosen menu item (`clicked_item`, or the highlighted one).
     /// The `/query` text is removed; an empty block changes type, a block with
-    /// text gets a new block of that type below it (as in Notion). "Page"
+    /// text gets a new block of that type below it. "Page"
     /// creates a sub-page there and opens it.
     fn confirm_slash_menu(&mut self, clicked_item: Option<usize>, cx: &mut Context<Self>) {
         let items = self.slash_menu_items();
@@ -2167,8 +2165,8 @@ impl Editor {
         if !self.page().blocks[block_index].kind.has_text() {
             return;
         }
-        // A click on a mention opens its page, as in Notion; on an
-        // equation, its source.
+        // A click on a mention opens its page; on an equation, its
+        // source.
         if event.click_count == 1
             && !event.modifiers.shift
             && let Some((object_start, object)) = self.object_at_point(block_index, event.position)
@@ -2325,8 +2323,8 @@ impl Editor {
         self.press_page_tail(event.position);
     }
 
-    /// Click under the last block. Like Notion, this puts the cursor in an
-    /// empty paragraph at the end, creating it if needed.
+    /// Click under the last block: puts the cursor in an empty paragraph
+    /// at the end, creating it if needed.
     fn put_cursor_at_page_end(&mut self, cx: &mut Context<Self>) {
         let last_block = self
             .page()
@@ -3238,7 +3236,7 @@ impl Editor {
                 .justify_center()
         };
         match kind {
-            // The bullet changes shape inside another bullet, as in Notion.
+            // The bullet changes shape inside another bullet.
             BlockKind::Bulleted => {
                 let bullet = ["•", "◦", "▪"][self.page().bullet_level(block_index) % 3];
                 Some(gutter().child(bullet).into_any_element())
@@ -3540,8 +3538,6 @@ fn text_runs(
         .collect()
 }
 
-/// The title shown for a document: "Untitled" when it has none, as in
-/// Notion.
 /// Where a block's area starts, under its row's top: the space above the
 /// block, kept apart from the block above by a small gap. Its selection
 /// highlight and its ⋮⋮ handle both cover this area, down to the row's
@@ -3552,12 +3548,13 @@ fn block_area_top(kind: BlockKind) -> Pixels {
         .max(px(theme::BLOCK_SELECTION_MIN_GAP))
 }
 
+/// The title shown for a document: "Untitled" when it has none.
 fn displayed_title(title: &str) -> &str {
     if title.is_empty() { "Untitled" } else { title }
 }
 
 /// Grey hint shown in an empty block. Only the title always shows one;
-/// other blocks show it only when they hold the cursor, like Notion.
+/// other blocks show it only when they hold the cursor.
 fn placeholder(kind: BlockKind, has_caret: bool) -> &'static str {
     match kind {
         BlockKind::Title => "Untitled",

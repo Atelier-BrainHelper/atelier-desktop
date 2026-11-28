@@ -2,8 +2,8 @@
 //!
 //! No other file hardcodes a color. This gives the app a consistent look, and
 //! dark mode will only be a second set of values for these same functions.
-//! The palette is deliberately close to Notion's: warm dark grey text on
-//! white, and one blue accent.
+//! The palette is quiet: warm dark grey text on white, and one blue
+//! accent.
 
 use atelier_core::{BlockFont, BlockKind, OptionColor};
 use gpui::{FontWeight, Hsla, Pixels, px, rgb, rgba};
@@ -84,7 +84,7 @@ pub fn selection() -> Hsla {
 }
 
 /// Background of selected blocks (Escape, Shift+arrows, a drag across
-/// blocks): lighter than a text selection, as in Notion.
+/// blocks): lighter than a text selection.
 pub fn block_selection() -> Hsla {
     rgba(0x2383e224).into()
 }
@@ -613,17 +613,17 @@ pub const PAGE_ICON_BOX: f32 = 84.;
 pub const ADD_ICON_TOP: f32 = 20.;
 
 /// Text of dates in the text (`@Tomorrow`): muted, so a date reads as a
-/// note beside the words, as in Notion.
+/// note beside the words.
 pub fn date_text() -> Hsla {
     text_muted()
 }
 
-/// Background of inline code (Cmd+E), as in Notion: a faint grey.
+/// Background of inline code (Cmd+E): a faint grey.
 pub fn inline_code_background() -> Hsla {
     rgba(0x8783781f).into()
 }
 
-/// Text of inline code: a soft red, as in Notion.
+/// Text of inline code: a soft red.
 pub fn inline_code_text() -> Hsla {
     rgb(0xeb5757).into()
 }
@@ -633,7 +633,7 @@ pub fn code_background() -> Hsla {
     rgb(0xf3f3f1).into()
 }
 
-/// Background of callout blocks: a light warm grey, as in Notion.
+/// Background of callout blocks: a light warm grey.
 pub fn callout_background() -> Hsla {
     rgb(0xf1f1ef).into()
 }
@@ -661,7 +661,7 @@ pub fn window_button_hover() -> Hsla {
 }
 
 /// Background and text colors of a select, multi-select or status option,
-/// Notion's light palette.
+/// in the light theme.
 pub fn option_colors(color: OptionColor) -> (Hsla, Hsla) {
     let (background, text) = match color {
         OptionColor::Default => (rgba(0xe3e2e080), rgb(0x32302c)),
@@ -681,7 +681,7 @@ pub fn option_colors(color: OptionColor) -> (Hsla, Hsla) {
 /// Space left and right of a database's table, which is wider than a page.
 pub const DATABASE_SIDE_PADDING: f32 = 96.;
 
-/// Width of the text column in pixels (Notion's default page width).
+/// Width of the text column in pixels (the default page width).
 pub const PAGE_WIDTH: f32 = 708.;
 /// Width of the pinned sidebar in pixels.
 pub const SIDEBAR_WIDTH: f32 = 264.;

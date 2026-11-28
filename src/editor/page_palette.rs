@@ -3,7 +3,7 @@
 //!
 //! - **Search** (Cmd+K, or a click on "Search" in the sidebar): choosing a
 //!   page opens it. Cmd+K opens the link field instead when text is
-//!   selected or the cursor is on a link (see `link_editor`), as in Notion.
+//!   selected or the cursor is on a link (see `link_editor`).
 //! - **Move to** (the page menu): choosing a page moves the menu's page
 //!   inside it, as its last sub-page; "Private" moves it to the top level.
 //!   Only the places the core allows are listed (`Workspace::can_move_page`).

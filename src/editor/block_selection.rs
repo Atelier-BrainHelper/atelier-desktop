@@ -1,4 +1,4 @@
-//! Selecting whole blocks (ADR 0010, step 2), as in Notion.
+//! Selecting whole blocks (ADR 0010, step 2).
 //!
 //! Besides the text selection inside one block, the editor can select whole
 //! blocks: they are highlighted, the cursor is hidden, and the keys act on
@@ -237,7 +237,7 @@ impl Editor {
     }
 
     /// Cmd+D: duplicates the selected blocks, or the cursor's block, right
-    /// below them, and selects the copies (as Notion does).
+    /// below them, and selects the copies.
     pub(super) fn duplicate_blocks(&mut self, cx: &mut Context<Self>) {
         if self.has_focused_field() {
             return;

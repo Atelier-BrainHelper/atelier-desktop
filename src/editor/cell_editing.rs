@@ -54,7 +54,7 @@ pub(super) enum OptionChoice {
     Create(String),
 }
 
-/// Colors given in turn to new options, as Notion does.
+/// Colors given in turn to new options.
 pub(super) const OPTION_COLORS: [OptionColor; 10] = [
     OptionColor::Default,
     OptionColor::Gray,
@@ -225,7 +225,7 @@ impl Editor {
             return false;
         }
         // Backspace in an empty options filter removes the last option
-        // chosen, as in Notion.
+        // chosen.
         if key == FieldKey::Backspace && self.property_menu.is_none() && self.remove_last_option(cx)
         {
             return true;

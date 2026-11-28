@@ -1,4 +1,4 @@
-//! Dragging blocks by their handle (ADR 0010, step 3), as in Notion.
+//! Dragging blocks by their handle (ADR 0010, step 3).
 //!
 //! Hovering a block shows a ⋮⋮ handle in the margin, left of it. Pressing it
 //! selects the block (or keeps the current selection, if the block is part

@@ -1,6 +1,6 @@
 //! The edges of inline code (Cmd+E): at its start or its end, the cursor
 //! is either **inside** the code (typing adds code) or **outside** (typing
-//! adds plain text), as in Notion and Google Docs.
+//! adds plain text).
 //!
 //! - Left and Right first cross the edge without moving: at the end of
 //!   `code`, Right goes from inside to outside, Left from outside to inside.

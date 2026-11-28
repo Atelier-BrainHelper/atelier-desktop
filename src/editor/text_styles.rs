@@ -6,7 +6,7 @@
 //!   takes it off if all of it has the style already.
 //! - With blocks selected, the same, on all their text.
 //! - With only a cursor, the style goes on or off for what is typed next,
-//!   until the cursor moves elsewhere (a "pending" style, as in Notion).
+//!   until the cursor moves elsewhere (a "pending" style).
 //!
 //! The rules (what "already has the style" means, how styles follow the
 //! text) are the core's: `Page::toggle_style`, `toggle_style_on_blocks`,

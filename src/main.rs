@@ -134,7 +134,7 @@ fn open_editor_window(workspace: Workspace, start_page: DocumentId, cx: &mut App
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 // Transparent title bar: our content goes up to the top edge
-                // of the window, like Notion or Arc.
+                // of the window.
                 titlebar: Some(TitlebarOptions {
                     title: Some("Atelier".into()),
                     appears_transparent: true,

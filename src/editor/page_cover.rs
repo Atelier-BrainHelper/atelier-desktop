@@ -1,5 +1,5 @@
 //! A page's cover (ADR 0017): an image or a pattern across the top of the
-//! page, as in Notion.
+//! page.
 //!
 //! - "Add cover", next to "Add icon" while the mouse is over the title,
 //!   opens the cover picker (`cover_picker`): a pattern (`cover_pattern`)

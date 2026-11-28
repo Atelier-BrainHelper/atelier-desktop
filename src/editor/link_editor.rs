@@ -99,7 +99,7 @@ impl Editor {
     }
 
     /// Pasting over selected text: if the clipboard holds a web address,
-    /// the text becomes a link to it, as in Notion. Returns `false` (and
+    /// the text becomes a link to it. Returns `false` (and
     /// changes nothing) otherwise.
     pub(super) fn paste_link_over_selection(
         &mut self,
