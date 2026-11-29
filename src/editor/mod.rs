@@ -123,10 +123,10 @@ use std::{
 };
 
 use atelier_core::{
-    AssetId, Block, BlockId, BlockKind, CalendarDate, Caret, DatabaseDisplay, DocumentId,
-    DocumentKind, EditKind, Page, PageCaret, PageCover, PageDeletion, PageIcon, SelectOptionId,
-    TextMark, TextStyle, ViewId, Workspace, blocks_from_markdown, decode_blocks, next_boundary,
-    next_word_end, previous_boundary, previous_word_start,
+    AssetId, Block, BlockId, BlockKind, CalendarDate, Caret, DocumentId, DocumentKind, EditKind,
+    Page, PageCaret, PageCover, PageDeletion, PageIcon, SelectOptionId, TextMark, TextStyle,
+    ViewId, Workspace, blocks_from_markdown, decode_blocks, next_boundary, next_word_end,
+    previous_boundary, previous_word_start,
 };
 use gpui::{
     Action, AnyElement, App, Bounds, BoxShadow, ClipboardItem, Context, CursorStyle,
@@ -2076,12 +2076,10 @@ impl Editor {
     /// page (as a sub-page, like `/page`) and opens it, ready for its title.
     fn create_sub_database(&mut self, block_index: usize, cx: &mut Context<Self>) {
         let parent_id = self.history.current_page();
-        if let Some(database_id) = self.workspace.create_sub_database(
-            parent_id,
-            block_index,
-            "",
-            DatabaseDisplay::FullPage,
-        ) {
+        if let Some(database_id) = self
+            .workspace
+            .create_sub_database(parent_id, block_index, "")
+        {
             self.open_new_database(database_id, cx);
         }
     }
@@ -2438,7 +2436,7 @@ impl Editor {
             .blocks
             .iter()
             .filter_map(|block| match block.kind {
-                BlockKind::Database { database } => Some(database),
+                BlockKind::DatabaseView { database } => Some(database),
                 _ => None,
             })
             .collect();
@@ -2934,7 +2932,7 @@ impl Editor {
         if let BlockKind::Page { page: sub_page } = kind {
             return self.render_page_block(block_index, sub_page, cx);
         }
-        if let BlockKind::Database { database } = kind {
+        if let BlockKind::DatabaseView { database } = kind {
             return self.render_inline_database(block_index, database, cx);
         }
         if let BlockKind::Image { image } = kind {
@@ -3382,7 +3380,7 @@ impl Editor {
             | BlockKind::Quote
             | BlockKind::Divider
             | BlockKind::Page { .. }
-            | BlockKind::Database { .. }
+            | BlockKind::DatabaseView { .. }
             | BlockKind::Image { .. }
             | BlockKind::File { .. }
             | BlockKind::Equation
@@ -3666,7 +3664,7 @@ fn placeholder(kind: BlockKind, has_caret: bool) -> &'static str {
         BlockKind::Code => "Code",
         BlockKind::Divider
         | BlockKind::Page { .. }
-        | BlockKind::Database { .. }
+        | BlockKind::DatabaseView { .. }
         | BlockKind::Image { .. }
         | BlockKind::File { .. } => "",
         BlockKind::Equation => r"LaTeX, like \frac{a}{b}",

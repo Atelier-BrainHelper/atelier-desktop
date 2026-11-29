@@ -1,4 +1,4 @@
-//! A database shown inside a page (`BlockKind::Database`, ADR 0008): its
+//! A database shown inside a page (`BlockKind::DatabaseView`, ADR 0023): its
 //! title (a link opening it in full page), then its view tabs, its header,
 //! its rows and "+ New page", as in its own page.
 //!
@@ -9,13 +9,13 @@
 //! them; past that, a line opens the database in full page, where long
 //! tables scroll smoothly.
 //!
-//! The views are the database's own: a sort chosen here shows in full page
-//! too. The table scrolls sideways when it is wider than the page, each
+//! For now the views shown are still the database's own: a sort chosen here
+//! shows in full page too. Showing and changing the block's own views
+//! (`Workspace::views` and `Workspace::edit_views` with a
+//! `ViewsOwner::Block`) is the next step of ADR 0023. The table scrolls sideways when it is wider than the page, each
 //! inline table on its own.
 
-use atelier_core::{
-    BlockKind, CalendarDate, DatabaseDisplay, DocumentId, PropertyType, ViewLayout,
-};
+use atelier_core::{BlockKind, CalendarDate, DocumentId, PropertyType, ViewLayout, ViewSource};
 use gpui::{AnyElement, Context, CursorStyle, MouseButton, ScrollEvent, div, prelude::*, px};
 
 use super::Editor;
@@ -60,10 +60,14 @@ impl Editor {
     /// empty paragraph if there is none). The page stays open.
     pub(super) fn create_inline_database(&mut self, block_index: usize, cx: &mut Context<Self>) {
         let parent_id = self.history.current_page();
-        let Some(database_id) =
-            self.workspace
-                .create_sub_database(parent_id, block_index, "", DatabaseDisplay::Inline)
-        else {
+        let created = self.workspace.create_database_view(
+            parent_id,
+            block_index,
+            ViewSource::New {
+                title: String::new(),
+            },
+        );
+        let Ok((database_id, _)) = created else {
             return;
         };
         if let Err(error) = self.workspace.add_property(
@@ -78,7 +82,7 @@ impl Editor {
         let caret = self.edit_page(|page| {
             let database_block = page.blocks.iter().position(|block| {
                 block.kind
-                    == BlockKind::Database {
+                    == BlockKind::DatabaseView {
                         database: database_id,
                     }
             })?;
@@ -273,8 +277,15 @@ mod tests {
         let mut workspace = Workspace::new();
         let notes = workspace.create_page("Notes");
         let books = workspace
-            .create_sub_database(notes, 1, "Books", DatabaseDisplay::Inline)
-            .unwrap();
+            .create_database_view(
+                notes,
+                1,
+                atelier_core::ViewSource::New {
+                    title: "Books".into(),
+                },
+            )
+            .unwrap()
+            .0;
         for number in 0..row_count {
             workspace
                 .add_database_row(books, format!("Book {number}"))
@@ -319,11 +330,12 @@ mod tests {
         for number in 0..20 {
             let last_block = workspace.page(notes).unwrap().blocks.len() - 1;
             workspace
-                .create_sub_database(
+                .create_database_view(
                     notes,
                     last_block,
-                    format!("Table {number}"),
-                    DatabaseDisplay::Inline,
+                    ViewSource::New {
+                        title: format!("Table {number}"),
+                    },
                 )
                 .unwrap();
         }
@@ -365,7 +377,7 @@ mod tests {
         editor.read_with(cx, |editor, _| {
             assert_eq!(editor.history.current_page(), notes);
             let page = editor.workspace.page(notes).unwrap();
-            let BlockKind::Database { database } = page.blocks[1].kind else {
+            let BlockKind::DatabaseView { database } = page.blocks[1].kind else {
                 panic!(
                     "the second block is an inline database: {:?}",
                     page.blocks[1].kind
@@ -389,9 +401,10 @@ mod tests {
         editor.read_with(cx, |editor, _| {
             let page = editor.workspace.page(notes).unwrap();
             assert!(
-                page.blocks
+                !page
+                    .blocks
                     .iter()
-                    .all(|block| block.kind.linked_page().is_none())
+                    .any(|block| matches!(block.kind, BlockKind::DatabaseView { .. }))
             );
         });
     }

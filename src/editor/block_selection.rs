@@ -448,7 +448,7 @@ impl Editor {
             return false;
         }
         // An inline table's own controls take its presses.
-        if matches!(block.kind, BlockKind::Database { .. }) {
+        if matches!(block.kind, BlockKind::DatabaseView { .. }) {
             return false;
         }
         if matches!(block.kind, BlockKind::Page { .. }) {

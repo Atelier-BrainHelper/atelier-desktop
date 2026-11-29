@@ -242,7 +242,7 @@ impl Editor {
         let block_count = self.page().blocks.len();
         let card_rows: Vec<DocumentId> = if item_index < block_count {
             match self.page().blocks[item_index].kind {
-                BlockKind::Database { database } if self.shows_gallery(database) => {
+                BlockKind::DatabaseView { database } if self.shows_gallery(database) => {
                     self.gallery_card_rows(database)
                 }
                 _ => return,
@@ -539,7 +539,7 @@ pub(super) fn new_page_card(id: impl Into<ElementId>) -> Stateful<Div> {
 
 #[cfg(test)]
 mod tests {
-    use atelier_core::{Caret, DatabaseDisplay, PropertyId, ViewLayout, Workspace};
+    use atelier_core::{Caret, PropertyId, ViewLayout, Workspace};
     use gpui::{TestAppContext, VisualTestContext};
 
     use super::*;
@@ -754,8 +754,15 @@ mod tests {
         let mut workspace = Workspace::new();
         let notes = workspace.create_page("Notes");
         let books = workspace
-            .create_sub_database(notes, 1, "Books", DatabaseDisplay::Inline)
-            .unwrap();
+            .create_database_view(
+                notes,
+                1,
+                atelier_core::ViewSource::New {
+                    title: "Books".into(),
+                },
+            )
+            .unwrap()
+            .0;
         workspace.add_database_row(books, "Dune").unwrap();
         let view = workspace.database(books).unwrap().views()[0].id;
         workspace

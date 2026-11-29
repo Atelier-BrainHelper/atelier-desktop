@@ -35,9 +35,9 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use atelier_core::{
-    AssetId, Block, BlockKind, CalendarDate, DatabaseDisplay, DocumentId, Filter, FilterCondition,
-    MAX_IMAGE_BYTES, NumberFormat, OptionColor, PageCover, PageIcon, PropertyId, PropertyType,
-    PropertyValue, SelectOption, SortDirection, SqlitePageStore, ViewId, ViewLayout, Workspace,
+    AssetId, Block, BlockKind, CalendarDate, DocumentId, Filter, FilterCondition, MAX_IMAGE_BYTES,
+    NumberFormat, OptionColor, PageCover, PageIcon, PropertyId, PropertyType, PropertyValue,
+    SelectOption, SortDirection, SqlitePageStore, ViewId, ViewLayout, ViewSource, Workspace,
     WorkspaceKey,
 };
 
@@ -469,11 +469,12 @@ fn add_inline_databases(workspace: &mut Workspace, random: &mut StressRandom) ->
     ];
     for database_number in 0..INLINE_DATABASE_COUNT {
         let last_block = workspace.page(page).map_or(0, |page| page.blocks.len() - 1);
-        let Some(database) = workspace.create_sub_database(
+        let Ok((database, _)) = workspace.create_database_view(
             page,
             last_block,
-            format!("Inline {database_number}"),
-            DatabaseDisplay::Inline,
+            ViewSource::New {
+                title: format!("Inline {database_number}"),
+            },
         ) else {
             continue;
         };

@@ -402,7 +402,7 @@ impl Editor {
 
 #[cfg(test)]
 mod tests {
-    use atelier_core::{Caret, DatabaseDisplay, PropertyId, PropertyValue, Workspace};
+    use atelier_core::{Caret, PropertyId, PropertyValue, Workspace};
     use gpui::TestAppContext;
 
     use super::*;
@@ -573,8 +573,15 @@ mod tests {
         let mut workspace = Workspace::new();
         let notes = workspace.create_page("Notes");
         let tasks = workspace
-            .create_sub_database(notes, 1, "Tasks", DatabaseDisplay::Inline)
-            .unwrap();
+            .create_database_view(
+                notes,
+                1,
+                atelier_core::ViewSource::New {
+                    title: "Tasks".into(),
+                },
+            )
+            .unwrap()
+            .0;
         workspace
             .add_property(tasks, "Status", PropertyType::status_with_default_options())
             .unwrap();
