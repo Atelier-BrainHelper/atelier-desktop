@@ -1,7 +1,8 @@
 # atelier-desktop
 
 The desktop app of [Atelier](../atelier-docs/README.md), a free, native, local-first
-alternative to Notion. macOS first, then Linux (Wayland and X11) and Windows.
+alternative to Notion. macOS first, then Linux (Wayland and X11). Windows is
+not a target for now (it is one of the "big pluses" for later).
 
 Built with [GPUI](https://gpui.rs), the UI framework of the Zed editor, taken
 from Zed's repository at a pinned commit (see ADR 0006 in the docs
@@ -160,7 +161,7 @@ Then use it like `cargo run`, with the same options (`--release` first):
 scripts/run.sh --release --workspace /tmp/try
 ```
 
-On Linux and Windows it runs the app without signing.
+On Linux it runs the app without signing.
 
 ## Your workspace
 
@@ -213,6 +214,9 @@ ATELIER_PHOTOS=~/Pictures/Trip cargo test --release -- --ignored gallery_of_real
 |---|---|
 | `scripts/bundle-macos.sh [label]` | Builds `Atelier.app`, signed, inside a `.dmg`, in `target/bundle/`. Signed with `ATELIER_SIGNING_IDENTITY` when set, ad hoc otherwise. |
 | `scripts/bundle-linux.sh [label]` | Builds an AppImage in `target/bundle/` (needs `appimagetool`). |
+
+Both bundle scripts take the app's icon from `assets/app-icon/icon-1024.png`
+(see [its README](assets/app-icon/README.md)).
 | `scripts/release.sh [--dry-run] [--clean] <version>` | Cuts a release: checks the three repositories, merges `proto` into `main`, tags `v<version>` and pushes; the tag starts the GitHub workflow that publishes the DMG and the AppImage. `--dry-run` checks everything and changes nothing. |
 | `scripts/generate_icon_keywords.py <downloads folder>` | Rebuilds the search keywords of the icon picker (`assets/search/*.tsv`) from downloaded emoji and icon data (see the script's header). |
 

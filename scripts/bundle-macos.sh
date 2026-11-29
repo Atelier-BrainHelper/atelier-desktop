@@ -14,8 +14,8 @@
 #   - Otherwise it gets an "ad-hoc" signature (`-`): free, but not notarized by
 #     Apple, so Gatekeeper warns on the first launch (right-click > Open).
 #
-# The app icon is optional: put a 1024x1024 PNG at
-# `assets/app-icon/icon-1024.png` and the script turns it into `AppIcon.icns`.
+# The app icon is `assets/app-icon/icon-1024.png` (see the README there),
+# turned into `AppIcon.icns`. Without it, the app gets macOS's default icon.
 #
 # Usage, from anywhere in the repository:
 #

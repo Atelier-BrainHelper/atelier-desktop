@@ -17,8 +17,8 @@
 # built on an old system runs on newer ones, but not the other way around,
 # because of the version of the C library it was linked against.
 #
-# The app icon is optional: put a PNG (at least 256x256) at
-# `assets/app-icon/icon-1024.png`. Without it, a placeholder is used.
+# The app icon is `assets/app-icon/icon-1024.png` (see the README there).
+# Without it, a placeholder is used.
 #
 # Usage, from anywhere in the repository:
 #
