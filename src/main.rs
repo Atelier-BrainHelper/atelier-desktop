@@ -72,6 +72,11 @@ fn main() {
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx: &mut App| {
             fonts::load_bundled_fonts(cx);
+            // Every window draws its buttons on the side chosen in the
+            // settings, the small windows too (see `window_frame`).
+            if let Ok(preferences_file) = preferences::PreferencesFile::in_app_data_folder() {
+                cx.set_global(preferences_file.load().window_buttons_side);
+            }
             bind_all_keys(cx);
             // Shortcuts depend on the keyboard layout (see `editor::bind_keys`):
             // switching from AZERTY to QWERTY, for example, registers them again.
@@ -153,7 +158,8 @@ fn open_editor_window(workspace: Workspace, start_page: DocumentId, cx: &mut App
                 app_id: Some("atelier".into()),
                 ..Default::default()
             },
-            |_, cx| {
+            |window, cx| {
+                window_frame::follow_system_button_layout(window);
                 cx.new(|cx| {
                     let mut editor = Editor::new(workspace, start_page, cx);
                     // Read once, here: only this window says it.
@@ -207,7 +213,10 @@ fn open_small_window<V: Render + 'static>(
                 app_id: Some("atelier".into()),
                 ..Default::default()
             },
-            build_view,
+            |window, cx| {
+                window_frame::follow_system_button_layout(window);
+                build_view(window, cx)
+            },
         )
         .expect("could not open the window");
     cx.activate(true);

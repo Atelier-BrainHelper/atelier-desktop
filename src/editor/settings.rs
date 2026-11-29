@@ -19,6 +19,7 @@ use super::sidebar::sidebar_icon;
 use super::text_field::TextField;
 use crate::preferences::{DevicePreferences, PreferencesFile};
 use crate::theme::{self, PaperColor};
+use crate::window_frame::WindowButtonsSide;
 
 /// The Settings panel, while open.
 pub(super) struct SettingsPanel {
@@ -59,13 +60,37 @@ impl Editor {
     /// that colors can be compared, and remembers it on this device.
     pub(super) fn select_paper_color(&mut self, paper_color: PaperColor, cx: &mut Context<Self>) {
         self.paper_color = paper_color;
-        if let Some(preferences_file) = &self.preferences_file {
-            // The color still applies until the app closes.
-            if let Err(error) = preferences_file.save(DevicePreferences { paper_color }) {
-                log::warn!("the device's preferences weren't saved: {error}");
-            }
-        }
+        self.save_preferences(cx);
         cx.notify();
+    }
+
+    /// A "Window buttons" choice (Linux): moves the buttons of every window
+    /// at once, panel still open, and remembers it on this device.
+    pub(super) fn select_window_buttons_side(
+        &mut self,
+        window_buttons_side: WindowButtonsSide,
+        cx: &mut Context<Self>,
+    ) {
+        cx.set_global(window_buttons_side);
+        self.save_preferences(cx);
+        // The small windows draw their buttons too.
+        cx.refresh_windows();
+    }
+
+    /// Saves this device's preferences, when there is a file for them. A
+    /// failed save is only logged: the choice still applies until the app
+    /// closes.
+    fn save_preferences(&self, cx: &Context<Self>) {
+        let Some(preferences_file) = &self.preferences_file else {
+            return;
+        };
+        let preferences = DevicePreferences {
+            paper_color: self.paper_color,
+            window_buttons_side: WindowButtonsSide::current(cx),
+        };
+        if let Err(error) = preferences_file.save(preferences) {
+            log::warn!("the device's preferences weren't saved: {error}");
+        }
     }
 
     /// Enter in the settings: applies the typed time and closes the panel.
@@ -169,6 +194,10 @@ impl Editor {
                         .child("Settings"),
                 )
                 .child(self.render_paper_color_row(cx))
+                // Elsewhere, the system draws the window buttons.
+                .when(cfg!(target_os = "linux"), |panel| {
+                    panel.child(self.render_window_buttons_row(cx))
+                })
                 .child(
                     div()
                         .flex()
@@ -232,6 +261,48 @@ impl Editor {
                         editor.choose_import_files(ImportDestination::TopLevel, cx);
                     })),
             )
+    }
+
+    /// The "Window buttons" setting (Linux): one choice per side.
+    fn render_window_buttons_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let current_side = WindowButtonsSide::current(cx);
+        let choices = WindowButtonsSide::ALL
+            .iter()
+            .enumerate()
+            .map(|(index, &side)| {
+                div()
+                    .id(("window-buttons-side", index))
+                    .px(px(8.))
+                    .py(px(2.))
+                    .rounded(px(4.))
+                    .cursor(CursorStyle::PointingHand)
+                    .map(|choice| {
+                        if side == current_side {
+                            choice.bg(theme::sidebar_selected())
+                        } else {
+                            choice.hover(|style| style.bg(theme::hover()))
+                        }
+                    })
+                    .child(side.name())
+                    .on_click(cx.listener(move |editor, _, _, cx| {
+                        editor.select_window_buttons_side(side, cx);
+                    }))
+            });
+        div()
+            .pb(px(12.))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .child(
+                div().child("Window buttons").child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme::text_muted())
+                        .child("Minimise, maximise and close"),
+                ),
+            )
+            .child(div().flex().items_center().gap(px(2.)).children(choices))
     }
 
     /// The "Paper colour" setting: its current name and one swatch per color.
@@ -335,6 +406,26 @@ mod tests {
             editor.use_preferences_file(PreferencesFile::at(&preferences_path));
             assert_eq!(editor.paper_color, PaperColor::Lilac);
         });
+    }
+
+    #[gpui::test]
+    fn a_chosen_window_buttons_side_applies_and_is_saved(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let preferences_path = folder.path().join("preferences.txt");
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
+        cx.simulate_keystrokes("secondary-,");
+        editor.update(cx, |editor, cx| {
+            assert_eq!(WindowButtonsSide::current(cx), WindowButtonsSide::Left);
+            editor.use_preferences_file(PreferencesFile::at(&preferences_path));
+            editor.select_paper_color(PaperColor::Lilac, cx);
+            editor.select_window_buttons_side(WindowButtonsSide::System, cx);
+            assert_eq!(WindowButtonsSide::current(cx), WindowButtonsSide::System);
+            assert!(editor.settings_panel.is_some());
+        });
+        let saved = PreferencesFile::at(&preferences_path).load();
+        assert_eq!(saved.window_buttons_side, WindowButtonsSide::System);
+        // Choosing a side keeps the paper color chosen before.
+        assert_eq!(saved.paper_color, PaperColor::Lilac);
     }
 
     #[gpui::test]

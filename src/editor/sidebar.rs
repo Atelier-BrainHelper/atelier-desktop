@@ -355,7 +355,8 @@ impl Editor {
             .child(self.render_sidebar_footer(cx))
     }
 
-    /// The top row: room for the macOS window buttons (it moves the window),
+    /// The top row: room for the window buttons (the system's on macOS,
+    /// ours on Linux when they go left), an area that moves the window,
     /// then hide/pin, back and forward.
     fn render_sidebar_controls(
         &self,
@@ -368,6 +369,11 @@ impl Editor {
             .flex_none()
             .flex()
             .items_center()
+            .children(window_frame::window_buttons(
+                window_frame::TitleBarEnd::Left,
+                window,
+                cx,
+            ))
             .child(
                 window_frame::drag_area("sidebar-drag-area", window, cx)
                     .flex_1()
@@ -880,7 +886,15 @@ impl Editor {
             .when(
                 self.sidebar_motion.mode() != SidebarMode::Pinned,
                 |top_bar| {
+                    // Without the pinned sidebar, the window buttons that go
+                    // left are at the start of this bar (a floating sidebar
+                    // covers them with its own).
                     top_bar
+                        .children(window_frame::window_buttons(
+                            window_frame::TitleBarEnd::Left,
+                            window,
+                            cx,
+                        ))
                         .child(self.render_history_button(
                             "go-back",
                             "←",
@@ -904,7 +918,11 @@ impl Editor {
                     .flex_1()
                     .h_full(),
             )
-            .children(window_frame::window_buttons(window))
+            .children(window_frame::window_buttons(
+                window_frame::TitleBarEnd::Right,
+                window,
+                cx,
+            ))
     }
 
     /// A back or forward arrow, greyed out when there is nowhere to go.

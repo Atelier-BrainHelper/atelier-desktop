@@ -14,11 +14,15 @@
 //! [`corner_radii`] to round its own backgrounds. The editor puts
 //! [`drag_area`] and [`window_buttons`] in its top bar; the small windows
 //! use [`title_strip`], which holds both.
+//!
+//! The buttons go to the left or the right end of the title bar, as chosen
+//! in the Settings panel ([`WindowButtonsSide`], left by default), or
+//! where the desktop puts them.
 
 use gpui::{
-    AnyElement, App, Bounds, Corners, CursorStyle, Decorations, Div, HitboxBehavior, MouseButton,
-    Pixels, Point, ResizeEdge, Size, Stateful, Tiling, Window, WindowDecorations, canvas, div,
-    point, prelude::*, px, transparent_black,
+    AnyElement, App, Bounds, Corners, CursorStyle, Decorations, Div, Global, HitboxBehavior,
+    MouseButton, Pixels, Point, ResizeEdge, Size, Stateful, Tiling, Window, WindowButton,
+    WindowButtonLayout, WindowDecorations, canvas, div, point, prelude::*, px, transparent_black,
 };
 
 use crate::theme;
@@ -234,28 +238,134 @@ pub fn drag_area(id: &'static str, window: &mut Window, cx: &mut App) -> Statefu
     })
 }
 
-/// The minimize, maximize (or restore) and close buttons, for the right end
-/// of a title bar. `None` when the system draws the frame.
-pub fn window_buttons(window: &Window) -> Option<AnyElement> {
+/// Which end of the title bar holds the minimize, maximize and close
+/// buttons, on Linux. A preference of the device (see the `preferences`
+/// module), chosen in the Settings panel, and kept for the whole app as a
+/// GPUI global so that every window draws its buttons the same way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WindowButtonsSide {
+    /// Where the desktop puts them, in its order (GNOME's `button-layout`
+    /// setting, which other desktops share through the XDG portal).
+    System,
+    /// On the left, close first.
+    #[default]
+    Left,
+    /// On the right, close last.
+    Right,
+}
+
+impl Global for WindowButtonsSide {}
+
+impl WindowButtonsSide {
+    /// Every choice, in the order of the Settings panel.
+    pub const ALL: [Self; 3] = [Self::System, Self::Left, Self::Right];
+
+    /// The name shown in the Settings panel.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::System => "System",
+            Self::Left => "Left",
+            Self::Right => "Right",
+        }
+    }
+
+    /// The word saved in the preferences file. Never change one: a saved
+    /// choice would be forgotten.
+    pub fn storage_key(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Left => "left",
+            Self::Right => "right",
+        }
+    }
+
+    /// The choice saved as `key`, `None` for a word it doesn't know.
+    pub fn from_storage_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|side| side.storage_key() == key)
+    }
+
+    /// The app's current choice (the default until one is set).
+    pub fn current(cx: &App) -> Self {
+        cx.try_global::<Self>().copied().unwrap_or_default()
+    }
+}
+
+/// One end of a title bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TitleBarEnd {
+    Left,
+    Right,
+}
+
+/// The buttons at `end` of the title bar, in their order from left to
+/// right, for the choice `side`. `system_layout` is the desktop's layout,
+/// `None` when it gives none: the buttons then go on the right. A desktop
+/// layout without a single button is ignored too, or the window couldn't
+/// be closed.
+fn buttons_at(
+    end: TitleBarEnd,
+    side: WindowButtonsSide,
+    system_layout: Option<WindowButtonLayout>,
+) -> Vec<WindowButton> {
+    match side {
+        WindowButtonsSide::System => {
+            let Some(layout) = system_layout
+                .filter(|layout| layout.left.iter().chain(&layout.right).any(Option::is_some))
+            else {
+                return buttons_at(end, WindowButtonsSide::Right, None);
+            };
+            let buttons = match end {
+                TitleBarEnd::Left => layout.left,
+                TitleBarEnd::Right => layout.right,
+            };
+            buttons.into_iter().flatten().collect()
+        }
+        WindowButtonsSide::Left if end == TitleBarEnd::Left => vec![
+            WindowButton::Close,
+            WindowButton::Minimize,
+            WindowButton::Maximize,
+        ],
+        WindowButtonsSide::Right if end == TitleBarEnd::Right => vec![
+            WindowButton::Minimize,
+            WindowButton::Maximize,
+            WindowButton::Close,
+        ],
+        WindowButtonsSide::Left | WindowButtonsSide::Right => Vec::new(),
+    }
+}
+
+/// Redraws the window when the desktop's button layout changes, so that the
+/// "System" choice follows it at once. Called once per window, as it opens.
+pub fn follow_system_button_layout(window: &Window) {
+    window
+        .observe_button_layout_changed(|window, _| window.refresh())
+        .detach();
+}
+
+/// The window buttons that go at `end` of a title bar (minimize, maximize
+/// or restore, close; see [`WindowButtonsSide`]). `None` when there are
+/// none there, or when the system draws the frame.
+pub fn window_buttons(end: TitleBarEnd, window: &Window, cx: &App) -> Option<AnyElement> {
     if !matches!(window.window_decorations(), Decorations::Client { .. }) {
         return None;
     }
     let controls = window.window_controls();
+    let can_maximize = controls.maximize && window.is_resizable();
     let is_maximized = window.is_maximized();
 
-    // The symbols are drawn with boxes rather than text, so they look the
-    // same whatever the font.
-    let minimize_symbol = div().w(px(9.)).h(px(1.5)).mt(px(6.)).bg(theme::text());
-    let maximize_symbol = div()
-        .size(px(if is_maximized { 7. } else { 9. }))
-        .border(px(1.5))
-        .border_color(theme::text())
-        .rounded(px(1.5));
-    let close_symbol = div()
-        .text_size(px(17.))
-        .line_height(px(16.))
-        .text_color(theme::text())
-        .child("×");
+    let buttons: Vec<AnyElement> =
+        buttons_at(end, WindowButtonsSide::current(cx), cx.button_layout())
+            .into_iter()
+            .filter(|button| match button {
+                WindowButton::Minimize => controls.minimize,
+                WindowButton::Maximize => can_maximize,
+                WindowButton::Close => true,
+            })
+            .map(|button| render_window_button(button, is_maximized))
+            .collect();
+    if buttons.is_empty() {
+        return None;
+    }
 
     Some(
         div()
@@ -263,25 +373,47 @@ pub fn window_buttons(window: &Window) -> Option<AnyElement> {
             .flex_none()
             .items_center()
             .gap(px(12.))
-            .pl(px(8.))
-            .when(controls.minimize, |buttons| {
-                buttons.child(
-                    window_button("window-minimize", minimize_symbol)
-                        .on_click(|_, window, _| window.minimize_window()),
-                )
+            // A little room between the buttons and the rest of the bar.
+            .map(|row| match end {
+                TitleBarEnd::Left => row.pr(px(8.)),
+                TitleBarEnd::Right => row.pl(px(8.)),
             })
-            .when(controls.maximize && window.is_resizable(), |buttons| {
-                buttons.child(
-                    window_button("window-maximize", maximize_symbol)
-                        .on_click(|_, window, _| window.zoom_window()),
-                )
-            })
-            .child(
-                window_button("window-close", close_symbol)
-                    .on_click(|_, window, _| window.remove_window()),
-            )
+            .children(buttons)
             .into_any_element(),
     )
+}
+
+/// One window button with its symbol and its action. The symbols are drawn
+/// with boxes rather than text, so they look the same whatever the font.
+fn render_window_button(button: WindowButton, is_maximized: bool) -> AnyElement {
+    match button {
+        WindowButton::Minimize => window_button(
+            "window-minimize",
+            div().w(px(9.)).h(px(1.5)).mt(px(6.)).bg(theme::text()),
+        )
+        .on_click(|_, window, _| window.minimize_window())
+        .into_any_element(),
+        WindowButton::Maximize => window_button(
+            "window-maximize",
+            div()
+                .size(px(if is_maximized { 7. } else { 9. }))
+                .border(px(1.5))
+                .border_color(theme::text())
+                .rounded(px(1.5)),
+        )
+        .on_click(|_, window, _| window.zoom_window())
+        .into_any_element(),
+        WindowButton::Close => window_button(
+            "window-close",
+            div()
+                .text_size(px(17.))
+                .line_height(px(16.))
+                .text_color(theme::text())
+                .child("×"),
+        )
+        .on_click(|_, window, _| window.remove_window())
+        .into_any_element(),
+    }
 }
 
 /// One round window button, like GNOME's.
@@ -303,10 +435,14 @@ fn window_button(id: &'static str, symbol: impl IntoElement) -> Stateful<Div> {
 
 /// A title bar for the small windows (recovery phrase, messages): an
 /// invisible strip across the top of the window that moves it, with the
-/// window buttons at its right end. Their content leaves room for it at the
-/// top. `None` when the system draws the frame.
+/// window buttons at one of its ends. Their content leaves room for it at
+/// the top. `None` when the system draws the frame.
 pub fn title_strip(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
-    let buttons = window_buttons(window)?;
+    if !matches!(window.window_decorations(), Decorations::Client { .. }) {
+        return None;
+    }
+    let left_buttons = window_buttons(TitleBarEnd::Left, window, cx);
+    let right_buttons = window_buttons(TitleBarEnd::Right, window, cx);
     Some(
         div()
             .absolute()
@@ -316,9 +452,10 @@ pub fn title_strip(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
             .h(px(theme::TOP_BAR_HEIGHT))
             .flex()
             .items_center()
-            .pr(px(10.))
+            .px(px(10.))
+            .children(left_buttons)
             .child(drag_area("title-strip", window, cx).flex_1().h_full())
-            .child(buttons)
+            .children(right_buttons)
             .into_any_element(),
     )
 }
@@ -345,6 +482,99 @@ mod tests {
         assert_eq!(edge_at(798., 300., free), Some(ResizeEdge::Right));
         assert_eq!(edge_at(2., 2., free), Some(ResizeEdge::TopLeft));
         assert_eq!(edge_at(798., 598., free), Some(ResizeEdge::BottomRight));
+    }
+
+    use WindowButton::{Close, Maximize, Minimize};
+
+    /// A desktop layout: the buttons on its left, then on its right.
+    fn desktop_layout(left: &[WindowButton], right: &[WindowButton]) -> WindowButtonLayout {
+        let side = |buttons: &[WindowButton]| {
+            let mut slots = [None; gpui::MAX_BUTTONS_PER_SIDE];
+            for (slot, button) in slots.iter_mut().zip(buttons) {
+                *slot = Some(*button);
+            }
+            slots
+        };
+        WindowButtonLayout {
+            left: side(left),
+            right: side(right),
+        }
+    }
+
+    fn buttons(
+        end: TitleBarEnd,
+        side: WindowButtonsSide,
+        desktop: WindowButtonLayout,
+    ) -> Vec<WindowButton> {
+        buttons_at(end, side, Some(desktop))
+    }
+
+    #[test]
+    fn left_puts_close_first_on_the_left_whatever_the_desktop_says() {
+        let desktop = desktop_layout(&[], &[Minimize, Maximize, Close]);
+        assert_eq!(
+            buttons(TitleBarEnd::Left, WindowButtonsSide::Left, desktop),
+            [Close, Minimize, Maximize]
+        );
+        assert!(buttons(TitleBarEnd::Right, WindowButtonsSide::Left, desktop).is_empty());
+    }
+
+    #[test]
+    fn right_puts_close_last_on_the_right_whatever_the_desktop_says() {
+        let desktop = desktop_layout(&[Close, Minimize, Maximize], &[]);
+        assert_eq!(
+            buttons(TitleBarEnd::Right, WindowButtonsSide::Right, desktop),
+            [Minimize, Maximize, Close]
+        );
+        assert!(buttons(TitleBarEnd::Left, WindowButtonsSide::Right, desktop).is_empty());
+    }
+
+    #[test]
+    fn system_follows_the_desktop_sides_and_order() {
+        let desktop = desktop_layout(&[Close, Maximize, Minimize], &[]);
+        assert_eq!(
+            buttons(TitleBarEnd::Left, WindowButtonsSide::System, desktop),
+            [Close, Maximize, Minimize]
+        );
+        assert!(buttons(TitleBarEnd::Right, WindowButtonsSide::System, desktop).is_empty());
+
+        let split = desktop_layout(&[Close], &[Minimize]);
+        assert_eq!(
+            buttons(TitleBarEnd::Left, WindowButtonsSide::System, split),
+            [Close]
+        );
+        assert_eq!(
+            buttons(TitleBarEnd::Right, WindowButtonsSide::System, split),
+            [Minimize]
+        );
+    }
+
+    #[test]
+    fn system_without_a_desktop_layout_puts_the_buttons_on_the_right() {
+        for missing_layout in [None, Some(desktop_layout(&[], &[]))] {
+            assert_eq!(
+                buttons_at(
+                    TitleBarEnd::Right,
+                    WindowButtonsSide::System,
+                    missing_layout
+                ),
+                [Minimize, Maximize, Close]
+            );
+            assert!(
+                buttons_at(TitleBarEnd::Left, WindowButtonsSide::System, missing_layout).is_empty()
+            );
+        }
+    }
+
+    #[test]
+    fn every_window_buttons_side_survives_its_storage_key() {
+        for side in WindowButtonsSide::ALL {
+            assert_eq!(
+                WindowButtonsSide::from_storage_key(side.storage_key()),
+                Some(side)
+            );
+        }
+        assert_eq!(WindowButtonsSide::from_storage_key("middle"), None);
     }
 
     #[test]
