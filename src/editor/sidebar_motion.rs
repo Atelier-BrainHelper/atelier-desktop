@@ -114,6 +114,8 @@ pub(super) struct SidebarMotion {
     /// 0 floating, 1 pinned.
     pin: Spring,
     pointer_x: f32,
+    /// A button is held for something else than carrying a document: the
+    /// sidebar must not open.
     pointer_is_pressed: bool,
     hover_is_armed: bool,
     held_open: bool,
@@ -177,10 +179,17 @@ impl SidebarMotion {
 
     /// The pointer moved. Returns whether a frame is needed to follow it.
     /// A pressed button never opens the sidebar: the user is selecting or
-    /// dragging something in the page.
-    pub(super) fn pointer_moved(&mut self, pointer_x: f32, is_pressed: bool, now: Instant) -> bool {
+    /// dragging something in the page. Unless it carries a document
+    /// (`carries_document`), which the sidebar's tree can take (ADR 0029).
+    pub(super) fn pointer_moved(
+        &mut self,
+        pointer_x: f32,
+        is_pressed: bool,
+        carries_document: bool,
+        now: Instant,
+    ) -> bool {
         self.pointer_x = pointer_x;
-        self.pointer_is_pressed = is_pressed;
+        self.pointer_is_pressed = is_pressed && !carries_document;
         let was_waiting = self.open_at.is_some() || self.close_at.is_some();
         self.update_timers(now);
         was_waiting != (self.open_at.is_some() || self.close_at.is_some())
@@ -360,13 +369,13 @@ mod tests {
     #[test]
     fn the_left_edge_reveals_the_sidebar_without_moving_the_page() {
         let (mut motion, now) = hidden_motion(Instant::now());
-        assert!(motion.pointer_moved(HOVER_ZONE_WIDTH, false, now));
+        assert!(motion.pointer_moved(HOVER_ZONE_WIDTH, false, false, now));
         let now = settle(&mut motion, now);
         assert_eq!(motion.mode(), SidebarMode::Peek);
         let layout = motion.layout();
         assert_eq!(layout.panel_left, theme::FLOATING_SIDEBAR_INSET);
         assert_eq!(layout.page_left, theme::PAGE_INSET);
-        motion.pointer_moved(KEEP_OPEN_WIDTH + 1., false, now);
+        motion.pointer_moved(KEEP_OPEN_WIDTH + 1., false, false, now);
         settle(&mut motion, now);
         assert_eq!(motion.mode(), SidebarMode::Hidden);
     }
@@ -374,23 +383,31 @@ mod tests {
     #[test]
     fn a_pressed_button_never_reveals_the_sidebar() {
         let (mut motion, now) = hidden_motion(Instant::now());
-        assert!(!motion.pointer_moved(2., true, now));
+        assert!(!motion.pointer_moved(2., true, false, now));
         settle(&mut motion, now);
         assert_eq!(motion.mode(), SidebarMode::Hidden);
+    }
+
+    #[test]
+    fn a_carried_document_reveals_the_sidebar_at_the_edge() {
+        let (mut motion, now) = hidden_motion(Instant::now());
+        assert!(motion.pointer_moved(2., true, true, now));
+        settle(&mut motion, now + OPEN_DELAY);
+        assert_eq!(motion.mode(), SidebarMode::Peek);
     }
 
     #[test]
     fn unpinning_on_the_edge_waits_for_the_pointer_to_leave() {
         let now = Instant::now();
         let mut motion = SidebarMotion::new();
-        motion.pointer_moved(3., false, now);
+        motion.pointer_moved(3., false, false, now);
         motion.toggle_pinned();
         let now = settle(&mut motion, now);
-        motion.pointer_moved(4., false, now);
+        motion.pointer_moved(4., false, false, now);
         let now = settle(&mut motion, now);
         assert_eq!(motion.mode(), SidebarMode::Hidden);
-        motion.pointer_moved(REARM_DISTANCE + 1., false, now);
-        motion.pointer_moved(4., false, now);
+        motion.pointer_moved(REARM_DISTANCE + 1., false, false, now);
+        motion.pointer_moved(4., false, false, now);
         settle(&mut motion, now);
         assert_eq!(motion.mode(), SidebarMode::Peek);
     }
@@ -398,10 +415,10 @@ mod tests {
     #[test]
     fn an_open_menu_keeps_the_floating_sidebar_open() {
         let (mut motion, now) = hidden_motion(Instant::now());
-        motion.pointer_moved(2., false, now);
+        motion.pointer_moved(2., false, false, now);
         let now = settle(&mut motion, now);
         motion.hold_open(true, now);
-        motion.pointer_moved(KEEP_OPEN_WIDTH + 40., false, now);
+        motion.pointer_moved(KEEP_OPEN_WIDTH + 40., false, false, now);
         let now = settle(&mut motion, now);
         assert_eq!(motion.mode(), SidebarMode::Peek);
         motion.hold_open(false, now);
@@ -412,7 +429,7 @@ mod tests {
     #[test]
     fn the_floating_sidebar_settles_slightly_past_its_place() {
         let (mut motion, mut now) = hidden_motion(Instant::now());
-        motion.pointer_moved(2., false, now);
+        motion.pointer_moved(2., false, false, now);
         let mut furthest_left = f32::NEG_INFINITY;
         for _ in 0..200 {
             now += FRAME;
@@ -440,7 +457,7 @@ mod tests {
     #[test]
     fn a_transition_can_reverse_midway() {
         let (mut motion, mut now) = hidden_motion(Instant::now());
-        motion.pointer_moved(2., false, now);
+        motion.pointer_moved(2., false, false, now);
         for _ in 0..8 {
             now += FRAME;
             motion.advance(now);

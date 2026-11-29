@@ -11,8 +11,11 @@
 //!   wheel, zooms around the pointer. Each board's framing is remembered for
 //!   the session, so going back to a board finds it as it was left.
 //! - A card is dragged by pressing on it; double-clicking it opens its
-//!   document. Dragging never reorders the sidebar (see
-//!   `Workspace::move_whiteboard_card`).
+//!   document. Dragging on the canvas never reorders the sidebar (see
+//!   `Workspace::move_whiteboard_card`); dragged over the sidebar, the card
+//!   leaves the board for the tree, where it is dropped (see
+//!   `document_drop`). A document dragged from the tree lands on the board
+//!   where it is dropped, an outline showing where its card would go.
 //! - The toolbar at the bottom adds a page, a database or a whiteboard at
 //!   the centre of the view, and opens it, ready for its title.
 //! - A click on the title renames the board in place; a click on its icon
@@ -28,13 +31,16 @@
 
 use std::{cell::Cell, rc::Rc};
 
-use atelier_core::{CanvasPoint, Caret, DocumentId, DocumentKind, EditKind, PageCaret, Whiteboard};
+use atelier_core::{
+    CanvasPoint, Caret, DocumentId, DocumentKind, EditKind, PageCaret, PagePlace, Whiteboard,
+};
 use gpui::{
     AnyElement, Bounds, BoxShadow, Context, CursorStyle, MouseButton, MouseDownEvent,
     MouseMoveEvent, PinchEvent, Pixels, Point, ScrollDelta, ScrollEvent, Window, canvas, div, fill,
     point, prelude::*, px, size,
 };
 
+use super::document_drop::DocumentDrop;
 use super::icon_picker::displayed_icon;
 use super::menu::{self, Shortcut};
 use super::text_field::TextField;
@@ -139,6 +145,13 @@ struct CardPress {
     /// Where the card is drawn while dragged; `None` until the press
     /// became a drag.
     dragged_to: Option<CanvasPoint>,
+    /// Where the mouse is now, on screen.
+    position: Point<Pixels>,
+    /// Whether the dragged card is over the sidebar: it then goes back to
+    /// its place, faded, and its document would land in the tree.
+    over_sidebar: bool,
+    /// Where its document would land in the tree, over the sidebar.
+    tree_drop: Option<PagePlace>,
 }
 
 /// The whiteboard shown in the window.
@@ -162,6 +175,12 @@ pub(super) struct WhiteboardView {
 }
 
 impl WhiteboardView {
+    /// Where the canvas was drawn last, on screen; `None` before the first
+    /// frame.
+    pub(super) fn canvas_bounds(&self) -> Option<Bounds<Pixels>> {
+        self.canvas_bounds.get()
+    }
+
     fn new(id: DocumentId, camera: Camera) -> Self {
         Self {
             id,
@@ -407,6 +426,9 @@ impl Editor {
                 pressed_at: event.position,
                 card_start,
                 dragged_to: None,
+                position: event.position,
+                over_sidebar: false,
+                tree_drop: None,
             });
         }
         cx.notify();
@@ -487,14 +509,19 @@ impl Editor {
         }
     }
 
-    /// The mouse moves over the canvas: a pressed card follows it, once it
-    /// moved far enough to be a drag.
-    fn on_whiteboard_mouse_move(
-        &mut self,
-        event: &MouseMoveEvent,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// Whether a card is pressed on the board: the window's mouse moves go
+    /// to it (they reach the window even over a floating sidebar).
+    pub(super) fn has_card_press(&self) -> bool {
+        self.whiteboard
+            .as_ref()
+            .is_some_and(|view| view.press.is_some())
+    }
+
+    /// The mouse moves with a card pressed: the card follows it, once it
+    /// moved far enough to be a drag. Over the sidebar, its document would
+    /// land in the tree instead.
+    pub(super) fn update_card_press(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let over_sidebar = self.pointer_is_on_sidebar(event.position);
         let Some(view) = &mut self.whiteboard else {
             return;
         };
@@ -515,7 +542,59 @@ impl Editor {
             press.card_start.x + f32::from(moved.x) / zoom,
             press.card_start.y + f32::from(moved.y) / zoom,
         ));
+        press.position = event.position;
+        press.over_sidebar = over_sidebar;
+        let document = press.document;
+        let tree_drop = over_sidebar
+            .then(|| self.sidebar_drop_at(document, event.position))
+            .flatten();
+        if let Some(press) = self
+            .whiteboard
+            .as_mut()
+            .and_then(|view| view.press.as_mut())
+        {
+            press.tree_drop = tree_drop;
+        }
+        self.follow_tree_place(tree_drop, cx);
+        if over_sidebar {
+            self.scroll_sidebar_near_edges(event.position.y);
+        }
         cx.notify();
+    }
+
+    /// Escape while a card is dragged: it goes back to its place. Returns
+    /// `false` when no card was dragged.
+    pub(super) fn cancel_card_press(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(view) = &mut self.whiteboard else {
+            return false;
+        };
+        let was_dragged = view
+            .press
+            .take()
+            .is_some_and(|press| press.dragged_to.is_some());
+        self.pending_unfold = None;
+        cx.notify();
+        was_dragged
+    }
+
+    /// The document of the card dragged on the board.
+    pub(super) fn card_press_document(&self) -> Option<DocumentId> {
+        let press = self.whiteboard.as_ref()?.press?;
+        press.dragged_to.map(|_| press.document)
+    }
+
+    /// Where the dragged card's document would land in the tree.
+    pub(super) fn card_press_tree_place(&self) -> Option<PagePlace> {
+        self.whiteboard.as_ref()?.press?.tree_drop
+    }
+
+    /// Over the sidebar, the dragged card's document and the pointer, for
+    /// its label.
+    pub(super) fn card_press_label_place(&self) -> Option<(DocumentId, Point<Pixels>)> {
+        let press = self.whiteboard.as_ref()?.press?;
+        press
+            .over_sidebar
+            .then_some((press.document, press.position))
     }
 
     /// The mouse is released: a dragged card stays where it was dropped, in
@@ -528,7 +607,17 @@ impl Editor {
         let Some(press) = view.press.take() else {
             return;
         };
-        if let Some(dropped_at) = press.dragged_to {
+        self.pending_unfold = None;
+        if press.over_sidebar {
+            // Over the sidebar, the card's document goes to the tree, or
+            // the card stays where it was.
+            if let Some(place) = press.tree_drop {
+                if let Some(view) = &mut self.whiteboard {
+                    view.selected_cards.retain(|&each| each != press.document);
+                }
+                self.drop_document(press.document, DocumentDrop::Tree(place), cx);
+            }
+        } else if let Some(dropped_at) = press.dragged_to {
             self.start_whiteboard_undo_step(board);
             self.workspace
                 .move_whiteboard_card(board, press.document, dropped_at);
@@ -564,7 +653,6 @@ impl Editor {
             )
             .on_scroll(cx.listener(Self::on_whiteboard_scroll))
             .on_pinch(cx.listener(Self::on_whiteboard_pinch))
-            .on_mouse_move(cx.listener(Self::on_whiteboard_mouse_move))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|editor, _, _, cx| editor.on_whiteboard_mouse_up(cx)),
@@ -575,6 +663,7 @@ impl Editor {
             )
             .child(dot_grid(camera, canvas_bounds))
             .children(self.render_cards(board, view, cx))
+            .children(self.render_card_drop_outline(view))
             .child(self.render_whiteboard_title(board, view, free_left, cx))
             .child(self.render_whiteboard_toolbar(free_left, cx))
             .into_any_element()
@@ -596,9 +685,11 @@ impl Editor {
             .enumerate()
             .filter_map(|(card_index, card)| {
                 let document = card.document()?;
-                let dragged_to = view
-                    .press
-                    .filter(|press| press.document == document)
+                let press = view.press.filter(|press| press.document == document);
+                // Over the sidebar, the card waits at its place, faded.
+                let leaves_for_tree = press.is_some_and(|press| press.over_sidebar);
+                let dragged_to = press
+                    .filter(|_| !leaves_for_tree)
                     .and_then(|press| press.dragged_to);
                 let corner = dragged_to.unwrap_or(card.position);
                 let card_start = card.position;
@@ -638,6 +729,7 @@ impl Editor {
                     .line_height(px(theme::WHITEBOARD_CARD_TEXT_SIZE * 1.3 * zoom))
                     .overflow_hidden()
                     .cursor(CursorStyle::PointingHand)
+                    .when(leaves_for_tree, |card| card.opacity(0.4))
                     .child(div().flex_none().child(displayed_icon(info)))
                     .child(div().flex_1().min_w_0().truncate().child(title))
                     .on_mouse_down(
@@ -661,6 +753,29 @@ impl Editor {
                 Some(card_element.into_any_element())
             })
             .collect()
+    }
+
+    /// Where a document dragged from the tree would land on the board: the
+    /// outline of its card.
+    fn render_card_drop_outline(&self, view: &WhiteboardView) -> Option<AnyElement> {
+        let Some(DocumentDrop::Whiteboard(corner)) = self.sidebar_drag_drop() else {
+            return None;
+        };
+        let zoom = view.camera.zoom;
+        let screen_corner = view.camera.to_view(corner);
+        Some(
+            div()
+                .debug_selector(|| "whiteboard-drop-outline".to_string())
+                .absolute()
+                .left(screen_corner.x)
+                .top(screen_corner.y)
+                .w(px(theme::WHITEBOARD_CARD_WIDTH * zoom))
+                .h(px(theme::WHITEBOARD_CARD_HEIGHT * zoom))
+                .rounded(px(theme::WHITEBOARD_CARD_RADIUS * zoom))
+                .border_2()
+                .border_color(theme::accent())
+                .into_any_element(),
+        )
     }
 
     /// The cards' menu, at the pointer, while it is open.

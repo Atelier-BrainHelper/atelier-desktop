@@ -38,6 +38,9 @@
 //! - `sidebar_keyboard`: the keyboard in the tree (arrows, copy, paste,
 //!   duplicate);
 //! - `sidebar_drag`: reorganizing the tree of pages by dragging them;
+//! - `document_drop`: carrying a document between the tree and the open
+//!   document (a page block or a card to the tree, a row of the tree to the
+//!   open page, whiteboard or database);
 //! - `page_cover`: a page's cover (an image or a pattern);
 //! - `cover_picker`: the panel choosing a cover (pattern, local file);
 //! - `cover_pattern`: drawing the dot grid and graph paper covers;
@@ -76,6 +79,7 @@ mod cover_pattern;
 mod cover_picker;
 mod date_editor;
 mod decoded_images;
+mod document_drop;
 mod drag_label;
 mod emoji_colors;
 mod equation_blocks;
@@ -598,6 +602,8 @@ pub struct Editor {
     listed_header: (Option<PageIcon>, Option<PageCover>),
     /// A page pressed or dragged in the sidebar.
     sidebar_drag: Option<SidebarDrag>,
+    /// The tree's row about to unfold under a carried document.
+    pending_unfold: Option<document_drop::PendingUnfold>,
     /// Whether the last press on a sidebar row became a drag: its click
     /// then does nothing.
     sidebar_press_dragged: bool,
@@ -882,6 +888,7 @@ impl Editor {
             icon_picker: None,
             listed_header: (None, None),
             sidebar_drag: None,
+            pending_unfold: None,
             sidebar_press_dragged: false,
             sidebar_row_bounds: Rc::default(),
             sidebar_keyboard_page: None,
@@ -1718,6 +1725,7 @@ impl Editor {
             return self.field_escape(cx);
         }
         if self.cancel_sidebar_drag(cx)
+            || self.cancel_card_press(cx)
             || self.cancel_row_drag(cx)
             || self.cancel_card_drag(cx)
             || self.cancel_column_resize(cx)
@@ -2444,6 +2452,7 @@ impl Editor {
         if self.sidebar_motion.pointer_moved(
             f32::from(event.position.x),
             event.pressed_button.is_some(),
+            self.carries_document(),
             Instant::now(),
         ) {
             cx.notify();
@@ -2459,6 +2468,10 @@ impl Editor {
             if button_is_held {
                 self.update_sidebar_drag(event.position, cx);
             }
+            return;
+        }
+        if self.has_card_press() {
+            self.update_card_press(event, cx);
             return;
         }
         if self.row_drag.is_some() {
@@ -4163,7 +4176,7 @@ impl Render for Editor {
             || self.trash_panel_open
             || self.page_menu.is_some()
             || self.is_moving_a_page_with_the_palette()
-            || self.has_sidebar_drag();
+            || self.sidebar_drag_is_over_sidebar();
         self.sidebar_motion.hold_open(sidebar_is_in_use, frame_time);
         self.sidebar_motion.advance(frame_time);
         self.sidebar_folds.advance(frame_time);
@@ -4431,6 +4444,7 @@ impl Render for Editor {
                             )
                             .child(self.render_input_fallback(cx)),
                     )
+                    .children(self.render_database_drop_outline())
             }))
             .child(self.render_sidebar(window, cx))
             .children(self.render_marquee())
@@ -4444,7 +4458,7 @@ impl Render for Editor {
             .children(self.render_date_editor(cx))
             .children(self.render_icon_picker(cx))
             .children(self.render_cover_picker(cx))
-            .children(self.render_sidebar_drag_label())
+            .children(self.render_document_drag_label())
             .children(self.render_row_drag_label())
             .children(self.render_card_drag_label())
             .children(self.render_import_report(cx))

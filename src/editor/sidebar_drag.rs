@@ -1,4 +1,5 @@
-//! Dragging pages in the sidebar's tree, to reorganize it.
+//! Dragging pages in the sidebar's tree, to reorganise it, or out of it,
+//! onto the open document.
 //!
 //! Pressing a row and moving the mouse drags the page, with its sub-pages.
 //! Where it lands depends on the part of the row under the mouse:
@@ -10,30 +11,27 @@
 //!   unfolded, since that is what is right under the line.
 //!
 //! A database takes no page inside it, so it only has a top and a bottom.
-//! Releasing moves the page (one undo step); Escape cancels. What is allowed
-//! is the core's rule (`Workspace::can_move_page`). Like the blocks' drag,
-//! this uses plain mouse events: the drop place needs the rows' positions,
-//! and the UI tests can drive it.
+//! Out of the sidebar, the page can land in the open page, on the open
+//! whiteboard or in the open database (see `document_drop`). Releasing
+//! moves the page (one undo step); Escape cancels. What is allowed is the
+//! core's rule (`Workspace::can_move_page` and its siblings). Like the
+//! blocks' drag, this uses plain mouse events: the drop place needs the
+//! rows' positions, and the UI tests can drive it.
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::Duration;
 
 use atelier_core::{DocumentId, DocumentKind, PagePlace};
-use gpui::{
-    AnyElement, Bounds, Context, MouseDownEvent, Pixels, Point, Task, point, prelude::*, px,
-};
+use gpui::{Bounds, Context, MouseDownEvent, Pixels, Point, point, px};
 
-use super::drag_label::drag_label;
-use super::{Editor, displayed_icon, displayed_title};
+use super::Editor;
+use super::document_drop::DocumentDrop;
 
 /// How far the mouse moves, in pixels, before a press becomes a drag.
 const DRAG_START_DISTANCE: f32 = 4.;
 /// The share of a row, at its top and at its bottom, that means "next to
 /// it" rather than "inside it".
 const ROW_EDGE_SHARE: f32 = 0.25;
-/// How long the mouse stays on a folded page before it unfolds.
-const UNFOLD_DELAY: Duration = Duration::from_millis(600);
 /// Distance from the top or bottom of the list where a drag scrolls it.
 const DRAG_SCROLL_EDGE: f32 = 32.;
 
@@ -47,7 +45,7 @@ pub(super) struct SidebarRowBounds {
 /// The rows of the last frame, top to bottom, filled while they are drawn.
 pub(super) type SidebarRowsBounds = Rc<RefCell<Vec<SidebarRowBounds>>>;
 
-/// A page being dragged in the sidebar.
+/// A page being dragged from the sidebar.
 pub(super) struct SidebarDrag {
     page: DocumentId,
     start_position: Point<Pixels>,
@@ -55,10 +53,10 @@ pub(super) struct SidebarDrag {
     position: Point<Pixels>,
     /// Whether the mouse moved far enough: a drag, not a click.
     moved: bool,
+    /// Whether the mouse is over the sidebar.
+    over_sidebar: bool,
     /// Where the page would land if released now.
-    drop: Option<PagePlace>,
-    /// Waits to unfold the page under the mouse. Dropping it cancels it.
-    unfold_timer: Option<Task<()>>,
+    drop: Option<DocumentDrop>,
 }
 
 /// What a row shows about the current drop.
@@ -89,8 +87,8 @@ impl Editor {
             start_position: event.position,
             position: event.position,
             moved: false,
+            over_sidebar: true,
             drop: None,
-            unfold_timer: None,
         });
         cx.notify();
     }
@@ -107,13 +105,25 @@ impl Editor {
         self.sidebar_drag.is_some()
     }
 
+    /// Whether a page of the tree is pressed or dragged with the mouse over
+    /// the sidebar: the floating sidebar stays open meanwhile. Out of it,
+    /// over the open document, it may close and leave the whole page in
+    /// sight.
+    pub(super) fn sidebar_drag_is_over_sidebar(&self) -> bool {
+        self.sidebar_drag
+            .as_ref()
+            .is_some_and(|drag| drag.over_sidebar)
+    }
+
     /// The mouse moved with the button held: updates where the page would
-    /// land, and scrolls near the list's edges.
+    /// land, and scrolls near the edges of the list or of the page.
     pub(super) fn update_sidebar_drag(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let over_sidebar = self.pointer_is_on_sidebar(position);
         let Some(drag) = &mut self.sidebar_drag else {
             return;
         };
         drag.position = position;
+        drag.over_sidebar = over_sidebar;
         let distance = position - drag.start_position;
         if distance.x.abs() > px(DRAG_START_DISTANCE) || distance.y.abs() > px(DRAG_START_DISTANCE)
         {
@@ -123,15 +133,21 @@ impl Editor {
             return;
         }
         let dragged_page = drag.page;
-        let drop = self.sidebar_drop_at(dragged_page, position);
-        let unfold_timer = self.unfold_timer_for(drop, cx);
-        if let Some(drag) = &mut self.sidebar_drag
-            && drag.drop != drop
-        {
+        let drop = if over_sidebar {
+            self.sidebar_drop_at(dragged_page, position)
+                .map(DocumentDrop::Tree)
+        } else {
+            self.open_document_drop_at(dragged_page, position)
+        };
+        if let Some(drag) = &mut self.sidebar_drag {
             drag.drop = drop;
-            drag.unfold_timer = unfold_timer;
         }
-        self.scroll_sidebar_near_edges(position.y);
+        self.follow_tree_place(self.sidebar_drag_tree_place(), cx);
+        if over_sidebar {
+            self.scroll_sidebar_near_edges(position.y);
+        } else if !self.shows_whiteboard() && !self.page().is_database() {
+            self.scroll_near_edges(position.y, cx);
+        }
         cx.notify();
     }
 
@@ -141,10 +157,11 @@ impl Editor {
         let Some(drag) = self.sidebar_drag.take() else {
             return false;
         };
+        self.pending_unfold = None;
         // The click that ends a drag must not also open the page.
         self.sidebar_press_dragged = drag.moved;
-        if let Some(place) = drag.drop {
-            self.move_page_in_tree(drag.page, place, cx);
+        if let Some(drop) = drag.drop {
+            self.drop_document(drag.page, drop, cx);
         }
         cx.notify();
         true
@@ -156,6 +173,7 @@ impl Editor {
         let Some(drag) = self.sidebar_drag.take() else {
             return false;
         };
+        self.pending_unfold = None;
         self.sidebar_press_dragged = drag.moved;
         cx.notify();
         drag.moved
@@ -180,9 +198,9 @@ impl Editor {
         }
     }
 
-    /// Where `dragged_page` would land with the mouse at `position`: `None`
-    /// outside the sidebar, or where the core refuses it.
-    fn sidebar_drop_at(
+    /// Where `dragged_page` would land in the tree with the mouse at
+    /// `position`: `None` outside the rows, or where the core refuses it.
+    pub(super) fn sidebar_drop_at(
         &self,
         dragged_page: DocumentId,
         position: Point<Pixels>,
@@ -231,42 +249,9 @@ impl Editor {
         }
     }
 
-    /// A timer unfolding the page the mouse is on, when it has hidden
-    /// sub-pages.
-    fn unfold_timer_for(
-        &self,
-        drop: Option<PagePlace>,
-        cx: &mut Context<Self>,
-    ) -> Option<Task<()>> {
-        let Some(PagePlace::Inside(target)) = drop else {
-            return None;
-        };
-        let has_hidden_children = !self.expanded_in_sidebar.contains(&target)
-            && self
-                .workspace
-                .info(target)
-                .is_some_and(|info| !info.children.is_empty());
-        has_hidden_children.then(|| {
-            cx.spawn(async move |editor, cx| {
-                cx.background_executor().timer(UNFOLD_DELAY).await;
-                editor
-                    .update(cx, |editor, cx| {
-                        let still_there = editor
-                            .sidebar_drag
-                            .as_ref()
-                            .is_some_and(|drag| drag.drop == Some(PagePlace::Inside(target)));
-                        if still_there && !editor.expanded_in_sidebar.contains(&target) {
-                            editor.toggle_in_sidebar(target, cx);
-                        }
-                    })
-                    .ok();
-            })
-        })
-    }
-
     /// During a drag, near the top or bottom of the list: scrolls it, faster
     /// closer to the edge.
-    fn scroll_sidebar_near_edges(&self, mouse_y: Pixels) {
+    pub(super) fn scroll_sidebar_near_edges(&self, mouse_y: Pixels) {
         let viewport = self.sidebar_scroll.bounds();
         let edge = px(DRAG_SCROLL_EDGE);
         let distance = if mouse_y < viewport.top() + edge {
@@ -282,35 +267,48 @@ impl Editor {
         self.sidebar_scroll.set_offset(point(offset.x, new_y));
     }
 
-    // --- Drawing ------------------------------------------------------------
-
-    /// Whether this row's page is the one being dragged (it fades).
-    pub(super) fn is_dragged_in_sidebar(&self, page: DocumentId) -> bool {
+    /// The page dragged from the tree, once the mouse moved.
+    pub(super) fn sidebar_carried_document(&self) -> Option<DocumentId> {
         self.sidebar_drag
             .as_ref()
-            .is_some_and(|drag| drag.moved && drag.page == page)
+            .filter(|drag| drag.moved)
+            .map(|drag| drag.page)
     }
 
-    /// What this row shows about where the dragged page would land.
+    /// Where the page dragged from the tree would land, if released now.
+    pub(super) fn sidebar_drag_drop(&self) -> Option<DocumentDrop> {
+        self.sidebar_drag.as_ref()?.drop
+    }
+
+    /// Where the page dragged from the tree would land in the tree.
+    pub(super) fn sidebar_drag_tree_place(&self) -> Option<PagePlace> {
+        match self.sidebar_drag_drop()? {
+            DocumentDrop::Tree(place) => Some(place),
+            _ => None,
+        }
+    }
+
+    /// The page dragged from the tree and the pointer, for its label.
+    pub(super) fn sidebar_drag_label_place(&self) -> Option<(DocumentId, Point<Pixels>)> {
+        let drag = self.sidebar_drag.as_ref().filter(|drag| drag.moved)?;
+        Some((drag.page, drag.position))
+    }
+
+    // --- Drawing ------------------------------------------------------------
+
+    /// Whether this row's page is the one carried (it fades).
+    pub(super) fn is_dragged_in_sidebar(&self, page: DocumentId) -> bool {
+        self.carried_document() == Some(page)
+    }
+
+    /// What this row shows about where the carried document would land.
     pub(super) fn sidebar_drop_mark(&self, page: DocumentId) -> Option<RowDropMark> {
-        match self.sidebar_drag.as_ref()?.drop? {
+        match self.tree_drop_place()? {
             PagePlace::Before(target) if target == page => Some(RowDropMark::LineAbove),
             PagePlace::After(target) if target == page => Some(RowDropMark::LineBelow),
             PagePlace::Inside(target) if target == page => Some(RowDropMark::Inside),
             _ => None,
         }
-    }
-
-    /// The dragged page's icon and title, following the pointer.
-    pub(super) fn render_sidebar_drag_label(&self) -> Option<AnyElement> {
-        let drag = self.sidebar_drag.as_ref().filter(|drag| drag.moved)?;
-        let info = self.workspace.info(drag.page);
-        let title = displayed_title(info.map_or("", |info| info.title.as_str())).to_string();
-        Some(drag_label(
-            Some(displayed_icon(info).into_any_element()),
-            title,
-            drag.position,
-        ))
     }
 }
 
@@ -320,6 +318,7 @@ mod tests {
     use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext};
 
     use super::*;
+    use crate::editor::document_drop::UNFOLD_DELAY;
     use crate::editor::test_support::open_editor_on;
     use atelier_core::Caret;
 
