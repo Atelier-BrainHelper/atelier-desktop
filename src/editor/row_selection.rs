@@ -18,7 +18,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use atelier_core::{DocumentId, EditKind};
+use atelier_core::{DocumentId, EditKind, ViewsOwner};
 use gpui::{AnyElement, Bounds, Context, MouseDownEvent, Pixels, Point, px};
 
 use super::drag_label::drag_label;
@@ -32,8 +32,9 @@ pub(super) type TableRowsBounds = Rc<RefCell<Vec<(DocumentId, Bounds<Pixels>)>>>
 
 /// Rows being dragged by their handle.
 pub(super) struct RowDrag {
-    /// The database whose rows are dragged.
-    database: DocumentId,
+    /// Where the rows are dragged: a database's own table, or a view
+    /// block's. The rows are the database's.
+    owner: ViewsOwner,
     /// The dragged rows, in their order in the database.
     rows: Vec<DocumentId>,
     start_position: Point<Pixels>,
@@ -155,15 +156,13 @@ impl Editor {
     /// selected rows if it is selected.
     pub(super) fn start_row_drag(
         &mut self,
+        owner: ViewsOwner,
         row: DocumentId,
         event: &MouseDownEvent,
         cx: &mut Context<Self>,
     ) {
-        let Some(database_id) = self.database_of_row(row) else {
-            return;
-        };
         // A sorted view decides the order (its handles are hidden anyway).
-        if self.view_is_sorted(database_id) {
+        if self.view_is_sorted(owner) {
             return;
         }
         self.close_fields(cx);
@@ -173,7 +172,7 @@ impl Editor {
             vec![row]
         };
         self.row_drag = Some(RowDrag {
-            database: database_id,
+            owner,
             rows,
             start_position: event.position,
             position: event.position,
@@ -186,7 +185,7 @@ impl Editor {
     /// The mouse moved with the button held: updates where the rows would
     /// land.
     pub(super) fn update_row_drag(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        let Some(database_id) = self.row_drag.as_ref().map(|drag| drag.database) else {
+        let Some(database_id) = self.row_drag.as_ref().map(|drag| drag.owner.database()) else {
             return;
         };
         let gap = self.row_gap_at(database_id, position.y);
@@ -215,7 +214,7 @@ impl Editor {
         let Some(gap) = drag.gap else {
             return true;
         };
-        let database_id = drag.database;
+        let database_id = drag.owner.database();
         let Some(database) = self.workspace.database(database_id) else {
             return true;
         };
@@ -283,12 +282,12 @@ impl Editor {
             .is_some_and(|drag| drag.moved && drag.rows.contains(&row))
     }
 
-    /// Where the dragged rows would land in a database's table, while rows
-    /// of that database are dragged.
-    pub(super) fn row_drop_gap(&self, database_id: DocumentId) -> Option<usize> {
+    /// Where the dragged rows would land in a table, while rows are dragged
+    /// in that table (a database's own, or a view block's).
+    pub(super) fn row_drop_gap(&self, owner: ViewsOwner) -> Option<usize> {
         self.row_drag
             .as_ref()
-            .filter(|drag| drag.moved && drag.database == database_id)?
+            .filter(|drag| drag.moved && drag.owner == owner)?
             .gap
     }
 

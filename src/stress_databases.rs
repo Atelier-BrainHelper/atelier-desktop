@@ -37,8 +37,8 @@ use std::time::Instant;
 use atelier_core::{
     AssetId, Block, BlockKind, CalendarDate, DocumentId, Filter, FilterCondition, MAX_IMAGE_BYTES,
     NumberFormat, OptionColor, PageCover, PageIcon, PropertyId, PropertyType, PropertyValue,
-    SelectOption, SortDirection, SqlitePageStore, ViewId, ViewLayout, ViewSource, Workspace,
-    WorkspaceKey,
+    SelectOption, SortDirection, SqlitePageStore, ViewId, ViewLayout, ViewSource, ViewsOwner,
+    Workspace, WorkspaceKey,
 };
 
 use crate::editor::read_image_file;
@@ -469,7 +469,7 @@ fn add_inline_databases(workspace: &mut Workspace, random: &mut StressRandom) ->
     ];
     for database_number in 0..INLINE_DATABASE_COUNT {
         let last_block = workspace.page(page).map_or(0, |page| page.blocks.len() - 1);
-        let Ok((database, _)) = workspace.create_database_view(
+        let Ok((database, block)) = workspace.create_database_view(
             page,
             last_block,
             ViewSource::New {
@@ -487,11 +487,17 @@ fn add_inline_databases(workspace: &mut Workspace, random: &mut StressRandom) ->
             INLINE_DATABASE_ROWS,
         );
         let layout = layouts[database_number % layouts.len()];
+        // The block shows its own views (ADR 0023): its layout is set there.
+        let owner = ViewsOwner::Block {
+            page,
+            block,
+            database,
+        };
+        let Some(first_view) = workspace.views(owner).map(|views| views[0].id) else {
+            continue;
+        };
         workspace
-            .edit_database(database, |database, _| {
-                let first_view = database.views()[0].id;
-                database.views_mut().set_view_layout(first_view, layout)
-            })
+            .edit_views(owner, |views| views.set_view_layout(first_view, layout))
             .expect("a task database can show any layout");
     }
     page

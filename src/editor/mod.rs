@@ -125,8 +125,8 @@ use std::{
 use atelier_core::{
     AssetId, Block, BlockId, BlockKind, CalendarDate, Caret, DocumentId, DocumentKind, EditKind,
     Page, PageCaret, PageCover, PageDeletion, PageIcon, SelectOptionId, TextMark, TextStyle,
-    ViewId, Workspace, blocks_from_markdown, decode_blocks, next_boundary, next_word_end,
-    previous_boundary, previous_word_start,
+    ViewId, ViewsOwner, Workspace, blocks_from_markdown, decode_blocks, next_boundary,
+    next_word_end, previous_boundary, previous_word_start,
 };
 use gpui::{
     Action, AnyElement, App, Bounds, BoxShadow, ClipboardItem, Context, CursorStyle,
@@ -598,10 +598,10 @@ pub struct Editor {
     decoded_images: decoded_images::DecodedImages,
     /// How many cards each board column shows (see `board`), once "Load
     /// more" was clicked; by database and column option.
-    board_card_limits: HashMap<(DocumentId, Option<SelectOptionId>), usize>,
+    board_card_limits: HashMap<(ViewsOwner, Option<SelectOptionId>), usize>,
     /// How many cards each gallery shows (see `gallery`), once "Load more"
     /// was clicked.
-    gallery_card_limits: HashMap<DocumentId, usize>,
+    gallery_card_limits: HashMap<ViewsOwner, usize>,
     /// The rows each shown database view gives, kept until something
     /// changes (see `view_cache`).
     shown_rows_cache: view_cache::ViewCache<Vec<DocumentId>>,
@@ -657,11 +657,11 @@ pub struct Editor {
     view_tab_menu: Option<view_menu::ViewTabMenu>,
     /// How far the open database's table is scrolled sideways (the page
     /// itself scrolls up and down).
-    table_scroll_x: HashMap<DocumentId, Pixels>,
+    table_scroll_x: HashMap<ViewsOwner, Pixels>,
     /// The view shown for each database opened since the app started. A
     /// database missing here, or whose view was removed, shows its first
     /// view (see `Editor::shown_view`).
-    shown_views: HashMap<DocumentId, ViewId>,
+    shown_views: HashMap<ViewsOwner, ViewId>,
     /// The rows selected with their box, in the order they were picked
     /// (see the `row_selection` module). Cleared when another page opens.
     selected_rows: Vec<DocumentId>,
@@ -2500,7 +2500,8 @@ impl Editor {
         let Some(database_id) = self.open_database_id() else {
             return;
         };
-        if self.shows_gallery(database_id) {
+        let owner = ViewsOwner::Database(database_id);
+        if self.shows_gallery(owner) {
             return;
         }
         let sideways = event.delta.pixel_delta(px(20.)).x;
@@ -2510,33 +2511,34 @@ impl Editor {
         let visible_width = window.viewport_size().width
             - px(self.sidebar_motion.layout().page_left + theme::PAGE_INSET)
             - px(2. * theme::DATABASE_SIDE_PADDING);
-        let hidden_width = (self.sideways_content_width(database_id) - visible_width).max(px(0.));
-        let scroll_x = (self.table_scroll_x(database_id) - sideways).clamp(px(0.), hidden_width);
-        self.table_scroll_x.insert(database_id, scroll_x);
+        let hidden_width = (self.sideways_content_width(owner) - visible_width).max(px(0.));
+        let scroll_x = (self.table_scroll_x(owner) - sideways).clamp(px(0.), hidden_width);
+        self.table_scroll_x.insert(owner, scroll_x);
         cx.notify();
     }
 
     /// The items of the scrolling list for the open page (see [`ListItem`]).
     fn list_items(&self) -> Vec<ListItem> {
         let page = self.page();
+        let owner = ViewsOwner::Database(page.id);
         let mut items: Vec<ListItem> = page
             .blocks
             .iter()
             .map(|block| ListItem::Block(block.id))
             .collect();
-        if page.database.is_some() && self.shows_gallery(page.id) {
+        if page.database.is_some() && self.shows_gallery(owner) {
             items.push(ListItem::ViewTabs(page.id));
-            items.extend(self.gallery_list_items(page.id));
-        } else if page.database.is_some() && self.shows_board(page.id) {
+            items.extend(self.gallery_list_items(owner));
+        } else if page.database.is_some() && self.shows_board(owner) {
             items.push(ListItem::ViewTabs(page.id));
             items.push(ListItem::Board {
                 database: page.id,
-                columns_fingerprint: self.board_fingerprint(page.id),
+                columns_fingerprint: self.board_fingerprint(owner),
             });
         } else if page.database.is_some() {
             items.push(ListItem::ViewTabs(page.id));
             items.push(ListItem::TableHeader(page.id));
-            let rows = self.shown_rows(page.id);
+            let rows = self.shown_rows(owner);
             items.extend(
                 rows.into_iter()
                     .enumerate()
@@ -2721,25 +2723,40 @@ impl Editor {
             }
         } else {
             match self.listed_items.get(item_index) {
-                Some(&ListItem::ViewTabs(database)) => self.render_view_tabs(database, cx),
-                Some(&ListItem::TableHeader(database)) => self.render_table_header(database, cx),
+                Some(&ListItem::ViewTabs(database)) => {
+                    self.render_view_tabs(ViewsOwner::Database(database), cx)
+                }
+                Some(&ListItem::TableHeader(database)) => {
+                    self.render_table_header(ViewsOwner::Database(database), cx)
+                }
                 Some(&ListItem::TableRow {
                     database,
                     row,
                     index,
-                }) => self.render_table_row(database, index, row, cx),
-                Some(&ListItem::NewTableRow(database)) => self.render_new_table_row(database, cx),
+                }) => self.render_table_row(ViewsOwner::Database(database), index, row, cx),
+                Some(&ListItem::NewTableRow(database)) => {
+                    self.render_new_table_row(ViewsOwner::Database(database), cx)
+                }
                 Some(&ListItem::GalleryLine {
                     database,
                     first_card,
                     card_count,
                     ..
-                }) => self.render_gallery_line(database, first_card, card_count, cx),
+                }) => self.render_gallery_line(
+                    ViewsOwner::Database(database),
+                    first_card,
+                    card_count,
+                    cx,
+                ),
                 Some(&ListItem::GalleryLoadMore {
                     database,
                     hidden_count,
-                }) => self.render_gallery_load_more(database, hidden_count, cx),
-                Some(&ListItem::Board { database, .. }) => self.render_board(database, None, cx),
+                }) => {
+                    self.render_gallery_load_more(ViewsOwner::Database(database), hidden_count, cx)
+                }
+                Some(&ListItem::Board { database, .. }) => {
+                    self.render_board(ViewsOwner::Database(database), None, cx)
+                }
                 Some(ListItem::Backlinks(_)) => self
                     .render_backlinks(cx)
                     .unwrap_or_else(|| div().into_any_element()),
@@ -2766,7 +2783,7 @@ impl Editor {
                         .when(is_table_item, |table_item| {
                             table_item
                                 .relative()
-                                .left(-self.table_scroll_x(self.page().id))
+                                .left(-self.table_scroll_x(ViewsOwner::Database(self.page().id)))
                         })
                         .child(item_content),
                 )
@@ -2933,7 +2950,12 @@ impl Editor {
             return self.render_page_block(block_index, sub_page, cx);
         }
         if let BlockKind::DatabaseView { database } = kind {
-            return self.render_inline_database(block_index, database, cx);
+            let owner = ViewsOwner::Block {
+                page: self.page().id,
+                block: block.id,
+                database,
+            };
+            return self.render_inline_database(block_index, owner, cx);
         }
         if let BlockKind::Image { image } = kind {
             return self.render_image_block(block_index, image);

@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use atelier_core::{
     BlockKind, CalendarDate, Database, DocumentId, Property, PropertyType, PropertyValue,
-    SelectOptionId,
+    SelectOptionId, ViewsOwner,
 };
 use gpui::{
     AnyElement, Context, CursorStyle, Div, ElementId, FontWeight, ObjectFit, RenderImage, Stateful,
@@ -196,10 +196,11 @@ impl Editor {
     /// The rows whose cards a gallery shows: the first ones of its shown
     /// view, as many as "Load more" allows in full page, at most
     /// `INLINE_ROW_LIMIT` inside a page.
-    fn gallery_card_rows(&self, database_id: DocumentId) -> Vec<DocumentId> {
-        let mut rows = self.shown_rows(database_id);
+    fn gallery_card_rows(&self, owner: ViewsOwner) -> Vec<DocumentId> {
+        let database_id = owner.database();
+        let mut rows = self.shown_rows(owner);
         let limit = if self.page().id == database_id {
-            self.gallery_card_limit(database_id)
+            self.gallery_card_limit(owner)
         } else {
             INLINE_ROW_LIMIT
         };
@@ -241,9 +242,18 @@ impl Editor {
     ) {
         let block_count = self.page().blocks.len();
         let card_rows: Vec<DocumentId> = if item_index < block_count {
-            match self.page().blocks[item_index].kind {
-                BlockKind::DatabaseView { database } if self.shows_gallery(database) => {
-                    self.gallery_card_rows(database)
+            let block = &self.page().blocks[item_index];
+            match block.kind {
+                BlockKind::DatabaseView { database } => {
+                    let owner = ViewsOwner::Block {
+                        page: self.page().id,
+                        block: block.id,
+                        database,
+                    };
+                    if !self.shows_gallery(owner) {
+                        return;
+                    }
+                    self.gallery_card_rows(owner)
                 }
                 _ => return,
             }
@@ -255,7 +265,7 @@ impl Editor {
                     card_count,
                     ..
                 }) => self
-                    .gallery_card_rows(database)
+                    .gallery_card_rows(ViewsOwner::Database(database))
                     .into_iter()
                     .skip(first_card)
                     .take(card_count)
@@ -273,19 +283,19 @@ impl Editor {
     }
 
     /// How many cards a full-page gallery shows, before its "Load more".
-    fn gallery_card_limit(&self, database_id: DocumentId) -> usize {
+    fn gallery_card_limit(&self, owner: ViewsOwner) -> usize {
         self.gallery_card_limits
-            .get(&database_id)
+            .get(&owner)
             .copied()
             .unwrap_or(GALLERY_CARDS_PER_LOAD)
     }
 
     /// "Load more" under a full-page gallery: it shows
     /// [`GALLERY_CARDS_PER_LOAD`] more cards. Kept until the window closes.
-    fn load_more_gallery_cards(&mut self, database_id: DocumentId, cx: &mut Context<Self>) {
-        let limit = self.gallery_card_limit(database_id);
+    fn load_more_gallery_cards(&mut self, owner: ViewsOwner, cx: &mut Context<Self>) {
+        let limit = self.gallery_card_limit(owner);
         self.gallery_card_limits
-            .insert(database_id, limit + GALLERY_CARDS_PER_LOAD);
+            .insert(owner, limit + GALLERY_CARDS_PER_LOAD);
         cx.notify();
     }
 
@@ -302,9 +312,10 @@ impl Editor {
     /// The items of the page's list for a full-page gallery: its shown
     /// cards by lines (the "+ New page" card ends the last line once every
     /// card is shown), then "Load more" when some are hidden.
-    pub(super) fn gallery_list_items(&self, database_id: DocumentId) -> Vec<ListItem> {
-        let rows = self.shown_rows(database_id);
-        let shown_count = rows.len().min(self.gallery_card_limit(database_id));
+    pub(super) fn gallery_list_items(&self, owner: ViewsOwner) -> Vec<ListItem> {
+        let database_id = owner.database();
+        let rows = self.shown_rows(owner);
+        let shown_count = rows.len().min(self.gallery_card_limit(owner));
         let hidden_count = rows.len() - shown_count;
         let ends_with_new_card = hidden_count == 0;
         let slot_count = shown_count + usize::from(ends_with_new_card);
@@ -354,17 +365,18 @@ impl Editor {
     /// card is shown.
     pub(super) fn render_gallery_line(
         &self,
-        database_id: DocumentId,
+        owner: ViewsOwner,
         first_card: usize,
         card_count: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let database_id = owner.database();
         let Some(database) = self.workspace.database(database_id) else {
             return div().into_any_element();
         };
-        let view = self.shown_view(database_id, database);
+        let view = self.shown_view(owner, database);
         let shown_properties: Vec<&Property> = database.source().shown_properties(view).collect();
-        let card_rows = self.gallery_card_rows(database_id);
+        let card_rows = self.gallery_card_rows(owner);
         let shows_covers = self.gallery_shows_covers(&card_rows);
         let cards = (first_card..first_card + card_count).map(|index| match card_rows.get(index) {
             Some(&row) => self
@@ -379,7 +391,7 @@ impl Editor {
                 .debug_selector(move || format!("gallery-card-{index}"))
                 .w(px(CARD_WIDTH))
                 .into_any_element(),
-            _ => self.render_new_gallery_card(database_id, cx),
+            _ => self.render_new_gallery_card(owner, cx),
         });
         div()
             .when(first_card == 0, |line| line.pt(px(12.)))
@@ -395,7 +407,7 @@ impl Editor {
     /// "Load more" under a full-page gallery showing only its first cards.
     pub(super) fn render_gallery_load_more(
         &self,
-        database_id: DocumentId,
+        owner: ViewsOwner,
         hidden_count: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -409,24 +421,20 @@ impl Editor {
                 .debug_selector(|| "gallery-load-more".to_string())
                 .w(px(CARD_WIDTH))
                 .on_click(cx.listener(move |editor, _, _, cx| {
-                    editor.load_more_gallery_cards(database_id, cx);
+                    editor.load_more_gallery_cards(owner, cx);
                 })),
             )
             .into_any_element()
     }
 
     /// The "+ New page" card ending a gallery: adds a row and opens it.
-    fn render_new_gallery_card(
-        &self,
-        database_id: DocumentId,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_new_gallery_card(&self, owner: ViewsOwner, cx: &mut Context<Self>) -> AnyElement {
         new_page_card("gallery-new-card")
             .debug_selector(|| "gallery-new-card".to_string())
             .w(px(CARD_WIDTH))
             .on_click(cx.listener(move |editor, _, window, cx| {
                 window.focus(&editor.focus_handle, cx);
-                editor.add_table_row(database_id, cx);
+                editor.add_table_row(owner, cx);
             }))
             .into_any_element()
     }
@@ -435,15 +443,16 @@ impl Editor {
     /// rows its shown view shows, then "+ New page", in one grid.
     pub(super) fn render_inline_gallery(
         &self,
-        database_id: DocumentId,
+        owner: ViewsOwner,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let database_id = owner.database();
         let Some(database) = self.workspace.database(database_id) else {
             return div().into_any_element();
         };
-        let view = self.shown_view(database_id, database);
+        let view = self.shown_view(owner, database);
         let shown_properties: Vec<&Property> = database.source().shown_properties(view).collect();
-        let card_rows = self.gallery_card_rows(database_id);
+        let card_rows = self.gallery_card_rows(owner);
         let shows_covers = self.gallery_shows_covers(&card_rows);
         let cards: Vec<AnyElement> = card_rows
             .iter()
@@ -462,7 +471,7 @@ impl Editor {
                 .into_any_element()
             })
             .collect();
-        let new_card = self.render_new_gallery_card(database_id, cx);
+        let new_card = self.render_new_gallery_card(owner, cx);
         div()
             .debug_selector(move || format!("gallery-{database_id:?}"))
             .pt(px(12.))
@@ -573,10 +582,8 @@ mod tests {
         let (mut workspace, books, _, [dune, _]) = books();
         let view = workspace.database(books).unwrap().views()[0].id;
         workspace
-            .edit_database(books, |database, _| {
-                database
-                    .views_mut()
-                    .set_view_layout(view, ViewLayout::Gallery)
+            .edit_views(ViewsOwner::Database(books), |views| {
+                views.set_view_layout(view, ViewLayout::Gallery)
             })
             .unwrap();
         let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
@@ -600,10 +607,8 @@ mod tests {
         }
         let view = workspace.database(books).unwrap().views()[0].id;
         workspace
-            .edit_database(books, |database, _| {
-                database
-                    .views_mut()
-                    .set_view_layout(view, ViewLayout::Gallery)
+            .edit_views(ViewsOwner::Database(books), |views| {
+                views.set_view_layout(view, ViewLayout::Gallery)
             })
             .unwrap();
         (workspace, books)
@@ -633,7 +638,9 @@ mod tests {
             })
         };
         editor.read_with(cx, |editor, _| assert_eq!(load_more(editor), Some(30)));
-        editor.update(cx, |editor, cx| editor.load_more_gallery_cards(books, cx));
+        editor.update(cx, |editor, cx| {
+            editor.load_more_gallery_cards(ViewsOwner::Database(books), cx)
+        });
         cx.run_until_parked();
         editor.read_with(cx, |editor, _| {
             assert_eq!(load_more(editor), None, "every card is shown");
@@ -667,10 +674,8 @@ mod tests {
         });
         let view = workspace.database(books).unwrap().views()[0].id;
         workspace
-            .edit_database(books, |database, _| {
-                database
-                    .views_mut()
-                    .set_view_layout(view, ViewLayout::Gallery)
+            .edit_views(ViewsOwner::Database(books), |views| {
+                views.set_view_layout(view, ViewLayout::Gallery)
             })
             .unwrap();
         let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
@@ -686,7 +691,7 @@ mod tests {
             );
             assert!(matches!(editor.card_cover(dune, true), CardCover::Image(_)));
             assert!(matches!(editor.card_cover(emma, true), CardCover::Blank));
-            let card_rows = editor.gallery_card_rows(books);
+            let card_rows = editor.gallery_card_rows(ViewsOwner::Database(books));
             assert!(editor.gallery_shows_covers(&card_rows));
         });
     }
@@ -696,7 +701,7 @@ mod tests {
         let (workspace, books) = big_gallery(3);
         let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
         editor.read_with(cx, |editor, _| {
-            let card_rows = editor.gallery_card_rows(books);
+            let card_rows = editor.gallery_card_rows(ViewsOwner::Database(books));
             assert!(!editor.gallery_shows_covers(&card_rows));
             assert!(matches!(
                 editor.card_cover(card_rows[0], false),
@@ -710,10 +715,8 @@ mod tests {
         let (mut workspace, books, _, _) = books();
         let view = workspace.database(books).unwrap().views()[0].id;
         workspace
-            .edit_database(books, |database, _| {
-                database
-                    .views_mut()
-                    .set_view_layout(view, ViewLayout::Gallery)
+            .edit_views(ViewsOwner::Database(books), |views| {
+                views.set_view_layout(view, ViewLayout::Gallery)
             })
             .unwrap();
         let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
@@ -753,7 +756,7 @@ mod tests {
     fn a_gallery_inside_a_page_shows_its_cards(cx: &mut TestAppContext) {
         let mut workspace = Workspace::new();
         let notes = workspace.create_page("Notes");
-        let books = workspace
+        let (books, block) = workspace
             .create_database_view(
                 notes,
                 1,
@@ -761,15 +764,18 @@ mod tests {
                     title: "Books".into(),
                 },
             )
-            .unwrap()
-            .0;
+            .unwrap();
+        // The block shows its own views (ADR 0023).
+        let owner = ViewsOwner::Block {
+            page: notes,
+            block,
+            database: books,
+        };
         workspace.add_database_row(books, "Dune").unwrap();
-        let view = workspace.database(books).unwrap().views()[0].id;
+        let view = workspace.views(owner).unwrap()[0].id;
         workspace
-            .edit_database(books, |database, _| {
-                database
-                    .views_mut()
-                    .set_view_layout(view, ViewLayout::Gallery)
+            .edit_views(owner, |views| {
+                views.set_view_layout(view, ViewLayout::Gallery)
             })
             .unwrap();
         let (_, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));

@@ -19,7 +19,7 @@
 //! Every change is one undo step.
 
 use atelier_core::{
-    Database, DocumentId, EditKind, PropertyId, PropertyType, SortDirection, View, ViewId,
+    Database, EditKind, PropertyId, PropertyType, SortDirection, View, ViewId, ViewsOwner,
 };
 use gpui::{
     AnyElement, Context, Div, ElementId, FontWeight, SharedString, Stateful, div, prelude::*, px,
@@ -105,19 +105,17 @@ impl Editor {
     /// (`None`): one undo step. A new sort goes last.
     pub(super) fn set_view_sort(
         &mut self,
-        database_id: DocumentId,
+        owner: ViewsOwner,
         view: ViewId,
         property: PropertyId,
         direction: Option<SortDirection>,
         cx: &mut Context<Self>,
     ) {
         self.start_undo_step(EditKind::Other);
-        let result = self
-            .workspace
-            .edit_database(database_id, |database, _| match direction {
-                Some(direction) => database.views_mut().set_sort(view, property, direction),
-                None => database.views_mut().remove_sort(view, property),
-            });
+        let result = self.workspace.edit_views(owner, |views| match direction {
+            Some(direction) => views.set_sort(view, property, direction),
+            None => views.remove_sort(view, property),
+        });
         if let Err(error) = result {
             self.show_notice(error.to_string());
         }
@@ -132,29 +130,31 @@ impl Editor {
         direction: SortDirection,
         cx: &mut Context<Self>,
     ) {
-        let Some((database_id, property)) = self.menu_target() else {
+        let Some((owner, property)) = self.menu_target() else {
             return;
         };
+        let database_id = owner.database();
         self.close_property_menu(cx);
         let Some(database) = self.workspace.database(database_id) else {
             return;
         };
-        let view = self.shown_view(database_id, database);
+        let view = self.shown_view(owner, database);
         let new_direction = if sort_direction_of(view, property) == Some(direction) {
             None
         } else {
             Some(direction)
         };
         let view_id = view.id;
-        self.set_view_sort(database_id, view_id, property, new_direction, cx);
+        self.set_view_sort(owner, view_id, property, new_direction, cx);
     }
 
     /// Whether a database's shown view sorts its rows. Its rows can't be
     /// dragged then.
-    pub(super) fn view_is_sorted(&self, database_id: DocumentId) -> bool {
+    pub(super) fn view_is_sorted(&self, owner: ViewsOwner) -> bool {
+        let database_id = owner.database();
         self.workspace
             .database(database_id)
-            .is_some_and(|database| !self.shown_view(database_id, database).sorts.is_empty())
+            .is_some_and(|database| !self.shown_view(owner, database).sorts.is_empty())
     }
 
     // --- Drawing --------------------------------------------------------------
@@ -163,11 +163,12 @@ impl Editor {
     /// then the properties it could also sort by.
     pub(super) fn render_sort_page(
         &self,
-        database_id: DocumentId,
+        owner: ViewsOwner,
         database: &Database,
         view: &View,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        let _database_id = owner.database();
         let view_id = view.id;
         let hover_key = |line: usize| ("view-menu-sort", line);
         let mut sections: Vec<AnyElement> = Vec::new();
@@ -190,7 +191,7 @@ impl Editor {
                 let remove = menu::remove_button("view-sort-remove", index).on_click(cx.listener(
                     move |editor, _, _, cx| {
                         cx.stop_propagation();
-                        editor.set_view_sort(database_id, view_id, property_id, None, cx);
+                        editor.set_view_sort(owner, view_id, property_id, None, cx);
                     },
                 ));
                 let line = menu::button_with_icon(
@@ -203,13 +204,7 @@ impl Editor {
                 .child(direction)
                 .child(remove)
                 .on_click(cx.listener(move |editor, _, _, cx| {
-                    editor.set_view_sort(
-                        database_id,
-                        view_id,
-                        property_id,
-                        Some(new_direction),
-                        cx,
-                    );
+                    editor.set_view_sort(owner, view_id, property_id, Some(new_direction), cx);
                 }));
                 Some(
                     self.with_menu_hover(line, hover_key(index), cx)
@@ -243,7 +238,7 @@ impl Editor {
                 .debug_selector(move || format!("view-add-sort-{property_index}"))
                 .on_click(cx.listener(move |editor, _, _, cx| {
                     editor.set_view_sort(
-                        database_id,
+                        owner,
                         view_id,
                         property_id,
                         Some(SortDirection::Ascending),
@@ -267,11 +262,12 @@ impl Editor {
     /// page.
     pub(super) fn render_sort_chips(
         &self,
-        database_id: DocumentId,
+        owner: ViewsOwner,
         database: &Database,
         view: &View,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        let _database_id = owner.database();
         view.sorts
             .iter()
             .enumerate()
@@ -286,7 +282,7 @@ impl Editor {
                     .debug_selector(move || format!("sort-chip-{index}"))
                     .on_click(cx.listener(move |editor, _, window, cx| {
                         window.focus(&editor.focus_handle, cx);
-                        editor.open_view_sort_menu(database_id, cx);
+                        editor.open_view_sort_menu(owner, cx);
                     }))
                     .into_any_element(),
                 )
@@ -303,6 +299,7 @@ mod tests {
     use super::*;
     use crate::editor::ListItem;
     use crate::editor::test_support::{click, is_drawn, open_editor_on};
+    use atelier_core::DocumentId;
 
     /// A "Books" database whose rows are, in manual order, Sapiens (by
     /// Harari), Dune (by Herbert) and Emma (by Austen), with an "Author"

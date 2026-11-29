@@ -15,8 +15,8 @@
 use std::mem::discriminant;
 
 use atelier_core::{
-    Currency, DocumentId, EditKind, NumberFormat, NumberStyle, PropertyId, PropertyType,
-    SelectOption, SortDirection, StatusGroup, StatusOption,
+    Currency, EditKind, NumberFormat, NumberStyle, PropertyId, PropertyType, SelectOption,
+    SortDirection, StatusGroup, StatusOption, ViewsOwner,
 };
 use gpui::{AnyElement, ClipboardItem, Context, SharedString, div, prelude::*, px};
 
@@ -32,8 +32,9 @@ use crate::theme;
 
 /// The open property menu.
 pub(super) struct PropertyMenu {
-    /// The database whose property this is.
-    pub(super) database: DocumentId,
+    /// Where the menu opened: a database's own views, or a view block's.
+    /// The property is the database's.
+    pub(super) owner: ViewsOwner,
     /// The property, `None` for the "+" menu (choosing the type of a new
     /// property).
     pub(super) property: Option<PropertyId>,
@@ -154,10 +155,11 @@ impl Editor {
     /// Opens the menu of a property (a click on its header).
     pub(super) fn open_property_menu(
         &mut self,
-        database: DocumentId,
+        owner: ViewsOwner,
         property: PropertyId,
         cx: &mut Context<Self>,
     ) {
+        let database = owner.database();
         self.close_fields(cx);
         let Some(definition) = self
             .workspace
@@ -167,7 +169,7 @@ impl Editor {
             return;
         };
         self.property_menu = Some(PropertyMenu {
-            database,
+            owner,
             property: Some(property),
             name: TextField::new(definition.name.clone()),
             page: MenuPage::Main,
@@ -177,10 +179,10 @@ impl Editor {
     }
 
     /// Opens the "+" menu: the types of a new property.
-    pub(super) fn open_new_property_menu(&mut self, database: DocumentId, cx: &mut Context<Self>) {
+    pub(super) fn open_new_property_menu(&mut self, owner: ViewsOwner, cx: &mut Context<Self>) {
         self.close_fields(cx);
         self.property_menu = Some(PropertyMenu {
-            database,
+            owner,
             property: None,
             name: TextField::default(),
             page: MenuPage::NewProperty,
@@ -202,7 +204,7 @@ impl Editor {
         let new_name = menu.name.text().trim().to_string();
         let current_name = self
             .workspace
-            .database(menu.database)
+            .database(menu.owner.database())
             .and_then(|database| database.source().property(property))
             .map(|definition| definition.name.clone());
         if new_name.is_empty() || current_name.as_deref() == Some(new_name.as_str()) {
@@ -212,7 +214,7 @@ impl Editor {
         report(
             &mut self.notice,
             self.workspace
-                .edit_database(menu.database, |database, rows| {
+                .edit_database(menu.owner.database(), |database, rows| {
                     database
                         .source_mut()
                         .rename_property(property, new_name, rows.iter_mut())
@@ -229,9 +231,9 @@ impl Editor {
     }
 
     /// The database and property of the open menu.
-    pub(super) fn menu_target(&self) -> Option<(DocumentId, PropertyId)> {
+    pub(super) fn menu_target(&self) -> Option<(ViewsOwner, PropertyId)> {
         let menu = self.property_menu.as_ref()?;
-        Some((menu.database, menu.property?))
+        Some((menu.owner, menu.property?))
     }
 
     // --- Actions ----------------------------------------------------------------
@@ -239,9 +241,10 @@ impl Editor {
     /// "+" menu: adds a property of this type, named after it, then shows
     /// its menu with the name selected, ready to be typed over.
     fn add_property_of_type(&mut self, kind: PropertyType, cx: &mut Context<Self>) {
-        let Some(database) = self.property_menu.as_ref().map(|menu| menu.database) else {
+        let Some(owner) = self.property_menu.as_ref().map(|menu| menu.owner) else {
             return;
         };
+        let database = owner.database();
         self.start_undo_step(EditKind::Other);
         let name = kind.label().to_string();
         let Some(property) = report(
@@ -251,7 +254,7 @@ impl Editor {
             return;
         };
         self.property_menu = Some(PropertyMenu {
-            database,
+            owner,
             property: Some(property),
             name: TextField::all_selected(name),
             page: MenuPage::Main,
@@ -262,9 +265,10 @@ impl Editor {
 
     /// "Change type": converts the property and its values.
     fn change_property_type(&mut self, chosen: PropertyType, cx: &mut Context<Self>) {
-        let Some((database, property)) = self.menu_target() else {
+        let Some((owner, property)) = self.menu_target() else {
             return;
         };
+        let database = owner.database();
         let Some(old_kind) = self
             .workspace
             .database(database)
@@ -288,9 +292,10 @@ impl Editor {
 
     /// "Edit property" of a number: its display format.
     fn set_number_style(&mut self, style: NumberStyle, cx: &mut Context<Self>) {
-        let Some((database, property)) = self.menu_target() else {
+        let Some((owner, property)) = self.menu_target() else {
             return;
         };
+        let database = owner.database();
         let new_kind = PropertyType::Number {
             format: NumberFormat {
                 style,
@@ -309,9 +314,10 @@ impl Editor {
 
     /// "Edit property" of an option: gives it the next color.
     fn recolor_option(&mut self, option: atelier_core::SelectOptionId, cx: &mut Context<Self>) {
-        let Some((database, property)) = self.menu_target() else {
+        let Some((owner, property)) = self.menu_target() else {
             return;
         };
+        let database = owner.database();
         let current_color = self
             .workspace
             .database(database)
@@ -342,9 +348,10 @@ impl Editor {
 
     /// "Edit property": removes an option (cells that used it lose it).
     fn remove_option(&mut self, option: atelier_core::SelectOptionId, cx: &mut Context<Self>) {
-        let Some((database, property)) = self.menu_target() else {
+        let Some((owner, property)) = self.menu_target() else {
             return;
         };
+        let database = owner.database();
         self.start_undo_step(EditKind::Other);
         report(
             &mut self.notice,
@@ -357,9 +364,10 @@ impl Editor {
 
     /// "Duplicate property", with its values.
     fn duplicate_property(&mut self, cx: &mut Context<Self>) {
-        let Some((database, property)) = self.menu_target() else {
+        let Some((owner, property)) = self.menu_target() else {
             return;
         };
+        let database = owner.database();
         self.close_property_menu(cx);
         self.start_undo_step(EditKind::Other);
         report(
@@ -375,22 +383,24 @@ impl Editor {
     /// "Hide": the shown view stops showing the property (the view menu's
     /// "Property visibility" shows it again). The values stay.
     fn hide_property(&mut self, cx: &mut Context<Self>) {
-        let Some((database_id, property)) = self.menu_target() else {
+        let Some((owner, property)) = self.menu_target() else {
             return;
         };
+        let database_id = owner.database();
         self.close_property_menu(cx);
         let Some(database) = self.workspace.database(database_id) else {
             return;
         };
-        let view = self.shown_view(database_id, database).id;
-        self.set_property_hidden(database_id, view, property, true, cx);
+        let view = self.shown_view(owner, database).id;
+        self.set_property_hidden(owner, view, property, true, cx);
     }
 
     /// "Copy": puts the property's name in the clipboard.
     fn copy_property_name(&mut self, cx: &mut Context<Self>) {
-        let Some((database, property)) = self.menu_target() else {
+        let Some((owner, property)) = self.menu_target() else {
             return;
         };
+        let database = owner.database();
         if let Some(definition) = self
             .workspace
             .database(database)
@@ -403,9 +413,10 @@ impl Editor {
 
     /// "Delete property", with its values (Cmd+Z brings them back).
     fn delete_property(&mut self, cx: &mut Context<Self>) {
-        let Some((database, property)) = self.menu_target() else {
+        let Some((owner, property)) = self.menu_target() else {
             return;
         };
+        let database = owner.database();
         self.property_menu = None;
         self.start_undo_step(EditKind::Other);
         report(
@@ -426,7 +437,7 @@ impl Editor {
         };
         let definition = menu.property.and_then(|property| {
             self.workspace
-                .database(menu.database)
+                .database(menu.owner.database())
                 .and_then(|database| database.source().property(property))
         });
         let mut lines: Vec<AnyElement> = Vec::new();
@@ -579,8 +590,8 @@ impl Editor {
         if is_sortable(&definition.kind) {
             let current_sort = self
                 .workspace
-                .database(menu.database)
-                .map(|database| self.shown_view(menu.database, database))
+                .database(menu.owner.database())
+                .map(|database| self.shown_view(menu.owner, database))
                 .and_then(|view| sort_direction_of(view, definition.id));
             for (line, direction, id, label) in [
                 (
@@ -659,7 +670,7 @@ impl Editor {
         }
 
         let name_field = menu.name.render(menu::name_box(), "Property name");
-        let target = IconTarget::Property(menu.database, definition.id);
+        let target = IconTarget::Property(menu.owner.database(), definition.id);
         let icon_square = menu::icon_square(
             "property-icon",
             property_icon_of(definition, theme::MENU_ICON_SIZE),

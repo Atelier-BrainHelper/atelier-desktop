@@ -26,8 +26,8 @@
 //! keep their dates, so the menus leave them out.
 
 use atelier_core::{
-    CalendarDate, Database, DateTarget, DocumentId, EditKind, Filter, FilterCondition, Property,
-    PropertyType, SelectOptionId, View, ViewId,
+    CalendarDate, Database, DateTarget, EditKind, Filter, FilterCondition, Property, PropertyType,
+    SelectOptionId, View, ViewId, ViewsOwner,
 };
 use gpui::{AnyElement, Context, div, prelude::*, px};
 
@@ -344,17 +344,16 @@ impl Editor {
     /// text or number is being typed: the view with that filter looking
     /// for what is typed so far. `None` when no filter is being typed for
     /// this database's shown view.
-    pub(super) fn filter_draft_view(&self, database_id: DocumentId) -> Option<View> {
+    pub(super) fn filter_draft_view(&self, owner: ViewsOwner) -> Option<View> {
         let menu = self.view_menu.as_ref()?;
         let ViewMenuPage::FilterEdit(position) = menu.page else {
             return None;
         };
         let field = menu.filter_field.as_ref()?;
-        if menu.database != database_id {
+        if menu.owner != owner {
             return None;
         }
-        let database = self.workspace.database(database_id)?;
-        let mut draft = database.view(menu.view)?.clone();
+        let mut draft = self.owner_view(owner, menu.view)?.clone();
         let filter = draft.filters.get_mut(position)?;
         filter.condition = with_typed_value(&filter.condition, field.text());
         Some(draft)
@@ -372,11 +371,9 @@ impl Editor {
         let Some(field) = &menu.filter_field else {
             return;
         };
-        let (database_id, view_id) = (menu.database, menu.view);
+        let (owner, view_id) = (menu.owner, menu.view);
         let Some(filter) = self
-            .workspace
-            .database(database_id)
-            .and_then(|database| database.view(view_id))
+            .owner_view(owner, view_id)
             .and_then(|view| view.filters.get(position))
         else {
             return;
@@ -389,10 +386,8 @@ impl Editor {
             return;
         }
         self.start_undo_step(EditKind::Other);
-        if let Err(error) = self.workspace.edit_database(database_id, |database, _| {
-            database
-                .views_mut()
-                .set_filter(view_id, position, typed_filter)
+        if let Err(error) = self.workspace.edit_views(owner, |views| {
+            views.set_filter(view_id, position, typed_filter)
         }) {
             self.show_notice(error.to_string());
         }
@@ -408,9 +403,7 @@ impl Editor {
             return;
         };
         let condition = self
-            .workspace
-            .database(menu.database)
-            .and_then(|database| database.view(menu.view))
+            .owner_view(menu.owner, menu.view)
             .and_then(|view| view.filters.get(position))
             .map(|filter| filter.condition.clone());
         if let (Some(condition), Some(menu)) = (condition, &mut self.view_menu) {
@@ -423,12 +416,12 @@ impl Editor {
     /// shown view's menu on a filter's page.
     pub(super) fn open_view_filter_menu(
         &mut self,
-        database_id: DocumentId,
+        owner: ViewsOwner,
         position: usize,
         cx: &mut Context<Self>,
     ) {
         if self.view_menu.is_none() {
-            self.toggle_view_menu(database_id, cx);
+            self.toggle_view_menu(owner, cx);
         }
         self.open_filter_page(position, cx);
     }
@@ -437,7 +430,7 @@ impl Editor {
     /// its page: one undo step.
     fn add_view_filter(
         &mut self,
-        database_id: DocumentId,
+        owner: ViewsOwner,
         view: ViewId,
         property: &Property,
         cx: &mut Context<Self>,
@@ -448,10 +441,11 @@ impl Editor {
         };
         self.commit_filter_value();
         self.start_undo_step(EditKind::Other);
-        match self.workspace.edit_database(database_id, |database, _| {
-            database.views_mut().add_filter(view, new_filter)
-        }) {
-            Ok(position) => self.open_view_filter_menu(database_id, position, cx),
+        match self
+            .workspace
+            .edit_views(owner, |views| views.add_filter(view, new_filter))
+        {
+            Ok(position) => self.open_view_filter_menu(owner, position, cx),
             Err(error) => self.show_notice(error.to_string()),
         }
     }
@@ -459,18 +453,19 @@ impl Editor {
     /// The property menu's "Filter": adds a filter on that property to the
     /// shown view, and opens its page.
     pub(super) fn filter_from_property_menu(&mut self, cx: &mut Context<Self>) {
-        let Some((database_id, property_id)) = self.menu_target() else {
+        let Some((owner, property_id)) = self.menu_target() else {
             return;
         };
+        let database_id = owner.database();
         self.close_property_menu(cx);
         let Some(database) = self.workspace.database(database_id) else {
             return;
         };
-        let view_id = self.shown_view(database_id, database).id;
+        let view_id = self.shown_view(owner, database).id;
         let Some(property) = database.source().property(property_id).cloned() else {
             return;
         };
-        self.add_view_filter(database_id, view_id, &property, cx);
+        self.add_view_filter(owner, view_id, &property, cx);
     }
 
     /// Replaces a filter's condition (keeping what it looked for when it
@@ -485,11 +480,9 @@ impl Editor {
         let Some(menu) = &self.view_menu else {
             return;
         };
-        let (database_id, view_id) = (menu.database, menu.view);
+        let (owner, view_id) = (menu.owner, menu.view);
         let Some(filter) = self
-            .workspace
-            .database(database_id)
-            .and_then(|database| database.view(view_id))
+            .owner_view(owner, view_id)
             .and_then(|view| view.filters.get(position))
             .cloned()
         else {
@@ -501,10 +494,8 @@ impl Editor {
         };
         if new_filter != filter {
             self.start_undo_step(EditKind::Other);
-            if let Err(error) = self.workspace.edit_database(database_id, |database, _| {
-                database
-                    .views_mut()
-                    .set_filter(view_id, position, new_filter)
+            if let Err(error) = self.workspace.edit_views(owner, |views| {
+                views.set_filter(view_id, position, new_filter)
             }) {
                 self.show_notice(error.to_string());
             }
@@ -524,14 +515,16 @@ impl Editor {
         let Some(menu) = &self.view_menu else {
             return;
         };
-        let (database_id, view_id) = (menu.database, menu.view);
+        let (owner, view_id) = (menu.owner, menu.view);
+        let Some(mut filter) = self
+            .owner_view(owner, view_id)
+            .and_then(|view| view.filters.get(position))
+            .cloned()
+        else {
+            return;
+        };
         self.start_undo_step(EditKind::Other);
-        let result = self.workspace.edit_database(database_id, |database, _| {
-            let mut filter = database
-                .view(view_id)
-                .and_then(|view| view.filters.get(position))
-                .cloned()
-                .ok_or(atelier_core::DatabaseError::UnknownFilter(position))?;
+        let result = self.workspace.edit_views(owner, |views| {
             if let FilterCondition::IsAnyOf(options) | FilterCondition::IsNoneOf(options) =
                 &mut filter.condition
             {
@@ -541,7 +534,7 @@ impl Editor {
                     options.push(option);
                 }
             }
-            database.views_mut().set_filter(view_id, position, filter)
+            views.set_filter(view_id, position, filter)
         });
         if let Err(error) = result {
             self.show_notice(error.to_string());
@@ -557,11 +550,12 @@ impl Editor {
         };
         // What was typed for it doesn't matter any more.
         menu.filter_field = None;
-        let (database_id, view_id) = (menu.database, menu.view);
+        let (owner, view_id) = (menu.owner, menu.view);
         self.start_undo_step(EditKind::Other);
-        if let Err(error) = self.workspace.edit_database(database_id, |database, _| {
-            database.views_mut().remove_filter(view_id, position)
-        }) {
+        if let Err(error) = self
+            .workspace
+            .edit_views(owner, |views| views.remove_filter(view_id, position))
+        {
             self.show_notice(error.to_string());
         }
         self.show_view_menu_page(ViewMenuPage::Filters, cx);
@@ -573,7 +567,7 @@ impl Editor {
     /// filters, then the properties it could filter.
     pub(super) fn render_filters_page(
         &self,
-        database_id: DocumentId,
+        owner: ViewsOwner,
         database: &Database,
         view: &View,
         cx: &mut Context<Self>,
@@ -634,7 +628,7 @@ impl Editor {
                 )
                 .debug_selector(move || format!("view-add-filter-{property_index}"))
                 .on_click(cx.listener(move |editor, _, _, cx| {
-                    editor.add_view_filter(database_id, view_id, &added_property, cx);
+                    editor.add_view_filter(owner, view_id, &added_property, cx);
                 }));
                 self.with_menu_hover(line, hover_key(100 + property_index), cx)
                     .into_any_element()
@@ -780,7 +774,7 @@ impl Editor {
     /// filter up; a click opens its page.
     pub(super) fn render_filter_chips(
         &self,
-        database_id: DocumentId,
+        owner: ViewsOwner,
         database: &Database,
         view: &View,
         cx: &mut Context<Self>,
@@ -799,7 +793,7 @@ impl Editor {
                     .debug_selector(move || format!("filter-chip-{position}"))
                     .on_click(cx.listener(move |editor, _, window, cx| {
                         window.focus(&editor.focus_handle, cx);
-                        editor.open_view_filter_menu(database_id, position, cx);
+                        editor.open_view_filter_menu(owner, position, cx);
                     }))
                     .into_any_element(),
                 )
@@ -816,6 +810,7 @@ mod tests {
     use super::*;
     use crate::editor::ListItem;
     use crate::editor::test_support::{click, is_drawn, open_editor_on};
+    use atelier_core::DocumentId;
 
     /// A "Books" database: Dune (Herbert, done, owned, 9.5), Emma (Austen,
     /// not started, 7) and Persuasion (Austen, in progress, owned, no

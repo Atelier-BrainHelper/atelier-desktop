@@ -16,7 +16,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use atelier_core::{
-    DocumentId, DocumentInfo, DocumentKind, EditKind, PageIcon, PropertyId, ViewId,
+    DocumentId, DocumentInfo, DocumentKind, EditKind, PageIcon, PropertyId, ViewId, ViewsOwner,
 };
 use gpui::{
     AnyElement, Context, CursorStyle, MouseButton, Pixels, Point, ScrollStrategy, SharedString,
@@ -78,7 +78,7 @@ pub(super) enum IconTarget {
     /// A property of this database.
     Property(DocumentId, PropertyId),
     /// A view of this database.
-    View(DocumentId, ViewId),
+    View(ViewsOwner, ViewId),
 }
 
 /// How a chosen icon is drawn: an emoji, or a symbol of the app's set.
@@ -260,9 +260,7 @@ impl Editor {
                 .property(property)?
                 .icon
                 .as_ref(),
-            IconTarget::View(database, view) => {
-                self.workspace.database(database)?.view(view)?.icon.as_ref()
-            }
+            IconTarget::View(owner, view) => self.owner_view(owner, view)?.icon.as_ref(),
         }
     }
 
@@ -325,11 +323,9 @@ impl Editor {
                     database.source_mut().set_property_icon(property, icon)
                 })
             }
-            IconTarget::View(database, view) => {
-                self.workspace.edit_database(database, |database, _| {
-                    database.views_mut().set_view_icon(view, icon)
-                })
-            }
+            IconTarget::View(owner, view) => self
+                .workspace
+                .edit_views(owner, |views| views.set_view_icon(view, icon)),
         };
         if let Err(error) = result {
             self.show_notice(error.to_string());

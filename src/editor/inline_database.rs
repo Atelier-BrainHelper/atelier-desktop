@@ -9,13 +9,15 @@
 //! them; past that, a line opens the database in full page, where long
 //! tables scroll smoothly.
 //!
-//! For now the views shown are still the database's own: a sort chosen here
-//! shows in full page too. Showing and changing the block's own views
-//! (`Workspace::views` and `Workspace::edit_views` with a
-//! `ViewsOwner::Block`) is the next step of ADR 0023. The table scrolls sideways when it is wider than the page, each
+//! The views are the block's own (ADR 0023): copies, never synced with the
+//! database's, so a sort chosen here stays here. Every view function of the
+//! editor takes a `ViewsOwner`: a database's own views (full page) or a
+//! view block's. The table scrolls sideways when it is wider than the page, each
 //! inline table on its own.
 
-use atelier_core::{BlockKind, CalendarDate, DocumentId, PropertyType, ViewLayout, ViewSource};
+use atelier_core::{
+    BlockKind, CalendarDate, DocumentId, PropertyType, ViewLayout, ViewSource, ViewsOwner,
+};
 use gpui::{AnyElement, Context, CursorStyle, MouseButton, ScrollEvent, div, prelude::*, px};
 
 use super::Editor;
@@ -31,27 +33,23 @@ impl Editor {
     ///
     /// Kept until the workspace, the view or the day changes (see
     /// `view_cache`).
-    pub(super) fn shown_rows(&self, database_id: DocumentId) -> Vec<DocumentId> {
+    pub(super) fn shown_rows(&self, owner: ViewsOwner) -> Vec<DocumentId> {
+        let database_id = owner.database();
         let today = CalendarDate::today();
         let Some(database) = self.workspace.database(database_id) else {
             return Vec::new();
         };
         let view = self
-            .filter_draft_view(database_id)
-            .unwrap_or_else(|| self.shown_view(database_id, database).clone());
-        self.shown_rows_cache.get_or_compute(
-            database_id,
-            self.workspace.revision(),
-            today,
-            &view,
-            || {
+            .filter_draft_view(owner)
+            .unwrap_or_else(|| self.shown_view(owner, database).clone());
+        self.shown_rows_cache
+            .get_or_compute(owner, self.workspace.revision(), today, &view, || {
                 self.view_work.measure(|| {
                     self.workspace
                         .rows_shown_by(database_id, &view, today)
                         .unwrap_or_else(|_| database.source().rows().to_vec())
                 })
-            },
-        )
+            })
     }
 
     /// `/` "Database – Inline": creates an empty database shown at
@@ -103,38 +101,36 @@ impl Editor {
     /// wheel), from its first column to its last.
     fn scroll_inline_table(
         &mut self,
-        database_id: DocumentId,
+        owner: ViewsOwner,
         event: &ScrollEvent,
         cx: &mut Context<Self>,
     ) {
         let sideways = event.delta.pixel_delta(px(20.)).x;
-        if sideways == px(0.) || self.shows_gallery(database_id) {
+        if sideways == px(0.) || self.shows_gallery(owner) {
             return;
         }
-        let hidden_width =
-            (self.sideways_content_width(database_id) - px(theme::PAGE_WIDTH)).max(px(0.));
-        let scroll_x = (self.table_scroll_x(database_id) - sideways).clamp(px(0.), hidden_width);
-        self.table_scroll_x.insert(database_id, scroll_x);
+        let hidden_width = (self.sideways_content_width(owner) - px(theme::PAGE_WIDTH)).max(px(0.));
+        let scroll_x = (self.table_scroll_x(owner) - sideways).clamp(px(0.), hidden_width);
+        self.table_scroll_x.insert(owner, scroll_x);
         cx.notify();
     }
 
     /// How wide a database's shown content is, to scroll it sideways: its
     /// table's columns, or its board's.
-    pub(super) fn sideways_content_width(&self, database_id: DocumentId) -> gpui::Pixels {
-        if self.shows_board(database_id) {
-            self.board_width(database_id)
+    pub(super) fn sideways_content_width(&self, owner: ViewsOwner) -> gpui::Pixels {
+        if self.shows_board(owner) {
+            self.board_width(owner)
         } else {
-            table::table_width(self.shown_column_widths(database_id))
+            table::table_width(self.shown_column_widths(owner))
         }
     }
 
     /// Whether a database's shown view is a gallery.
-    pub(super) fn shows_gallery(&self, database_id: DocumentId) -> bool {
+    pub(super) fn shows_gallery(&self, owner: ViewsOwner) -> bool {
+        let database_id = owner.database();
         self.workspace
             .database(database_id)
-            .is_some_and(|database| {
-                self.shown_view(database_id, database).layout == ViewLayout::Gallery
-            })
+            .is_some_and(|database| self.shown_view(owner, database).layout == ViewLayout::Gallery)
     }
 
     /// Under a database inside a page, past [`INLINE_ROW_LIMIT`] rows: how
@@ -143,10 +139,11 @@ impl Editor {
     fn render_more_rows_line(
         &self,
         block_index: usize,
-        database_id: DocumentId,
+        owner: ViewsOwner,
         row_count: usize,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        let database_id = owner.database();
         let hidden_row_count = row_count.saturating_sub(INLINE_ROW_LIMIT);
         (hidden_row_count > 0).then(|| {
             div()
@@ -177,16 +174,17 @@ impl Editor {
     pub(super) fn render_inline_database(
         &self,
         block_index: usize,
-        database_id: DocumentId,
+        owner: ViewsOwner,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let database_id = owner.database();
         let title = self.render_page_block(block_index, database_id, cx);
         if self.workspace.database(database_id).is_none() {
             // Not loaded yet (the next frame loads it): the title alone.
             return title;
         }
-        let rows = self.shown_rows(database_id);
-        if self.shows_gallery(database_id) {
+        let rows = self.shown_rows(owner);
+        if self.shows_gallery(owner) {
             return div()
                 .flex()
                 .flex_col()
@@ -196,47 +194,37 @@ impl Editor {
                         .debug_selector(move || format!("inline-database-{block_index}"))
                         // The gallery's own controls take presses.
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(self.render_view_tabs(database_id, cx))
-                        .child(self.render_inline_gallery(database_id, cx))
-                        .children(self.render_more_rows_line(
-                            block_index,
-                            database_id,
-                            rows.len(),
-                            cx,
-                        )),
+                        .child(self.render_view_tabs(owner, cx))
+                        .child(self.render_inline_gallery(owner, cx))
+                        .children(self.render_more_rows_line(block_index, owner, rows.len(), cx)),
                 )
                 .into_any_element();
         }
         // Under the tabs: the board's columns, or the table's header, rows
         // and "+ New page".
-        let body: Vec<AnyElement> = if self.shows_board(database_id) {
-            vec![self.render_board(database_id, Some(INLINE_ROW_LIMIT), cx)]
+        let body: Vec<AnyElement> = if self.shows_board(owner) {
+            vec![self.render_board(owner, Some(INLINE_ROW_LIMIT), cx)]
         } else {
-            let mut table_parts = vec![self.render_table_header(database_id, cx)];
+            let mut table_parts = vec![self.render_table_header(owner, cx)];
             table_parts.extend(
                 rows.iter()
                     .take(INLINE_ROW_LIMIT)
                     .enumerate()
-                    .map(|(index, &row)| self.render_table_row(database_id, index, row, cx)),
+                    .map(|(index, &row)| self.render_table_row(owner, index, row, cx)),
             );
-            table_parts.push(self.render_new_table_row(database_id, cx));
-            table_parts.extend(self.render_more_rows_line(
-                block_index,
-                database_id,
-                rows.len(),
-                cx,
-            ));
+            table_parts.push(self.render_new_table_row(owner, cx));
+            table_parts.extend(self.render_more_rows_line(block_index, owner, rows.len(), cx));
             table_parts
         };
         let table = div()
             .debug_selector(move || format!("inline-database-{block_index}"))
             .relative()
-            .left(-self.table_scroll_x(database_id))
+            .left(-self.table_scroll_x(owner))
             // The rows' handles and boxes sit in the margin left of the
             // table, as in full page.
             .flex()
             .flex_col()
-            .child(self.render_view_tabs(database_id, cx))
+            .child(self.render_view_tabs(owner, cx))
             .children(body);
         div()
             .flex()
@@ -255,7 +243,7 @@ impl Editor {
                     // the cursor or start a selection rectangle.
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_scroll(cx.listener(move |editor, event, _, cx| {
-                        editor.scroll_inline_table(database_id, event, cx)
+                        editor.scroll_inline_table(owner, event, cx)
                     }))
                     .child(table),
             )
@@ -292,6 +280,44 @@ mod tests {
                 .unwrap();
         }
         (workspace, notes, books)
+    }
+
+    #[gpui::test]
+    fn a_sort_chosen_in_the_page_stays_in_the_block(cx: &mut TestAppContext) {
+        let (workspace, notes, books) = notes_with_books(2);
+        let block = workspace.page(notes).unwrap().blocks[1].id;
+        let owner = ViewsOwner::Block {
+            page: notes,
+            block,
+            database: books,
+        };
+        let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        editor.update(cx, |editor, cx| {
+            let view = editor.workspace.views(owner).unwrap()[0].id;
+            let title = editor
+                .workspace
+                .database(books)
+                .unwrap()
+                .source()
+                .title_property()
+                .id;
+            editor.set_view_sort(
+                owner,
+                view,
+                title,
+                Some(atelier_core::SortDirection::Descending),
+                cx,
+            );
+        });
+        editor.read_with(cx, |editor, _| {
+            // The block's view is sorted; the database in full page isn't.
+            assert_eq!(editor.workspace.views(owner).unwrap()[0].sorts.len(), 1);
+            assert!(
+                editor.workspace.database(books).unwrap().views()[0]
+                    .sorts
+                    .is_empty()
+            );
+        });
     }
 
     #[gpui::test]

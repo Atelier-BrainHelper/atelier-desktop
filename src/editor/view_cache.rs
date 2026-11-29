@@ -20,7 +20,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use atelier_core::{CalendarDate, DocumentId, View};
+use atelier_core::{CalendarDate, View, ViewsOwner};
 
 /// What one database's shown view gave, and what it was computed from.
 struct KeptResult<Output> {
@@ -30,9 +30,10 @@ struct KeptResult<Output> {
     output: Output,
 }
 
-/// The last result of a computation on each database's shown view.
+/// The last result of a computation on the shown view of each database
+/// and of each view block.
 pub(super) struct ViewCache<Output> {
-    kept: RefCell<HashMap<DocumentId, KeptResult<Output>>>,
+    kept: RefCell<HashMap<ViewsOwner, KeptResult<Output>>>,
 }
 
 impl<Output> Default for ViewCache<Output> {
@@ -44,18 +45,18 @@ impl<Output> Default for ViewCache<Output> {
 }
 
 impl<Output: Clone> ViewCache<Output> {
-    /// The result for `view` of `database_id`: the kept one when the
+    /// The result for `view` of `owner`: the kept one when the
     /// workspace's `revision`, the view and `today` are those it was
     /// computed from, otherwise `compute`'s, which is kept.
     pub(super) fn get_or_compute(
         &self,
-        database_id: DocumentId,
+        owner: ViewsOwner,
         revision: u64,
         today: CalendarDate,
         view: &View,
         compute: impl FnOnce() -> Output,
     ) -> Output {
-        if let Some(kept) = self.kept.borrow().get(&database_id)
+        if let Some(kept) = self.kept.borrow().get(&owner)
             && kept.revision == revision
             && kept.today == today
             && kept.view == *view
@@ -64,7 +65,7 @@ impl<Output: Clone> ViewCache<Output> {
         }
         let output = compute();
         self.kept.borrow_mut().insert(
-            database_id,
+            owner,
             KeptResult {
                 revision,
                 today,
@@ -87,7 +88,7 @@ mod tests {
     #[test]
     fn a_result_is_computed_again_only_when_its_inputs_change() {
         let cache: ViewCache<usize> = ViewCache::default();
-        let database = DocumentId::new();
+        let database = ViewsOwner::Database(atelier_core::DocumentId::new());
         let today = CalendarDate::new(2026, 11, 28).unwrap();
         let table = View::new("Table", ViewLayout::Table);
         let computed = Cell::new(0);

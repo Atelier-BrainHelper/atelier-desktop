@@ -16,7 +16,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use atelier_core::{DocumentId, EditKind, SelectOptionId, ViewId};
+use atelier_core::{DocumentId, EditKind, SelectOptionId, ViewId, ViewsOwner};
 use gpui::{AnyElement, Bounds, Context, MouseDownEvent, Pixels, Point, div, prelude::*, px};
 
 use super::drag_label::drag_label;
@@ -50,22 +50,24 @@ impl BoardBounds {
     /// Records a column of a database's board.
     pub(super) fn record_column(
         &mut self,
-        database: DocumentId,
+        owner: ViewsOwner,
         column: usize,
         option: Option<SelectOptionId>,
         bounds: Bounds<Pixels>,
     ) {
+        let database = owner.database();
         self.columns.push((database, column, option, bounds));
     }
 
     /// Records a card of a database's board.
     pub(super) fn record_card(
         &mut self,
-        database: DocumentId,
+        owner: ViewsOwner,
         column: usize,
         row: DocumentId,
         bounds: Bounds<Pixels>,
     ) {
+        let database = owner.database();
         self.cards.push((database, column, row, bounds));
     }
 }
@@ -83,7 +85,7 @@ pub(super) struct CardTarget {
 
 /// A card being dragged.
 pub(super) struct CardDrag {
-    database: DocumentId,
+    owner: ViewsOwner,
     view: ViewId,
     row: DocumentId,
     start_position: Point<Pixels>,
@@ -98,21 +100,21 @@ impl Editor {
     /// Mouse press on a card: gets ready to drag it.
     pub(super) fn start_card_drag(
         &mut self,
-        database: DocumentId,
+        owner: ViewsOwner,
         row: DocumentId,
         event: &MouseDownEvent,
         cx: &mut Context<Self>,
     ) {
         let Some(view) = self
             .workspace
-            .database(database)
-            .map(|found| self.shown_view(database, found).id)
+            .database(owner.database())
+            .map(|found| self.shown_view(owner, found).id)
         else {
             return;
         };
         self.close_fields(cx);
         self.card_drag = Some(CardDrag {
-            database,
+            owner,
             view,
             row,
             start_position: event.position,
@@ -126,10 +128,7 @@ impl Editor {
     /// The mouse moved with the button held: updates where the card would
     /// land.
     pub(super) fn update_card_drag(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        let Some((database, row)) = self
-            .card_drag
-            .as_ref()
-            .map(|drag| (drag.database, drag.row))
+        let Some((database, row)) = self.card_drag.as_ref().map(|drag| (drag.owner, drag.row))
         else {
             return;
         };
@@ -166,7 +165,7 @@ impl Editor {
         };
         self.start_undo_step(EditKind::Other);
         if let Err(error) = self.workspace.move_card(
-            drag.database,
+            drag.owner,
             drag.view,
             drag.row,
             target.option,
@@ -192,10 +191,11 @@ impl Editor {
     /// other cards whose middle is below the mouse, or at its end.
     fn card_target_at(
         &self,
-        database: DocumentId,
+        owner: ViewsOwner,
         row: DocumentId,
         position: Point<Pixels>,
     ) -> Option<CardTarget> {
+        let database = owner.database();
         let bounds = self.board_bounds.borrow();
         let distance_to = |column_bounds: &Bounds<Pixels>| {
             if position.x < column_bounds.left() {
@@ -241,10 +241,10 @@ impl Editor {
 
     /// Where the dragged card would land on a database's board, while one
     /// of its cards is dragged.
-    pub(super) fn card_drop_target(&self, database: DocumentId) -> Option<CardTarget> {
+    pub(super) fn card_drop_target(&self, owner: ViewsOwner) -> Option<CardTarget> {
         self.card_drag
             .as_ref()
-            .filter(|drag| drag.moved && drag.database == database)?
+            .filter(|drag| drag.moved && drag.owner == owner)?
             .target
     }
 
@@ -300,10 +300,8 @@ mod tests {
         });
         let view = workspace.database(tasks).unwrap().views()[0].id;
         workspace
-            .edit_database(tasks, |database, _| {
-                database
-                    .views_mut()
-                    .set_view_layout(view, ViewLayout::Board { group_by: None })
+            .edit_views(ViewsOwner::Database(tasks), |views| {
+                views.set_view_layout(view, ViewLayout::Board { group_by: None })
             })
             .unwrap();
         (workspace, tasks, status, rows)

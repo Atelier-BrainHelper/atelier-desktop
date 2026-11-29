@@ -5,7 +5,7 @@
 //! back. Each view keeps its own widths (ADR 0008).
 
 use atelier_core::{
-    DocumentId, EditKind, MAX_COLUMN_WIDTH, MIN_COLUMN_WIDTH, Property, PropertyId, View, ViewId,
+    EditKind, MAX_COLUMN_WIDTH, MIN_COLUMN_WIDTH, Property, PropertyId, View, ViewId, ViewsOwner,
 };
 use gpui::{Context, MouseDownEvent, Pixels, px};
 
@@ -14,7 +14,7 @@ use super::table::default_column_width;
 
 /// A column whose edge is being dragged.
 pub(super) struct ColumnResize {
-    database: DocumentId,
+    owner: ViewsOwner,
     view: ViewId,
     property: PropertyId,
     /// Where the mouse was pressed, across the window.
@@ -48,11 +48,12 @@ impl Editor {
 
     /// The widths of the shown columns of the open database's shown view,
     /// left to right.
-    pub(super) fn shown_column_widths(&self, database_id: DocumentId) -> Vec<Pixels> {
+    pub(super) fn shown_column_widths(&self, owner: ViewsOwner) -> Vec<Pixels> {
+        let database_id = owner.database();
         let Some(database) = self.workspace.database(database_id) else {
             return Vec::new();
         };
-        let view = self.shown_view(database_id, database);
+        let view = self.shown_view(owner, database);
         database
             .source()
             .shown_properties(view)
@@ -63,23 +64,23 @@ impl Editor {
     /// Mouse press on a column's edge: starts resizing it.
     pub(super) fn start_column_resize(
         &mut self,
-        database: DocumentId,
+        owner: ViewsOwner,
         view: ViewId,
         property: PropertyId,
         event: &MouseDownEvent,
         cx: &mut Context<Self>,
     ) {
         self.close_fields(cx);
-        let Some((shown_view, definition)) = self
-            .workspace
-            .database(database)
-            .and_then(|db| Some((db.view(view)?, db.source().property(property)?)))
-        else {
+        let Some((shown_view, definition)) = self.owner_view(owner, view).zip(
+            self.workspace
+                .database(owner.database())
+                .and_then(|database| database.source().property(property)),
+        ) else {
             return;
         };
         let start_width = self.column_width_in(shown_view, definition);
         self.column_resize = Some(ColumnResize {
-            database,
+            owner,
             view,
             property,
             start_x: event.position.x,
@@ -111,16 +112,9 @@ impl Editor {
             return true;
         }
         self.start_undo_step(EditKind::Other);
-        if let Err(error) = self
-            .workspace
-            .edit_database(resize.database, |database, _| {
-                database.views_mut().set_column_width(
-                    resize.view,
-                    resize.property,
-                    f32::from(resize.width),
-                )
-            })
-        {
+        if let Err(error) = self.workspace.edit_views(resize.owner, |views| {
+            views.set_column_width(resize.view, resize.property, f32::from(resize.width))
+        }) {
             self.show_notice(error.to_string());
         }
         true
@@ -144,6 +138,7 @@ mod tests {
 
     use super::*;
     use crate::editor::test_support::open_editor_on;
+    use atelier_core::DocumentId;
 
     /// A "Books" database with an "Author" column and one row.
     fn books() -> (Workspace, DocumentId, PropertyId) {

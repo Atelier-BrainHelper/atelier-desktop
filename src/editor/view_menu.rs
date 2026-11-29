@@ -18,7 +18,7 @@
 //! step. The name is saved when the menu closes (Enter, Escape, a click
 //! outside), like the property menu's.
 
-use atelier_core::{DocumentId, EditKind, PropertyId, PropertyType, ViewId, ViewLayout};
+use atelier_core::{EditKind, PropertyId, PropertyType, ViewId, ViewLayout, ViewsOwner};
 use gpui::{AnyElement, Context, Pixels, Point, div, prelude::*, px, svg};
 
 use super::Editor;
@@ -30,8 +30,8 @@ use crate::theme;
 
 /// The open view menu.
 pub(super) struct ViewMenu {
-    /// The database whose view this is.
-    pub(super) database: DocumentId,
+    /// Whose view this is: a database's, or a view block's.
+    pub(super) owner: ViewsOwner,
     /// The view the menu changes: the one shown when it opened.
     pub(super) view: ViewId,
     /// The name being typed.
@@ -46,7 +46,7 @@ pub(super) struct ViewMenu {
 /// The menu of a right click on a view's tab.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct ViewTabMenu {
-    database: DocumentId,
+    owner: ViewsOwner,
     view: ViewId,
     /// Where it opens, in the window.
     position: Point<Pixels>,
@@ -114,7 +114,8 @@ impl Editor {
 
     /// The settings button: opens the menu of the shown view, or closes it
     /// if it is open.
-    pub(super) fn toggle_view_menu(&mut self, database_id: DocumentId, cx: &mut Context<Self>) {
+    pub(super) fn toggle_view_menu(&mut self, owner: ViewsOwner, cx: &mut Context<Self>) {
+        let database_id = owner.database();
         if self.view_menu.is_some() {
             return self.close_view_menu(cx);
         }
@@ -122,9 +123,9 @@ impl Editor {
         let Some(database) = self.workspace.database(database_id) else {
             return;
         };
-        let view = self.shown_view(database_id, database);
+        let view = self.shown_view(owner, database);
         self.view_menu = Some(ViewMenu {
-            database: database_id,
+            owner,
             view: view.id,
             name: TextField::new(view.name.clone()),
             page: ViewMenuPage::Main,
@@ -135,22 +136,20 @@ impl Editor {
 
     /// A click on a sort chip: opens the menu of the shown view on its
     /// "Sort" page (or keeps it open there).
-    pub(super) fn open_view_sort_menu(&mut self, database_id: DocumentId, cx: &mut Context<Self>) {
+    pub(super) fn open_view_sort_menu(&mut self, owner: ViewsOwner, cx: &mut Context<Self>) {
+        let _database_id = owner.database();
         if self.view_menu.is_none() {
-            self.toggle_view_menu(database_id, cx);
+            self.toggle_view_menu(owner, cx);
         }
         self.show_view_menu_page(ViewMenuPage::Sort, cx);
     }
 
     /// The button of a board grouping by nothing: opens the shown view's
     /// menu on its "Group by" page.
-    pub(super) fn open_view_group_by_menu(
-        &mut self,
-        database_id: DocumentId,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn open_view_group_by_menu(&mut self, owner: ViewsOwner, cx: &mut Context<Self>) {
+        let _database_id = owner.database();
         if self.view_menu.is_none() {
-            self.toggle_view_menu(database_id, cx);
+            self.toggle_view_menu(owner, cx);
         }
         self.show_view_menu_page(ViewMenuPage::GroupBy, cx);
     }
@@ -159,34 +158,33 @@ impl Editor {
     /// undo step, then shows the menu's first page.
     fn set_board_group_by(
         &mut self,
-        database_id: DocumentId,
+        owner: ViewsOwner,
         view_id: ViewId,
         property: PropertyId,
         cx: &mut Context<Self>,
     ) {
+        let _database_id = owner.database();
         self.start_undo_step(EditKind::Other);
-        if let Err(error) = self.workspace.edit_database(database_id, |database, _| {
-            database
-                .views_mut()
-                .set_board_group_by(view_id, Some(property))
+        if let Err(error) = self.workspace.edit_views(owner, |views| {
+            views.set_board_group_by(view_id, Some(property))
         }) {
             self.show_notice(error.to_string());
         }
-        self.table_scroll_x.remove(&database_id);
+        self.table_scroll_x.remove(&owner);
         self.show_view_menu_page(ViewMenuPage::Main, cx);
     }
 
     /// A right click on a view's tab: opens its small menu there.
     pub(super) fn open_view_tab_menu(
         &mut self,
-        database: DocumentId,
+        owner: ViewsOwner,
         view: ViewId,
         position: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
         self.close_fields(cx);
         self.view_tab_menu = Some(ViewTabMenu {
-            database,
+            owner,
             view,
             position,
         });
@@ -213,17 +211,16 @@ impl Editor {
         cx.notify();
         let new_name = menu.name.text().trim().to_string();
         let current_name = self
-            .workspace
-            .database(menu.database)
-            .and_then(|database| database.view(menu.view))
+            .owner_view(menu.owner, menu.view)
             .map(|view| view.name.clone());
         if new_name.is_empty() || current_name.as_deref() == Some(new_name.as_str()) {
             return;
         }
         self.start_undo_step(EditKind::Other);
-        if let Err(error) = self.workspace.edit_database(menu.database, |database, _| {
-            database.views_mut().rename_view(menu.view, new_name)
-        }) {
+        if let Err(error) = self
+            .workspace
+            .edit_views(menu.owner, |views| views.rename_view(menu.view, new_name))
+        {
             self.show_notice(error.to_string());
         }
     }
@@ -246,19 +243,21 @@ impl Editor {
     /// faded then. If it was shown, the first view is shown instead.
     pub(super) fn delete_view(
         &mut self,
-        database_id: DocumentId,
+        owner: ViewsOwner,
         view_id: ViewId,
         cx: &mut Context<Self>,
     ) {
+        let _database_id = owner.database();
         self.close_view_tab_menu(cx);
         self.close_view_menu(cx);
         self.start_undo_step(EditKind::Other);
-        if let Err(error) = self.workspace.edit_database(database_id, |database, _| {
-            database.views_mut().remove_view(view_id)
-        }) {
+        if let Err(error) = self
+            .workspace
+            .edit_views(owner, |views| views.remove_view(view_id))
+        {
             self.show_notice(error.to_string());
         }
-        self.table_scroll_x.remove(&database_id);
+        self.table_scroll_x.remove(&owner);
         cx.notify();
     }
 
@@ -267,7 +266,7 @@ impl Editor {
         let Some(menu) = &self.view_menu else {
             return;
         };
-        let target = IconTarget::View(menu.database, menu.view);
+        let target = IconTarget::View(menu.owner, menu.view);
         self.open_icon_picker_for(target, position, cx);
     }
 
@@ -275,17 +274,16 @@ impl Editor {
     /// "Property visibility" and by the property menu's "Hide".
     pub(super) fn set_property_hidden(
         &mut self,
-        database_id: DocumentId,
+        owner: ViewsOwner,
         view: ViewId,
         property: PropertyId,
         hidden: bool,
         cx: &mut Context<Self>,
     ) {
+        let _database_id = owner.database();
         self.start_undo_step(EditKind::Other);
-        if let Err(error) = self.workspace.edit_database(database_id, |database, _| {
-            database
-                .views_mut()
-                .set_property_hidden(view, property, hidden)
+        if let Err(error) = self.workspace.edit_views(owner, |views| {
+            views.set_property_hidden(view, property, hidden)
         }) {
             self.show_notice(error.to_string());
         }
@@ -297,13 +295,11 @@ impl Editor {
         let Some(menu) = &self.view_menu else {
             return;
         };
-        let (database_id, view_id) = (menu.database, menu.view);
+        let (owner, view_id) = (menu.owner, menu.view);
         let is_shown = self
-            .workspace
-            .database(database_id)
-            .and_then(|database| database.view(view_id))
+            .owner_view(owner, view_id)
             .is_some_and(|view| view.shows(property));
-        self.set_property_hidden(database_id, view_id, property, is_shown, cx);
+        self.set_property_hidden(owner, view_id, property, is_shown, cx);
     }
 
     /// "Layout type": lays the view out another way.
@@ -311,21 +307,18 @@ impl Editor {
         let Some(menu) = &self.view_menu else {
             return;
         };
-        let (database_id, view_id) = (menu.database, menu.view);
-        let current_layout = self
-            .workspace
-            .database(database_id)
-            .and_then(|database| database.view(view_id))
-            .map(|view| view.layout);
+        let (owner, view_id) = (menu.owner, menu.view);
+        let current_layout = self.owner_view(owner, view_id).map(|view| view.layout);
         // The same layout keeps its settings (a board keeps its grouping).
         let is_same_layout = current_layout.is_some_and(|current| {
             std::mem::discriminant(&current) == std::mem::discriminant(&layout)
         });
         if !is_same_layout {
             self.start_undo_step(EditKind::Other);
-            if let Err(error) = self.workspace.edit_database(database_id, |database, _| {
-                database.views_mut().set_view_layout(view_id, layout)
-            }) {
+            if let Err(error) = self
+                .workspace
+                .edit_views(owner, |views| views.set_view_layout(view_id, layout))
+            {
                 self.show_notice(error.to_string());
             }
         }
@@ -335,7 +328,7 @@ impl Editor {
     /// "Edit properties": closes the view menu and opens the property's
     /// menu in its place.
     fn edit_property_from_view_menu(&mut self, property: PropertyId, cx: &mut Context<Self>) {
-        let Some(database_id) = self.view_menu.as_ref().map(|menu| menu.database) else {
+        let Some(database_id) = self.view_menu.as_ref().map(|menu| menu.owner) else {
             return;
         };
         self.close_view_menu(cx);
@@ -351,8 +344,9 @@ impl Editor {
     /// meanwhile (undo).
     pub(super) fn render_view_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.view_menu.as_ref()?;
-        let database = self.workspace.database(menu.database)?;
-        let view = database.view(menu.view)?;
+        let owner = menu.owner;
+        let database = self.workspace.database(owner.database())?;
+        let view = self.owner_view(owner, menu.view)?;
         let panel = menu::panel("view-menu")
             .debug_selector(|| "view-menu".to_string())
             .child(self.popover_layers())
@@ -441,8 +435,10 @@ impl Editor {
                             .on_click(cx.listener(|editor, _, window, cx| {
                                 editor.change_view_icon(window.mouse_position(), cx)
                             }));
-                    let can_delete = database.views().len() > 1;
-                    let database_id = menu.database;
+                    let can_delete = self
+                        .workspace
+                        .views(owner)
+                        .is_some_and(|views| views.len() > 1);
                     let view_id = view.id;
                     let delete_view = if can_delete {
                         let button = menu::destructive_button(
@@ -454,7 +450,7 @@ impl Editor {
                         )
                         .debug_selector(|| "delete-view".to_string())
                         .on_click(cx.listener(move |editor, _, _, cx| {
-                            editor.delete_view(database_id, view_id, cx)
+                            editor.delete_view(owner, view_id, cx)
                         }));
                         self.with_menu_hover(button, hover_key(3), cx)
                             .into_any_element()
@@ -606,7 +602,7 @@ impl Editor {
                 }
                 ViewMenuPage::Sort => {
                     let back_line = self.view_menu_back_line("Sort", cx);
-                    let sections = self.render_sort_page(menu.database, database, view, cx);
+                    let sections = self.render_sort_page(menu.owner, database, view, cx);
                     panel.child(back_line).children(sections)
                 }
                 ViewMenuPage::GroupBy => {
@@ -615,7 +611,7 @@ impl Editor {
                         ViewLayout::Board { group_by } => group_by,
                         _ => None,
                     };
-                    let database_id = menu.database;
+                    let _database_id = menu.owner;
                     let view_id = view.id;
                     let lines = database
                         .source()
@@ -639,7 +635,7 @@ impl Editor {
                             .debug_selector(move || format!("view-group-by-{index}"))
                             .on_click(cx.listener(
                                 move |editor, _, _, cx| {
-                                    editor.set_board_group_by(database_id, view_id, property_id, cx)
+                                    editor.set_board_group_by(owner, view_id, property_id, cx)
                                 },
                             ));
                             self.with_menu_hover(line, hover_key(100 + index), cx)
@@ -649,7 +645,7 @@ impl Editor {
                 }
                 ViewMenuPage::Filters => {
                     let back_line = self.view_menu_back_line("Filter", cx);
-                    let sections = self.render_filters_page(menu.database, database, view, cx);
+                    let sections = self.render_filters_page(menu.owner, database, view, cx);
                     panel.child(back_line).children(sections)
                 }
                 ViewMenuPage::FilterEdit(position) => {
@@ -664,13 +660,12 @@ impl Editor {
     /// the database's last view.
     pub(super) fn render_view_tab_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let ViewTabMenu {
-            database: database_id,
+            owner,
             view: view_id,
             position,
         } = self.view_tab_menu?;
-        let database = self.workspace.database(database_id)?;
-        database.view(view_id)?;
-        let delete_view = if database.views().len() > 1 {
+        self.owner_view(owner, view_id)?;
+        let delete_view = if self.workspace.views(owner)?.len() > 1 {
             let button = menu::destructive_button(
                 "view-tab-delete",
                 "icons/trash-2.svg",
@@ -679,9 +674,7 @@ impl Editor {
                 self.menu_hover_amount(("view-tab-menu", 0)) >= 1.,
             )
             .debug_selector(|| "view-tab-delete".to_string())
-            .on_click(
-                cx.listener(move |editor, _, _, cx| editor.delete_view(database_id, view_id, cx)),
-            );
+            .on_click(cx.listener(move |editor, _, _, cx| editor.delete_view(owner, view_id, cx)));
             self.with_menu_hover(button, ("view-tab-menu", 0), cx)
                 .into_any_element()
         } else {
@@ -729,6 +722,7 @@ mod tests {
 
     use super::*;
     use crate::editor::test_support::{click, is_drawn, open_editor_on};
+    use atelier_core::DocumentId;
 
     /// A "Books" database with an "Author" column and one row.
     fn books() -> (Workspace, DocumentId, PropertyId) {

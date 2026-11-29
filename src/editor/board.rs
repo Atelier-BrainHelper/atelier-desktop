@@ -18,8 +18,8 @@
 //! [`BOARD_CARDS_PER_LOAD`] cards, then "Load more" adds as many again.
 
 use atelier_core::{
-    BoardColumn, CalendarDate, DocumentId, EditKind, Property, PropertyType, SelectOptionId,
-    ViewLayout,
+    BoardColumn, CalendarDate, EditKind, Property, PropertyType, SelectOptionId, ViewLayout,
+    ViewsOwner,
 };
 use gpui::{
     AnyElement, Context, CursorStyle, MouseButton, MouseDownEvent, Pixels, canvas, div, prelude::*,
@@ -42,12 +42,13 @@ pub(super) const BOARD_CARDS_PER_LOAD: usize = 25;
 
 impl Editor {
     /// Whether a database's shown view is a board.
-    pub(super) fn shows_board(&self, database_id: DocumentId) -> bool {
+    pub(super) fn shows_board(&self, owner: ViewsOwner) -> bool {
+        let database_id = owner.database();
         self.workspace
             .database(database_id)
             .is_some_and(|database| {
                 matches!(
-                    self.shown_view(database_id, database).layout,
+                    self.shown_view(owner, database).layout,
                     ViewLayout::Board { .. }
                 )
             })
@@ -58,14 +59,15 @@ impl Editor {
     /// board, or groups by nothing.
     /// Kept until the workspace, the view or the day changes (see
     /// `view_cache`).
-    pub(super) fn shown_board_columns(&self, database_id: DocumentId) -> Option<Vec<BoardColumn>> {
+    pub(super) fn shown_board_columns(&self, owner: ViewsOwner) -> Option<Vec<BoardColumn>> {
+        let database_id = owner.database();
         let today = CalendarDate::today();
         let database = self.workspace.database(database_id)?;
         let view = self
-            .filter_draft_view(database_id)
-            .unwrap_or_else(|| self.shown_view(database_id, database).clone());
+            .filter_draft_view(owner)
+            .unwrap_or_else(|| self.shown_view(owner, database).clone());
         self.board_columns_cache.get_or_compute(
-            database_id,
+            owner,
             self.workspace.revision(),
             today,
             &view,
@@ -79,21 +81,21 @@ impl Editor {
     /// A fingerprint of a board's shape: how many cards each column has,
     /// and how many it shows. It changes when a card comes, goes or changes
     /// column, and at each "Load more".
-    pub(super) fn board_fingerprint(&self, database_id: DocumentId) -> u64 {
+    pub(super) fn board_fingerprint(&self, owner: ViewsOwner) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        for column in self.shown_board_columns(database_id).unwrap_or_default() {
+        for column in self.shown_board_columns(owner).unwrap_or_default() {
             column.rows.len().hash(&mut hasher);
-            self.board_column_limit(database_id, column.option)
+            self.board_column_limit(owner, column.option)
                 .hash(&mut hasher);
         }
         hasher.finish()
     }
 
     /// How many cards a board's column shows, before its "Load more".
-    fn board_column_limit(&self, database_id: DocumentId, option: Option<SelectOptionId>) -> usize {
+    fn board_column_limit(&self, owner: ViewsOwner, option: Option<SelectOptionId>) -> usize {
         self.board_card_limits
-            .get(&(database_id, option))
+            .get(&(owner, option))
             .copied()
             .unwrap_or(BOARD_CARDS_PER_LOAD)
     }
@@ -102,20 +104,20 @@ impl Editor {
     /// [`BOARD_CARDS_PER_LOAD`] more cards. Kept until the window closes.
     fn load_more_cards(
         &mut self,
-        database_id: DocumentId,
+        owner: ViewsOwner,
         option: Option<SelectOptionId>,
         cx: &mut Context<Self>,
     ) {
-        let limit = self.board_column_limit(database_id, option);
+        let limit = self.board_column_limit(owner, option);
         self.board_card_limits
-            .insert((database_id, option), limit + BOARD_CARDS_PER_LOAD);
+            .insert((owner, option), limit + BOARD_CARDS_PER_LOAD);
         cx.notify();
     }
 
     /// How wide a board's columns are, side by side.
-    pub(super) fn board_width(&self, database_id: DocumentId) -> Pixels {
+    pub(super) fn board_width(&self, owner: ViewsOwner) -> Pixels {
         let column_count = self
-            .shown_board_columns(database_id)
+            .shown_board_columns(owner)
             .map_or(0, |columns| columns.len());
         px(column_count as f32 * (COLUMN_WIDTH + COLUMN_GAP))
     }
@@ -125,12 +127,13 @@ impl Editor {
     /// it. One undo step.
     fn add_card(
         &mut self,
-        database_id: DocumentId,
+        owner: ViewsOwner,
         option: Option<SelectOptionId>,
         cx: &mut Context<Self>,
     ) {
+        let database_id = owner.database();
         let Some(group_by) = self.workspace.database(database_id).and_then(|database| {
-            match self.shown_view(database_id, database).layout {
+            match self.shown_view(owner, database).layout {
                 ViewLayout::Board { group_by } => group_by,
                 _ => None,
             }
@@ -150,7 +153,7 @@ impl Editor {
         let Ok(row) = self.workspace.add_database_row(database_id, "") else {
             return;
         };
-        self.give_new_row_its_filter_values(database_id, row);
+        self.give_new_row_its_filter_values(owner, row);
         let result = match option.and_then(|option| kind.option_value(option)) {
             Some(value) => self.workspace.set_property_value(row, group_by, value),
             None => self.workspace.clear_property_value(row, group_by),
@@ -166,26 +169,26 @@ impl Editor {
     /// line saying so instead.
     pub(super) fn render_board(
         &self,
-        database_id: DocumentId,
+        owner: ViewsOwner,
         limit: Option<usize>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let database_id = owner.database();
         let Some(database) = self.workspace.database(database_id) else {
             return div().into_any_element();
         };
-        let view = self.shown_view(database_id, database);
+        let view = self.shown_view(owner, database);
         let group_by = match view.layout {
             ViewLayout::Board { group_by } => {
                 group_by.and_then(|id| database.source().property(id))
             }
             _ => None,
         };
-        let (Some(group_by), Some(columns)) = (group_by, self.shown_board_columns(database_id))
-        else {
-            return self.render_board_without_group(database_id, cx);
+        let (Some(group_by), Some(columns)) = (group_by, self.shown_board_columns(owner)) else {
+            return self.render_board_without_group(owner, cx);
         };
         let shown_properties: Vec<&Property> = database.source().shown_properties(view).collect();
-        let drop_target = self.card_drop_target(database_id);
+        let drop_target = self.card_drop_target(owner);
         let column_elements: Vec<AnyElement> = columns
             .iter()
             .enumerate()
@@ -203,7 +206,7 @@ impl Editor {
                 };
                 // The cards, with the line showing where a dragged card
                 // would land above one of them.
-                let column_limit = self.board_column_limit(database_id, option);
+                let column_limit = self.board_column_limit(owner, option);
                 let shown_count = column
                     .rows
                     .len()
@@ -241,14 +244,14 @@ impl Editor {
                             cx.listener(move |editor, event: &MouseDownEvent, window, cx| {
                                 cx.stop_propagation();
                                 window.focus(&editor.focus_handle, cx);
-                                editor.start_card_drag(database_id, row, event, cx);
+                                editor.start_card_drag(owner, row, event, cx);
                             }),
                         )
                         .child(
                             canvas(
                                 move |bounds, _, _| {
                                     board_bounds.borrow_mut().record_card(
-                                        database_id,
+                                        owner,
                                         column_index,
                                         row,
                                         bounds,
@@ -277,7 +280,7 @@ impl Editor {
                         .debug_selector(move || format!("board-load-more-{column_index}"))
                         .w_full()
                         .on_click(cx.listener(move |editor, _, _, cx| {
-                            editor.load_more_cards(database_id, option, cx);
+                            editor.load_more_cards(owner, option, cx);
                         }))
                         .into_any_element(),
                     );
@@ -288,7 +291,7 @@ impl Editor {
                     .w_full()
                     .on_click(cx.listener(move |editor, _, window, cx| {
                         window.focus(&editor.focus_handle, cx);
-                        editor.add_card(database_id, option, cx);
+                        editor.add_card(owner, option, cx);
                     }));
                 div()
                     .debug_selector(move || format!("board-column-{column_index}"))
@@ -318,7 +321,7 @@ impl Editor {
                         canvas(
                             move |bounds, _, _| {
                                 column_bounds.borrow_mut().record_column(
-                                    database_id,
+                                    owner,
                                     column_index,
                                     option,
                                     bounds,
@@ -346,11 +349,8 @@ impl Editor {
 
     /// A board grouping by nothing: what to do, with a button opening the
     /// view menu's "Group by" page.
-    fn render_board_without_group(
-        &self,
-        database_id: DocumentId,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_board_without_group(&self, owner: ViewsOwner, cx: &mut Context<Self>) -> AnyElement {
+        let database_id = owner.database();
         let has_groupable = self
             .workspace
             .database(database_id)
@@ -392,7 +392,7 @@ impl Editor {
                         .child("Group by…")
                         .on_click(cx.listener(move |editor, _, window, cx| {
                             window.focus(&editor.focus_handle, cx);
-                            editor.open_view_group_by_menu(database_id, cx);
+                            editor.open_view_group_by_menu(owner, cx);
                         })),
                 )
             })
@@ -407,6 +407,7 @@ mod tests {
 
     use super::*;
     use crate::editor::test_support::{click, is_drawn, open_editor_on};
+    use atelier_core::DocumentId;
 
     /// A "Tasks" database with a status and rows Write (not started) and
     /// Ship (done), its first view a board when `as_board`.
@@ -433,10 +434,8 @@ mod tests {
         if as_board {
             let view = workspace.database(tasks).unwrap().views()[0].id;
             workspace
-                .edit_database(tasks, |database, _| {
-                    database
-                        .views_mut()
-                        .set_view_layout(view, ViewLayout::Board { group_by: None })
+                .edit_views(ViewsOwner::Database(tasks), |views| {
+                    views.set_view_layout(view, ViewLayout::Board { group_by: None })
                 })
                 .unwrap();
         }
@@ -557,10 +556,8 @@ mod tests {
         let notes = workspace.create_database("Notes");
         let view = workspace.database(notes).unwrap().views()[0].id;
         workspace
-            .edit_database(notes, |database, _| {
-                database
-                    .views_mut()
-                    .set_view_layout(view, ViewLayout::Board { group_by: None })
+            .edit_views(ViewsOwner::Database(notes), |views| {
+                views.set_view_layout(view, ViewLayout::Board { group_by: None })
             })
             .unwrap();
         let (_, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
@@ -572,7 +569,7 @@ mod tests {
     fn a_board_shows_inside_a_page(cx: &mut TestAppContext) {
         let mut workspace = Workspace::new();
         let notes = workspace.create_page("Notes");
-        let tasks = workspace
+        let (tasks, block) = workspace
             .create_database_view(
                 notes,
                 1,
@@ -580,18 +577,21 @@ mod tests {
                     title: "Tasks".into(),
                 },
             )
-            .unwrap()
-            .0;
+            .unwrap();
+        // The block shows its own views (ADR 0023).
+        let owner = ViewsOwner::Block {
+            page: notes,
+            block,
+            database: tasks,
+        };
         workspace
             .add_property(tasks, "Status", PropertyType::status_with_default_options())
             .unwrap();
         workspace.add_database_row(tasks, "Write").unwrap();
-        let view = workspace.database(tasks).unwrap().views()[0].id;
+        let view = workspace.views(owner).unwrap()[0].id;
         workspace
-            .edit_database(tasks, |database, _| {
-                database
-                    .views_mut()
-                    .set_view_layout(view, ViewLayout::Board { group_by: None })
+            .edit_views(owner, |views| {
+                views.set_view_layout(view, ViewLayout::Board { group_by: None })
             })
             .unwrap();
         let (_, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));

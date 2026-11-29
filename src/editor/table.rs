@@ -26,7 +26,7 @@
 
 use atelier_core::{
     CalendarDate, Database, DocumentId, EditKind, OptionColor, Property, PropertyId, PropertyType,
-    PropertyValue, SelectOptionId, View, ViewId, ViewLayout,
+    PropertyValue, SelectOptionId, View, ViewId, ViewLayout, ViewsOwner,
 };
 use gpui::{
     Anchor, AnyElement, Context, CursorStyle, Div, FontWeight, MouseButton, MouseDownEvent, Pixels,
@@ -187,65 +187,68 @@ impl Editor {
         self.workspace.database(page_id).map(|_| page_id)
     }
 
-    /// The view shown for a database: the one chosen last, or its first
-    /// view if none was chosen or the chosen one was removed.
-    pub(super) fn shown_view<'database>(
-        &self,
-        database_id: DocumentId,
-        database: &'database Database,
-    ) -> &'database View {
+    /// The view shown for a database or a view block: the one chosen last,
+    /// or its first view if none was chosen or the chosen one was removed.
+    /// A view block shows its own views (ADR 0023); `database` is only used
+    /// if the block can't be found (its page isn't loaded).
+    pub(super) fn shown_view<'shown>(
+        &'shown self,
+        owner: ViewsOwner,
+        database: &'shown Database,
+    ) -> &'shown View {
+        let views = self.workspace.views(owner).unwrap_or(database.views());
         self.shown_views
-            .get(&database_id)
-            .and_then(|&view_id| database.view(view_id))
+            .get(&owner)
+            .and_then(|&view_id| views.iter().find(|view| view.id == view_id))
+            .or(views.first())
             .unwrap_or(&database.views()[0])
+    }
+
+    /// A view of a database or of a view block, by its id.
+    pub(super) fn owner_view(&self, owner: ViewsOwner, view: ViewId) -> Option<&View> {
+        self.workspace
+            .views(owner)?
+            .iter()
+            .find(|candidate| candidate.id == view)
     }
 
     // --- Actions --------------------------------------------------------------
 
     /// How far a database's table is scrolled sideways.
-    pub(super) fn table_scroll_x(&self, database_id: DocumentId) -> Pixels {
-        self.table_scroll_x
-            .get(&database_id)
-            .copied()
-            .unwrap_or(px(0.))
+    pub(super) fn table_scroll_x(&self, owner: ViewsOwner) -> Pixels {
+        self.table_scroll_x.get(&owner).copied().unwrap_or(px(0.))
     }
 
     /// Shows another view of a database, from its first column.
-    pub(super) fn show_view(
-        &mut self,
-        database_id: DocumentId,
-        view_id: ViewId,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn show_view(&mut self, owner: ViewsOwner, view_id: ViewId, cx: &mut Context<Self>) {
         self.close_fields(cx);
-        self.shown_views.insert(database_id, view_id);
-        self.table_scroll_x.remove(&database_id);
+        self.shown_views.insert(owner, view_id);
+        self.table_scroll_x.remove(&owner);
         cx.notify();
     }
 
     /// "+" after the tabs: adds a table view showing every property, and
     /// shows it.
-    fn add_view(&mut self, database_id: DocumentId, cx: &mut Context<Self>) {
+    fn add_view(&mut self, owner: ViewsOwner, cx: &mut Context<Self>) {
         self.start_undo_step(EditKind::Other);
-        match self.workspace.edit_database(database_id, |database, _| {
-            Ok(database
-                .views_mut()
-                .add_view(NEW_VIEW_NAME, ViewLayout::Table))
+        match self.workspace.edit_views(owner, |views| {
+            Ok(views.add_view(NEW_VIEW_NAME, ViewLayout::Table))
         }) {
-            Ok(view_id) => self.show_view(database_id, view_id, cx),
+            Ok(view_id) => self.show_view(owner, view_id, cx),
             Err(error) => self.show_notice(error.to_string()),
         }
     }
 
     /// "+ New page" under the rows: adds an empty row at the end and edits
     /// its title right there, in the table (the page doesn't open).
-    fn add_table_row_in_place(&mut self, database_id: DocumentId, cx: &mut Context<Self>) {
+    fn add_table_row_in_place(&mut self, owner: ViewsOwner, cx: &mut Context<Self>) {
+        let database_id = owner.database();
         self.close_fields(cx);
         self.start_undo_step(EditKind::Other);
         let Ok(row_id) = self.workspace.add_database_row(database_id, "") else {
             return;
         };
-        self.give_new_row_its_filter_values(database_id, row_id);
+        self.give_new_row_its_filter_values(owner, row_id);
         let title = self
             .workspace
             .database(database_id)
@@ -258,10 +261,11 @@ impl Editor {
 
     /// "New" right of the view tabs: adds an empty row at the end and opens
     /// it, ready for its title.
-    pub(super) fn add_table_row(&mut self, database_id: DocumentId, cx: &mut Context<Self>) {
+    pub(super) fn add_table_row(&mut self, owner: ViewsOwner, cx: &mut Context<Self>) {
+        let database_id = owner.database();
         self.start_undo_step(EditKind::Other);
         if let Ok(row_id) = self.workspace.add_database_row(database_id, "") {
-            self.give_new_row_its_filter_values(database_id, row_id);
+            self.give_new_row_its_filter_values(owner, row_id);
             self.open_page(row_id, cx);
         }
     }
@@ -269,18 +273,14 @@ impl Editor {
     /// Gives a row just added the values the shown view's filters ask for
     /// (see `Database::values_for_new_row`), so the view doesn't hide it
     /// right away. Part of the row's undo step.
-    pub(super) fn give_new_row_its_filter_values(
-        &mut self,
-        database_id: DocumentId,
-        row_id: DocumentId,
-    ) {
+    pub(super) fn give_new_row_its_filter_values(&mut self, owner: ViewsOwner, row_id: DocumentId) {
+        let database_id = owner.database();
         let Some(database) = self.workspace.database(database_id) else {
             return;
         };
-        let values = database.source().values_for_new_row(
-            self.shown_view(database_id, database),
-            CalendarDate::today(),
-        );
+        let values = database
+            .source()
+            .values_for_new_row(self.shown_view(owner, database), CalendarDate::today());
         for (property, value) in values {
             if let Err(error) = self.workspace.set_property_value(row_id, property, value) {
                 self.show_notice(error.to_string());
@@ -316,21 +316,20 @@ impl Editor {
     /// The tabs of a database's views (the shown one highlighted), "+" to
     /// add a view, then, at the right, the settings button and "New", which
     /// adds a row.
-    pub(super) fn render_view_tabs(
-        &self,
-        database_id: DocumentId,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    pub(super) fn render_view_tabs(&self, owner: ViewsOwner, cx: &mut Context<Self>) -> AnyElement {
+        let database_id = owner.database();
         let Some(database) = self.workspace.database(database_id) else {
             return div().into_any_element();
         };
-        let shown_view = self.shown_view(database_id, database);
+        let shown_view = self.shown_view(owner, database);
         let shown_view_id = shown_view.id;
         // The view's filters and sorts, as chips under the tabs.
-        let mut setting_chips = self.render_filter_chips(database_id, database, shown_view, cx);
-        setting_chips.extend(self.render_sort_chips(database_id, database, shown_view, cx));
-        let tabs: Vec<AnyElement> = database
-            .views()
+        let mut setting_chips = self.render_filter_chips(owner, database, shown_view, cx);
+        setting_chips.extend(self.render_sort_chips(owner, database, shown_view, cx));
+        let tabs: Vec<AnyElement> = self
+            .workspace
+            .views(owner)
+            .unwrap_or(database.views())
             .iter()
             .enumerate()
             .map(|(tab_index, view)| {
@@ -361,12 +360,12 @@ impl Editor {
                         cx.listener(move |editor, event: &MouseDownEvent, window, cx| {
                             cx.stop_propagation();
                             window.focus(&editor.focus_handle, cx);
-                            editor.open_view_tab_menu(database_id, view_id, event.position, cx);
+                            editor.open_view_tab_menu(owner, view_id, event.position, cx);
                         }),
                     )
                     .on_click(cx.listener(move |editor, _, window, cx| {
                         window.focus(&editor.focus_handle, cx);
-                        editor.show_view(database_id, view_id, cx);
+                        editor.show_view(owner, view_id, cx);
                     }))
                     .into_any_element()
             })
@@ -375,18 +374,18 @@ impl Editor {
             .debug_selector(|| "add-view".into())
             .on_click(cx.listener(move |editor, _, window, cx| {
                 window.focus(&editor.focus_handle, cx);
-                editor.add_view(database_id, cx);
+                editor.add_view(owner, cx);
             }));
         // Opens the view menu. The property menu opened from its "Edit
         // properties" is drawn here too, in its place.
         let property_menu_here = self
             .property_menu
             .as_ref()
-            .is_some_and(|menu| menu.database == database_id && menu.opened_from_view_menu);
+            .is_some_and(|menu| menu.owner == owner && menu.opened_from_view_menu);
         let view_menu_here = self
             .view_menu
             .as_ref()
-            .is_some_and(|menu| menu.database == database_id);
+            .is_some_and(|menu| menu.owner == owner);
         let floating_menu = if property_menu_here {
             Some(self.render_property_menu(cx))
         } else if view_menu_here {
@@ -400,7 +399,7 @@ impl Editor {
             .when(floating_menu.is_some(), |button| button.bg(theme::hover()))
             .on_click(cx.listener(move |editor, _, window, cx| {
                 window.focus(&editor.focus_handle, cx);
-                editor.toggle_view_menu(database_id, cx);
+                editor.toggle_view_menu(owner, cx);
             }))
             .children(floating_menu.map(|floating_menu| {
                 // The menu's right edge lines up with the button's.
@@ -433,7 +432,7 @@ impl Editor {
             .child("New")
             .on_click(cx.listener(move |editor, _, window, cx| {
                 window.focus(&editor.focus_handle, cx);
-                editor.add_table_row(database_id, cx);
+                editor.add_table_row(owner, cx);
             }));
         let selected_count = self.selected_rows_in(database_id).len();
         let bar = div()
@@ -476,21 +475,20 @@ impl Editor {
     /// click opens the property's menu), then "+" to add a property.
     pub(super) fn render_table_header(
         &self,
-        database_id: DocumentId,
+        owner: ViewsOwner,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let database_id = owner.database();
         let Some(database) = self.workspace.database(database_id) else {
             return div().into_any_element();
         };
         let menu = self.property_menu.as_ref();
         let menu_on = |property: Option<PropertyId>| {
             menu.is_some_and(|menu| {
-                menu.database == database_id
-                    && menu.property == property
-                    && !menu.opened_from_view_menu
+                menu.owner == owner && menu.property == property && !menu.opened_from_view_menu
             })
         };
-        let shown_view = self.shown_view(database_id, database);
+        let shown_view = self.shown_view(owner, database);
         let view_id = shown_view.id;
         let cells: Vec<AnyElement> = database
             .source()
@@ -526,13 +524,7 @@ impl Editor {
                         cx.listener(move |editor, event: &MouseDownEvent, window, cx| {
                             cx.stop_propagation();
                             window.focus(&editor.focus_handle, cx);
-                            editor.start_column_resize(
-                                database_id,
-                                view_id,
-                                property_id,
-                                event,
-                                cx,
-                            );
+                            editor.start_column_resize(owner, view_id, property_id, event, cx);
                         }),
                     );
                 table_cell(self.column_width_in(shown_view, property))
@@ -555,7 +547,7 @@ impl Editor {
                     )
                     .on_click(cx.listener(move |editor, _, window, cx| {
                         window.focus(&editor.focus_handle, cx);
-                        editor.open_property_menu(database_id, property_id, cx);
+                        editor.open_property_menu(owner, property_id, cx);
                     }))
                     .when(has_menu, |cell| cell.child(self.render_menu_below(cx)))
                     .child(resize_edge)
@@ -577,7 +569,7 @@ impl Editor {
             .child(ui_icon("icons/plus.svg", 18.).text_color(theme::text_muted()))
             .on_click(cx.listener(move |editor, _, window, cx| {
                 window.focus(&editor.focus_handle, cx);
-                editor.open_new_property_menu(database_id, cx);
+                editor.open_new_property_menu(owner, cx);
             }))
             .when(has_new_property_menu, |cell| {
                 cell.child(self.render_menu_below(cx))
@@ -597,7 +589,7 @@ impl Editor {
                     .flex()
                     .items_center()
                     .justify_end()
-                    .child(self.render_select_all_box(database_id, cx)),
+                    .child(self.render_select_all_box(owner, cx)),
             )
             .child(
                 // Grows to the window's right edge, so its line runs under
@@ -638,16 +630,17 @@ impl Editor {
     /// cell per property.
     pub(super) fn render_table_row(
         &self,
-        database_id: DocumentId,
+        owner: ViewsOwner,
         row_index: usize,
         row_id: DocumentId,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let database_id = owner.database();
         let Some(database) = self.workspace.database(database_id) else {
             return div().into_any_element();
         };
         let row_values = self.workspace.property_values(row_id);
-        let shown_view = self.shown_view(database_id, database);
+        let shown_view = self.shown_view(owner, database);
         let cells: Vec<AnyElement> = database
             .source()
             .shown_properties(shown_view)
@@ -699,7 +692,7 @@ impl Editor {
                     cx.listener(move |editor, event: &MouseDownEvent, window, cx| {
                         cx.stop_propagation();
                         window.focus(&editor.focus_handle, cx);
-                        editor.start_row_drag(row_id, event, cx);
+                        editor.start_row_drag(owner, row_id, event, cx);
                     }),
                 )
                 .into_any_element()
@@ -726,7 +719,7 @@ impl Editor {
 
         // The line showing where dragged rows would land: above this row,
         // or below it when it is the last one.
-        let drop_gap = self.row_drop_gap(database_id);
+        let drop_gap = self.row_drop_gap(owner);
         let row_count = database.source().rows().len();
         let drop_line_above = drop_gap == Some(row_index);
         let drop_line_below = drop_gap == Some(row_count) && row_index + 1 == row_count;
@@ -1005,7 +998,7 @@ impl Editor {
     /// "+ New page", under the last row.
     pub(super) fn render_new_table_row(
         &self,
-        database_id: DocumentId,
+        owner: ViewsOwner,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         div()
@@ -1026,7 +1019,7 @@ impl Editor {
             .child("New page")
             .on_click(cx.listener(move |editor, _, window, cx| {
                 window.focus(&editor.focus_handle, cx);
-                editor.add_table_row_in_place(database_id, cx);
+                editor.add_table_row_in_place(owner, cx);
             }))
             .into_any_element()
     }
@@ -1099,7 +1092,8 @@ pub(super) fn checkbox(is_checked: bool) -> AnyElement {
 impl Editor {
     /// The header's box: selects every row, or none. Shown when the mouse
     /// is over the header, and while rows are selected.
-    fn render_select_all_box(&self, database_id: DocumentId, cx: &mut Context<Self>) -> AnyElement {
+    fn render_select_all_box(&self, owner: ViewsOwner, cx: &mut Context<Self>) -> AnyElement {
+        let database_id = owner.database();
         let selected_count = self.selected_rows_in(database_id).len();
         let row_count = self
             .workspace
@@ -1211,11 +1205,9 @@ mod tests {
         workspace.add_database_row(books, "Dune").unwrap();
         let first_view = workspace.database(books).unwrap().views()[0].id;
         let short_view = workspace
-            .edit_database(books, |database, _| {
-                let short_view = database.views_mut().add_view("Short", ViewLayout::Table);
-                database
-                    .views_mut()
-                    .set_property_hidden(short_view, author, true)?;
+            .edit_views(ViewsOwner::Database(books), |views| {
+                let short_view = views.add_view("Short", ViewLayout::Table);
+                views.set_property_hidden(short_view, author, true)?;
                 Ok(short_view)
             })
             .unwrap();
@@ -1230,7 +1222,10 @@ mod tests {
         assert!(is_drawn("header-cell-1", cx), "the author column");
         editor.read_with(cx, |editor, _| {
             let database = editor.workspace.database(books).unwrap();
-            assert_eq!(editor.shown_view(books, database).id, first_view);
+            assert_eq!(
+                editor.shown_view(ViewsOwner::Database(books), database).id,
+                first_view
+            );
         });
     }
 
@@ -1241,7 +1236,10 @@ mod tests {
         click("view-tab-1", cx);
         editor.read_with(cx, |editor, _| {
             let database = editor.workspace.database(books).unwrap();
-            assert_eq!(editor.shown_view(books, database).id, short_view);
+            assert_eq!(
+                editor.shown_view(ViewsOwner::Database(books), database).id,
+                short_view
+            );
         });
         assert!(is_drawn("header-cell-0", cx), "the title column");
         assert!(
@@ -1259,7 +1257,7 @@ mod tests {
             let database = editor.workspace.database(books).unwrap();
             assert_eq!(database.views().len(), 3);
             assert_eq!(
-                editor.shown_view(books, database).id,
+                editor.shown_view(ViewsOwner::Database(books), database).id,
                 database.views()[2].id
             );
         });
@@ -1268,7 +1266,7 @@ mod tests {
             let database = editor.workspace.database(books).unwrap();
             assert_eq!(database.views().len(), 2);
             assert_eq!(
-                editor.shown_view(books, database).id,
+                editor.shown_view(ViewsOwner::Database(books), database).id,
                 first_view,
                 "the removed view falls back to the first one"
             );
