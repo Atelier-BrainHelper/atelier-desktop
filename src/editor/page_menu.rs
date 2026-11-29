@@ -92,6 +92,7 @@ impl Editor {
         let title = match kind {
             DocumentKind::Page => "Page",
             DocumentKind::Database => "Database",
+            DocumentKind::Whiteboard => "Whiteboard",
         };
 
         let copy = menu::button(

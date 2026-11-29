@@ -197,6 +197,13 @@ impl PageStore for StoreWithOldPages {
         self.pages.borrow().load_page(page_id)
     }
 
+    fn load_whiteboard(
+        &self,
+        whiteboard_id: DocumentId,
+    ) -> Result<Option<atelier_core::Whiteboard>, StoreError> {
+        self.pages.borrow().load_whiteboard(whiteboard_id)
+    }
+
     fn load_property_values(
         &self,
         page_ids: &[DocumentId],
