@@ -21,11 +21,13 @@
 //!   converts between the two.
 //! - `block_selection`: selecting whole blocks, and what keys do to them;
 //! - `block_drag`: dragging blocks by their ⋮⋮ handle;
+//! - `block_flash`: the flash of the block a search result leads to;
 //! - `block_menu`: the menu of a ⋮⋮ click or a right-click on a block;
 //! - `notice`: the bar that shows errors (a page that can't be opened…);
 //! - `text_styles`: Cmd+B, Cmd+I, Cmd+U, Cmd+Shift+S and Cmd+E on text;
 //! - `link_editor`: web links (Cmd+K, pasting an address, Cmd+click);
 //! - `page_palette`: the search of pages (Cmd+K) and "Move to";
+//! - `omnisearch`: what Cmd+K searches: titles and content, with filters;
 //! - `inline_objects`: how mentions and equations are drawn in the text,
 //!   and clicks on them;
 //! - `mentions`: the `@` menu and the backlinks;
@@ -61,6 +63,7 @@
 //!   cards, its title and its toolbar (ADR 0025).
 
 mod block_drag;
+mod block_flash;
 mod block_menu;
 mod block_selection;
 mod board;
@@ -91,6 +94,7 @@ mod material;
 mod mentions;
 mod menu;
 mod notice;
+mod omnisearch;
 mod page_cover;
 mod page_menu;
 mod page_palette;
@@ -711,6 +715,9 @@ pub struct Editor {
     page_palette: Option<PagePalette>,
     /// How the cursor blinks and glides (see `caret_motion`).
     caret_motion: caret_motion::CaretMotion,
+    /// The block flashing after a search result was opened (see
+    /// `block_flash`).
+    block_flash: Option<block_flash::BlockFlash>,
     /// How the cursor is drawn in this frame, set before the blocks are.
     caret_look: caret_motion::CaretLook,
     /// The field of the workspace's name, while it is being renamed.
@@ -924,6 +931,7 @@ impl Editor {
             page_menu: None,
             page_palette: None,
             caret_motion: caret_motion::CaretMotion::default(),
+            block_flash: None,
             caret_look: caret_motion::CaretLook {
                 opacity: 1.,
                 glide: None,
@@ -1868,7 +1876,10 @@ impl Editor {
     /// are in the core: `Page::tab`); other blocks stay. The cursor stays
     /// where it is.
     fn indent(&mut self, _: &Indent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.has_focused_field() || self.indent_selected_blocks(false, cx) {
+        if self.omnisearch_tab(cx)
+            || self.has_focused_field()
+            || self.indent_selected_blocks(false, cx)
+        {
             return;
         }
         // In a code block, Tab types four spaces (the core's rule).
@@ -2816,6 +2827,19 @@ impl Editor {
                                     .right_0()
                                     .rounded(px(4.))
                                     .bg(theme::block_selection()),
+                            )
+                        })
+                        .when_some(self.block_flash_opacity(item_index), |block, opacity| {
+                            block.child(
+                                div()
+                                    .debug_selector(move || format!("block-flash-{item_index}"))
+                                    .absolute()
+                                    .top(highlight_top)
+                                    .bottom_0()
+                                    .left(px(-theme::BLOCK_SELECTION_PADDING_LEFT))
+                                    .right_0()
+                                    .rounded(px(4.))
+                                    .bg(theme::block_flash().opacity(opacity)),
                             )
                         })
                         .when(self.is_dragged(item_index), |block| block.opacity(0.4))
@@ -4108,6 +4132,7 @@ impl Render for Editor {
         } else {
             self.sync_block_list();
             self.prepare_caret_reveal();
+            self.advance_block_flash(window);
         }
         self.schedule_save(cx);
         self.run_scroll_test(window);

@@ -241,6 +241,10 @@ impl Editor {
         {
             return true;
         }
+        // Backspace in the search's empty field removes its filter.
+        if key == FieldKey::Backspace && self.remove_omnisearch_filter(cx) {
+            return true;
+        }
         if let Some(field) = self.focused_field_mut() {
             field.apply(key);
         }

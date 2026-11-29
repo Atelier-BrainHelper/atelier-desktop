@@ -1,8 +1,9 @@
 //! The page palette: a menu with a search field that lists pages by title.
 //! It serves these purposes:
 //!
-//! - **Search** (Cmd+K, or a click on "Search" in the sidebar): choosing a
-//!   page opens it. Cmd+K opens the link field instead when text is
+//! - **Search** (Cmd+K, or a click on "Search" in the sidebar): the
+//!   omnisearch (see `omnisearch`, ADR 0027) finds documents by title and
+//!   content; choosing one opens it. Cmd+K opens the link field instead when text is
 //!   selected or the cursor is on a link (see `link_editor`).
 //! - **Move to** (the page menu): choosing a page moves the menu's page
 //!   inside it, as its last sub-page; "Private" moves it to the top level.
@@ -15,8 +16,8 @@
 //!
 //! It takes the keyboard like the other fields: typing filters, Up and Down
 //! move the highlight, Enter chooses, Escape or a click outside closes. The
-//! search looks at titles only, through `Workspace::documents_matching`;
-//! searching the pages' content comes later (roadmap, phase 3).
+//! other purposes look at titles only, through
+//! `Workspace::documents_matching`.
 
 use atelier_core::{DocumentId, DocumentKind, PagePlace, ViewId, ViewSource, ViewStart};
 use gpui::{
@@ -26,6 +27,7 @@ use gpui::{
 
 use super::icon_picker::DisplayedIcon;
 use super::menu;
+use super::omnisearch::{self, Omnisearch};
 use super::text_field::TextField;
 use super::{Editor, displayed_icon, displayed_title};
 use crate::theme;
@@ -95,6 +97,8 @@ pub(super) struct PagePalette {
     pub(super) highlighted_choice: usize,
     /// Where it opens in the window; `None` centers it near the top.
     position: Option<Point<Pixels>>,
+    /// The filter and results of the search (purpose `Search` only).
+    pub(super) omnisearch: Omnisearch,
 }
 
 /// The search palette's shadows: it floats higher than the menus, which
@@ -163,7 +167,9 @@ impl Editor {
             search_field: TextField::new(""),
             highlighted_choice: 0,
             position,
+            omnisearch: Omnisearch::default(),
         });
+        self.refresh_omnisearch();
         cx.notify();
     }
 
@@ -202,16 +208,21 @@ impl Editor {
             return Vec::new();
         };
         let query = palette.search_field.text().trim();
-        let matching_pages = self.workspace.documents_matching(query).into_iter();
+        let matching_pages = || self.workspace.documents_matching(query).into_iter();
         let mut choices: Vec<PaletteChoice> = match palette.purpose {
-            PalettePurpose::Search => matching_pages.map(PaletteChoice::Page).collect(),
+            PalettePurpose::Search => palette
+                .omnisearch
+                .results
+                .iter()
+                .map(|result| PaletteChoice::Page(result.document))
+                .collect(),
             PalettePurpose::MovePage(moved_page) => {
                 let top_level_matches = TOP_LEVEL_NAME
                     .to_lowercase()
                     .starts_with(&query.to_lowercase());
                 let top_level = (top_level_matches && self.top_level_place(moved_page).is_some())
                     .then_some(PaletteChoice::TopLevel);
-                let destinations = matching_pages
+                let destinations = matching_pages()
                     .filter(|&page| {
                         self.workspace
                             .can_move_page(moved_page, PagePlace::Inside(page))
@@ -222,7 +233,7 @@ impl Editor {
             PalettePurpose::DataSource { .. } => {
                 let new_source = name_matches(NEW_DATA_SOURCE_NAME, query)
                     .then_some(PaletteChoice::NewDataSource);
-                let databases = matching_pages
+                let databases = matching_pages()
                     .filter(|&document| {
                         self.workspace
                             .info(document)
@@ -284,11 +295,13 @@ impl Editor {
         true
     }
 
-    /// Typing changed the list: the highlight goes back to the best match.
+    /// Typing changed the list: the search runs again, and the highlight
+    /// goes back to the best match.
     pub(super) fn restart_page_palette_highlight(&mut self) {
         if let Some(palette) = &mut self.page_palette {
             palette.highlighted_choice = 0;
         }
+        self.refresh_omnisearch();
     }
 
     /// Chooses `clicked_choice`, or the highlighted line (Enter), and
@@ -307,9 +320,22 @@ impl Editor {
             return;
         };
         let purpose = palette.purpose;
+        // A result found by its content leads to the block where it matched.
+        let content_query = match choice {
+            PaletteChoice::Page(page) => palette
+                .omnisearch
+                .excerpt_of(page)
+                .map(|_| palette.search_field.text().to_string()),
+            _ => None,
+        };
         self.close_page_palette(cx);
         match (purpose, choice) {
-            (PalettePurpose::Search, PaletteChoice::Page(page)) => self.open_document(page, cx),
+            (PalettePurpose::Search, PaletteChoice::Page(page)) => {
+                self.open_document(page, cx);
+                if let Some(query) = content_query {
+                    self.go_to_search_match(page, &query, cx);
+                }
+            }
             (PalettePurpose::MovePage(moved_page), PaletteChoice::Page(new_parent)) => {
                 self.move_page_in_tree(moved_page, PagePlace::Inside(new_parent), cx);
             }
@@ -376,7 +402,11 @@ impl Editor {
     ) -> Option<AnyElement> {
         let palette = self.page_palette.as_ref()?;
         let (title, placeholder, width) = match palette.purpose {
-            PalettePurpose::Search => (None, "Search in workspace", theme::PAGE_PALETTE_WIDTH),
+            PalettePurpose::Search => (
+                None,
+                omnisearch::placeholder(palette.omnisearch.filter),
+                theme::PAGE_PALETTE_WIDTH,
+            ),
             PalettePurpose::DataSource { .. } => (
                 Some("Show data from".to_string()),
                 "Search a database",
@@ -415,7 +445,7 @@ impl Editor {
         let choices = self.page_palette_choices();
         let is_search = palette.purpose == PalettePurpose::Search;
         let search_box = if is_search {
-            search_in_workspace_box()
+            search_in_workspace_box().children(self.render_omnisearch_chip())
         } else {
             menu::search_box()
         };
@@ -430,7 +460,8 @@ impl Editor {
                 .child(match palette.purpose {
                     PalettePurpose::DataSource { .. } => "No databases found",
                     PalettePurpose::View { .. } => "No views found",
-                    _ => "No pages found",
+                    PalettePurpose::Search => "No results",
+                    PalettePurpose::MovePage(_) => "No pages found",
                 })
                 .into_any_element()
         } else {
@@ -461,6 +492,7 @@ impl Editor {
             .children(title.map(menu::title))
             .child(search)
             .child(div().h(px(theme::MENU_SEARCH_GAP)))
+            .children(self.render_omnisearch_hint())
             .child(list);
         Some(
             menu::at_position(position, menu::fade_in("page-palette-fade", panel))
@@ -469,7 +501,8 @@ impl Editor {
     }
 
     /// One line: the page's icon, its title, and where it is (its parents,
-    /// greyed).
+    /// greyed). In the search, a document found by its content shows the
+    /// excerpt where it matched below.
     fn render_palette_line(
         &self,
         choice_index: usize,
@@ -518,22 +551,18 @@ impl Editor {
                 "A new table".to_string(),
             ),
         };
-        div()
-            .id(("page-palette-line", choice_index))
-            .debug_selector(move || format!("page-palette-line-{choice_index}"))
+        let excerpt = match choice {
+            PaletteChoice::Page(page) => self
+                .omnisearch()
+                .and_then(|search| search.excerpt_of(page))
+                .map(omnisearch::render_excerpt),
+            _ => None,
+        };
+        let title_row = div()
             .w_full()
-            .h(px(theme::MENU_BUTTON_HEIGHT))
-            .flex_none()
-            .px(px(theme::MENU_BUTTON_PADDING_X))
             .flex()
             .items_center()
             .gap(px(theme::MENU_ICON_GAP))
-            .rounded(px(theme::MENU_BUTTON_RADIUS))
-            .cursor(CursorStyle::PointingHand)
-            .when(is_highlighted, |line| line.bg(theme::hover()))
-            .hover(|style| style.bg(theme::hover()))
-            .text_size(px(theme::MENU_SEARCH_TEXT_SIZE))
-            .line_height(px(theme::MENU_SEARCH_LINE_HEIGHT))
             .child(div().flex_none().child(icon))
             .child(div().flex_none().max_w_2_3().truncate().child(title))
             .child(
@@ -544,7 +573,36 @@ impl Editor {
                     .text_size(px(theme::MENU_TEXT_SIZE))
                     .text_color(theme::menu_text_secondary())
                     .child(SharedString::from(path)),
-            )
+            );
+        div()
+            .id(("page-palette-line", choice_index))
+            .debug_selector(move || format!("page-palette-line-{choice_index}"))
+            .w_full()
+            .flex_none()
+            .px(px(theme::MENU_BUTTON_PADDING_X))
+            .flex()
+            .flex_col()
+            .justify_center()
+            .map(|line| match &excerpt {
+                None => line.h(px(theme::MENU_BUTTON_HEIGHT)),
+                Some(_) => line
+                    .py(px(theme::OMNISEARCH_RESULT_PADDING_Y))
+                    .gap(px(theme::OMNISEARCH_EXCERPT_GAP)),
+            })
+            .rounded(px(theme::MENU_BUTTON_RADIUS))
+            .cursor(CursorStyle::PointingHand)
+            .when(is_highlighted, |line| line.bg(theme::hover()))
+            .hover(|style| style.bg(theme::hover()))
+            .text_size(px(theme::MENU_SEARCH_TEXT_SIZE))
+            .line_height(px(theme::MENU_SEARCH_LINE_HEIGHT))
+            .child(title_row)
+            .children(excerpt.map(|excerpt| {
+                div()
+                    .debug_selector(move || format!("omnisearch-excerpt-{choice_index}"))
+                    .w_full()
+                    .pl(px(theme::OMNISEARCH_EXCERPT_INDENT))
+                    .child(excerpt)
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |editor, _, _, cx| {

@@ -195,6 +195,18 @@ pub fn page_palette_search_border() -> Hsla {
     rgb(0x8fb1c8).into()
 }
 
+/// The chip of the search's filter ("Databases", "In Books"): the
+/// accent, lightly.
+pub fn omnisearch_chip() -> Hsla {
+    accent().opacity(0.12)
+}
+
+/// The flash of the block a search result leads to, at its strongest:
+/// the accent, lightly. Each frame scales it down (see `block_flash`).
+pub fn block_flash() -> Hsla {
+    accent().opacity(0.22)
+}
+
 /// The lines between groups of a menu.
 pub fn menu_separator() -> Hsla {
     rgb(0xd9d9d9).into()
@@ -825,6 +837,20 @@ pub const PAGE_PALETTE_SEARCH_TEXT_SIZE: f32 = 18.;
 pub const PAGE_PALETTE_SEARCH_LINE_HEIGHT: f32 = 22.;
 /// Space around the search palette's content.
 pub const PAGE_PALETTE_PADDING: f32 = 10.;
+/// The chip of the search's filter, before the typed text.
+pub const OMNISEARCH_CHIP_PADDING_X: f32 = 8.;
+pub const OMNISEARCH_CHIP_PADDING_Y: f32 = 2.;
+pub const OMNISEARCH_CHIP_RADIUS: f32 = 6.;
+pub const OMNISEARCH_CHIP_GAP: f32 = 8.;
+pub const OMNISEARCH_CHIP_TEXT_SIZE: f32 = 14.;
+pub const OMNISEARCH_CHIP_LINE_HEIGHT: f32 = 18.;
+pub const OMNISEARCH_CHIP_MAX_WIDTH: f32 = 200.;
+/// A search result found by its content: padding above and below, space
+/// between its title and its excerpt, and the excerpt's indent (under the
+/// title, past the icon).
+pub const OMNISEARCH_RESULT_PADDING_Y: f32 = 6.;
+pub const OMNISEARCH_EXCERPT_GAP: f32 = 2.;
+pub const OMNISEARCH_EXCERPT_INDENT: f32 = 24.;
 /// Width of "Move to", opened from the page menu.
 pub const MOVE_PALETTE_WIDTH: f32 = 300.;
 /// The text menu (Figma "Text Edit Menu"), over selected text.
@@ -892,6 +918,10 @@ pub const CARET_BLINK_FADE_MS: u64 = 180;
 pub const CARET_BLINK_OFF_MS: u64 = 300;
 /// How long the cursor takes to glide to another block.
 pub const CARET_GLIDE_MS: u64 = 110;
+/// The flash of the block a search result leads to: how long each pulse
+/// lasts, and how many there are.
+pub const BLOCK_FLASH_PULSE_MS: u64 = 600;
+pub const BLOCK_FLASH_PULSES: u64 = 2;
 
 /// Size of the ⋮⋮ handle that drags a block, in the margin left of it,
 /// centered on the block's first line whatever the block's length: as tall

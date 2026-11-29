@@ -227,6 +227,17 @@ impl PageStore for StoreWithOldPages {
         self.pages.borrow_mut().remove_assets_except(kept)
     }
 
+    fn search_content(&self, words: &[String]) -> Result<Vec<DocumentId>, StoreError> {
+        self.pages.borrow().search_content(words)
+    }
+
+    fn load_searchable_text(
+        &self,
+        document_id: DocumentId,
+    ) -> Result<Option<atelier_core::SearchableText>, StoreError> {
+        self.pages.borrow().load_searchable_text(document_id)
+    }
+
     fn save_changes(&mut self, changes: &StoreChanges<'_>) -> Result<(), StoreError> {
         self.pages.borrow_mut().save_changes(changes)
     }
