@@ -1,5 +1,5 @@
 //! The page palette: a menu with a search field that lists pages by title.
-//! It serves two purposes:
+//! It serves these purposes:
 //!
 //! - **Search** (Cmd+K, or a click on "Search" in the sidebar): choosing a
 //!   page opens it. Cmd+K opens the link field instead when text is
@@ -7,13 +7,18 @@
 //! - **Move to** (the page menu): choosing a page moves the menu's page
 //!   inside it, as its last sub-page; "Private" moves it to the top level.
 //!   Only the places the core allows are listed (`Workspace::can_move_page`).
+//! - **Data source** (`/` "Database – Inline", ADR 0023): "New data source"
+//!   makes a new database; choosing an existing database goes on to its
+//!   views.
+//! - **View** (after an existing database was chosen): the block starts
+//!   from a copy of the chosen view, or from "New view", a new table.
 //!
 //! It takes the keyboard like the other fields: typing filters, Up and Down
 //! move the highlight, Enter chooses, Escape or a click outside closes. The
 //! search looks at titles only, through `Workspace::documents_matching`;
 //! searching the pages' content comes later (roadmap, phase 3).
 
-use atelier_core::{DocumentId, PagePlace};
+use atelier_core::{DocumentId, DocumentKind, PagePlace, ViewId, ViewSource, ViewStart};
 use gpui::{
     AnyElement, BoxShadow, Context, CursorStyle, Div, MouseButton, Pixels, Point, SharedString,
     Window, div, point, prelude::*, px,
@@ -38,6 +43,19 @@ pub(super) enum PalettePurpose {
     Search,
     /// Moves this page into the chosen one.
     MovePage(DocumentId),
+    /// Chooses where a new view block at `block_index` of the open page
+    /// takes its data from: a new database, or an existing one.
+    DataSource {
+        /// Where the block goes in the open page.
+        block_index: usize,
+    },
+    /// Chooses the view a new view block showing `database` starts with.
+    View {
+        /// Where the block goes in the open page.
+        block_index: usize,
+        /// The database the block shows.
+        database: DocumentId,
+    },
 }
 
 /// One line of the palette.
@@ -47,6 +65,24 @@ pub(super) enum PaletteChoice {
     Page(DocumentId),
     /// The top level of the sidebar ("Private"), for "Move to" only.
     TopLevel,
+    /// "New data source": a new database, for a view block.
+    NewDataSource,
+    /// One of the chosen database's views, copied into the view block.
+    View(ViewId),
+    /// "New view": a new table, for a view block.
+    NewView,
+}
+
+/// The name of the first line when choosing a data source.
+const NEW_DATA_SOURCE_NAME: &str = "New data source";
+
+/// The name of the last line when choosing a view.
+const NEW_VIEW_NAME: &str = "New view";
+
+/// Whether a fixed line of the palette ("New data source", "New view")
+/// matches what is typed: always when nothing is.
+fn name_matches(name: &str, query: &str) -> bool {
+    name.to_lowercase().contains(&query.to_lowercase())
 }
 
 /// The page palette while it is open.
@@ -183,9 +219,41 @@ impl Editor {
                     .map(PaletteChoice::Page);
                 top_level.into_iter().chain(destinations).collect()
             }
+            PalettePurpose::DataSource { .. } => {
+                let new_source = name_matches(NEW_DATA_SOURCE_NAME, query)
+                    .then_some(PaletteChoice::NewDataSource);
+                let databases = matching_pages
+                    .filter(|&document| {
+                        self.workspace
+                            .info(document)
+                            .is_some_and(|info| info.kind == DocumentKind::Database)
+                    })
+                    .map(PaletteChoice::Page);
+                new_source.into_iter().chain(databases).collect()
+            }
+            PalettePurpose::View { database, .. } => {
+                let views = self
+                    .workspace
+                    .database(database)
+                    .map(|found| found.views())
+                    .unwrap_or_default()
+                    .iter()
+                    .filter(|view| name_matches(&view.name, query))
+                    .map(|view| PaletteChoice::View(view.id));
+                let new_view = name_matches(NEW_VIEW_NAME, query).then_some(PaletteChoice::NewView);
+                views.chain(new_view).collect()
+            }
         };
         choices.truncate(PALETTE_LENGTH);
         choices
+    }
+
+    /// The database whose views the palette lists, when choosing a view.
+    fn palette_database(&self) -> Option<DocumentId> {
+        match self.page_palette.as_ref()?.purpose {
+            PalettePurpose::View { database, .. } => Some(database),
+            _ => None,
+        }
     }
 
     /// Where a page goes to reach the top level: after the last top-level
@@ -250,7 +318,51 @@ impl Editor {
                     self.move_page_in_tree(moved_page, place, cx);
                 }
             }
-            (PalettePurpose::Search, PaletteChoice::TopLevel) => {}
+            (PalettePurpose::DataSource { block_index }, PaletteChoice::NewDataSource) => {
+                self.create_inline_database(
+                    block_index,
+                    ViewSource::New {
+                        title: String::new(),
+                    },
+                    cx,
+                );
+            }
+            (PalettePurpose::DataSource { block_index }, PaletteChoice::Page(database)) => {
+                // Its views are listed from the database itself.
+                self.workspace.open_database(database);
+                self.open_page_palette(
+                    PalettePurpose::View {
+                        block_index,
+                        database,
+                    },
+                    None,
+                    cx,
+                );
+            }
+            (
+                PalettePurpose::View {
+                    block_index,
+                    database,
+                },
+                PaletteChoice::View(view),
+            ) => {
+                let start = ViewStart::CopyOf(view);
+                let source = ViewSource::Existing { database, start };
+                self.create_inline_database(block_index, source, cx);
+            }
+            (
+                PalettePurpose::View {
+                    block_index,
+                    database,
+                },
+                PaletteChoice::NewView,
+            ) => {
+                let start = ViewStart::NewView;
+                let source = ViewSource::Existing { database, start };
+                self.create_inline_database(block_index, source, cx);
+            }
+            // Lines that a purpose never lists.
+            _ => {}
         }
     }
 
@@ -265,6 +377,25 @@ impl Editor {
         let palette = self.page_palette.as_ref()?;
         let (title, placeholder, width) = match palette.purpose {
             PalettePurpose::Search => (None, "Search in workspace", theme::PAGE_PALETTE_WIDTH),
+            PalettePurpose::DataSource { .. } => (
+                Some("Show data from".to_string()),
+                "Search a database",
+                theme::MOVE_PALETTE_WIDTH,
+            ),
+            PalettePurpose::View { database, .. } => {
+                let database_title = self
+                    .workspace
+                    .info(database)
+                    .map_or("", |info| info.title.as_str());
+                (
+                    Some(format!(
+                        "Start from a view of “{}”",
+                        displayed_title(database_title)
+                    )),
+                    "Search a view",
+                    theme::MOVE_PALETTE_WIDTH,
+                )
+            }
             PalettePurpose::MovePage(page) => {
                 let page_title = self
                     .workspace
@@ -296,7 +427,11 @@ impl Editor {
                 .px(px(theme::MENU_BUTTON_PADDING_X))
                 .py(px(theme::MENU_TITLE_PADDING_Y))
                 .text_color(theme::menu_text_secondary())
-                .child("No pages found")
+                .child(match palette.purpose {
+                    PalettePurpose::DataSource { .. } => "No databases found",
+                    PalettePurpose::View { .. } => "No views found",
+                    _ => "No pages found",
+                })
                 .into_any_element()
         } else {
             menu::group()
@@ -359,6 +494,28 @@ impl Editor {
                 DisplayedIcon::Symbol("icons/folder-input.svg"),
                 TOP_LEVEL_NAME.to_string(),
                 "Top level".to_string(),
+            ),
+            PaletteChoice::NewDataSource => (
+                DisplayedIcon::Symbol("icons/plus.svg"),
+                NEW_DATA_SOURCE_NAME.to_string(),
+                "An empty database".to_string(),
+            ),
+            PaletteChoice::View(view_id) => {
+                let view = self
+                    .palette_database()
+                    .and_then(|database| self.workspace.database(database)?.view(view_id));
+                (
+                    DisplayedIcon::Symbol(view.map_or("icons/table.svg", |view| {
+                        super::table::layout_icon_path(view.layout)
+                    })),
+                    view.map_or(String::new(), |view| view.name.clone()),
+                    view.map_or("", |view| view.layout.label()).to_string(),
+                )
+            }
+            PaletteChoice::NewView => (
+                DisplayedIcon::Symbol("icons/plus.svg"),
+                NEW_VIEW_NAME.to_string(),
+                "A new table".to_string(),
             ),
         };
         div()

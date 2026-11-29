@@ -2171,7 +2171,9 @@ impl Editor {
             SlashMenuItem::NewPage => return self.create_sub_page(block_index, cx),
             SlashMenuItem::NewDatabase => return self.create_sub_database(block_index, cx),
             SlashMenuItem::NewInlineDatabase => {
-                return self.create_inline_database(block_index, cx);
+                // Where its data comes from is chosen in the palette.
+                let purpose = page_palette::PalettePurpose::DataSource { block_index };
+                return self.open_page_palette(purpose, None, cx);
             }
             SlashMenuItem::NewImage => {
                 return self.choose_block_file(block_index, "Choose an image", cx);

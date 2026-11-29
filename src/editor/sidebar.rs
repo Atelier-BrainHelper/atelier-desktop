@@ -7,7 +7,7 @@
 
 use std::time::Instant;
 
-use atelier_core::{DocumentId, DocumentKind};
+use atelier_core::{DocumentId, DocumentKind, ViewBlock};
 use gpui::{
     AnyElement, BoxShadow, Context, CursorStyle, Div, FontWeight, Hsla, IntoElement, MouseButton,
     SharedString, Stateful, Svg, Window, canvas, div, linear_color_stop, linear_gradient, point,
@@ -24,7 +24,12 @@ use crate::{theme, window_frame};
 
 /// One visible row of the sidebar's tree.
 struct SidebarRow {
+    /// The page or database of the row; for a view block's row, the page
+    /// holding the block.
     page_id: DocumentId,
+    /// The view block this row stands for ("*database* – *view*", ADR
+    /// 0023), `None` for a page or a database.
+    view_block: Option<ViewBlock>,
     /// 0 for a top-level page, 1 for its sub-pages, and so on.
     depth: usize,
     /// How far this row is shown, while a page above it unfolds or folds.
@@ -60,27 +65,31 @@ fn sidebar_icon_button(
 
 impl Editor {
     /// Visible rows of the sidebar, top to bottom: the top-level pages, and
-    /// the sub-pages of unfolded pages right under their parent. The rows of
-    /// a database are never listed (there may be thousands): its table
-    /// shows them.
+    /// the sub-pages of unfolded pages right under their parent, then the
+    /// databases their view blocks show ("*database* – *view*", ADR 0023).
+    /// The rows of a database are never listed (there may be thousands):
+    /// its table shows them. A database made by a view block is listed only
+    /// through the pages that show it, as long as one does.
     fn sidebar_rows(&self) -> Vec<SidebarRow> {
         let mut rows = Vec::new();
         // Rows still to place, the next one last: popping from the end walks
         // the tree depth first, which is the order of the sidebar.
         let mut pending_rows: Vec<SidebarRow> = self
             .workspace
-            .root_documents()
-            .iter()
+            .top_level_in_sidebar()
+            .into_iter()
             .rev()
-            .map(|&page_id| SidebarRow {
+            .map(|page_id| SidebarRow {
                 page_id,
+                view_block: None,
                 depth: 0,
                 fold: FoldAmount::OPEN,
             })
             .collect();
         while let Some(row) = pending_rows.pop() {
-            let shows_children = self.expanded_in_sidebar.contains(&row.page_id)
-                || self.sidebar_folds.is_moving(row.page_id);
+            let shows_children = row.view_block.is_none()
+                && (self.expanded_in_sidebar.contains(&row.page_id)
+                    || self.sidebar_folds.is_moving(row.page_id));
             if shows_children
                 && let Some(info) = self.workspace.info(row.page_id)
                 && info.kind != DocumentKind::Database
@@ -90,8 +99,16 @@ impl Editor {
                     push: row.fold.push * own_fold.push,
                     reveal: row.fold.reveal * own_fold.reveal,
                 };
+                // The view blocks' rows come after the sub-pages.
+                pending_rows.extend(info.view_blocks.iter().rev().map(|view_block| SidebarRow {
+                    page_id: row.page_id,
+                    view_block: Some(view_block.clone()),
+                    depth: row.depth + 1,
+                    fold: child_fold,
+                }));
                 pending_rows.extend(info.children.iter().rev().map(|&child_id| SidebarRow {
                     page_id: child_id,
+                    view_block: None,
                     depth: row.depth + 1,
                     fold: child_fold,
                 }));
@@ -109,8 +126,27 @@ impl Editor {
         }
         self.sidebar_rows()
             .into_iter()
+            .filter(|row| row.view_block.is_none())
             .map(|row| row.page_id)
             .collect()
+    }
+
+    /// A click on a view block's row: opens its page and scrolls to the
+    /// block.
+    fn open_view_block(
+        &mut self,
+        page_id: DocumentId,
+        block: atelier_core::BlockId,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_page(page_id, cx);
+        if self.history.current_page() != page_id {
+            return;
+        }
+        if let Some(block_index) = self.page().blocks.iter().position(|each| each.id == block) {
+            self.block_list.scroll_to_reveal_item(block_index);
+        }
+        cx.notify();
     }
 
     /// Folds or unfolds the sub-pages of a page in the sidebar.
@@ -208,7 +244,10 @@ impl Editor {
             self.sidebar_rows()
                 .into_iter()
                 .enumerate()
-                .map(|(row_index, row)| self.render_sidebar_row(row_index, row, cx))
+                .map(|(row_index, row)| match row.view_block.clone() {
+                    Some(view_block) => self.render_view_block_row(row_index, &row, view_block, cx),
+                    None => self.render_sidebar_row(row_index, row, cx),
+                })
                 .collect()
         } else {
             Vec::new()
@@ -495,8 +534,10 @@ impl Editor {
     ) -> AnyElement {
         let page_id = row.page_id;
         let info = self.workspace.info(page_id);
-        let has_sub_pages = info
-            .is_some_and(|info| info.kind != DocumentKind::Database && !info.children.is_empty());
+        let has_sub_pages = info.is_some_and(|info| {
+            info.kind != DocumentKind::Database
+                && !(info.children.is_empty() && info.view_blocks.is_empty())
+        });
         let is_expanded = self.expanded_in_sidebar.contains(&page_id);
         let is_open_page = page_id == self.history.current_page();
         let title = displayed_title(info.map_or("", |info| info.title.as_str())).to_string();
@@ -719,6 +760,67 @@ impl Editor {
             .into_any_element()
     }
 
+    /// The row of a view block: its database's icon and "*database* –
+    /// *view*". A click opens the page holding the block and scrolls to it.
+    /// It has no menu and can't be dragged: the block is moved in its page.
+    fn render_view_block_row(
+        &self,
+        row_index: usize,
+        row: &SidebarRow,
+        view_block: ViewBlock,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let page_id = row.page_id;
+        let database_info = self.workspace.info(view_block.database);
+        let database_title = displayed_title(database_info.map_or("", |info| info.title.as_str()));
+        let label = format!("{database_title} – {}", view_block.view_name);
+        let block = view_block.block;
+        let row_element = div()
+            .id(("sidebar-view-row", row_index))
+            .debug_selector(move || format!("sidebar-view-row-{row_index}"))
+            .h(px(theme::SIDEBAR_ROW_HEIGHT))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .pl(px(8. + 16. * row.depth as f32))
+            .pr(px(4.))
+            .rounded(px(theme::HOVER_ROW_RADIUS))
+            .cursor(CursorStyle::PointingHand)
+            .hover(|style| style.bg(theme::hover()))
+            .child(
+                div()
+                    .size(px(18.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(displayed_icon(database_info)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(label),
+            )
+            .on_click(cx.listener(move |editor, _, window, cx| {
+                window.focus(&editor.focus_handle, cx);
+                editor.open_view_block(page_id, block, cx);
+            }));
+        div()
+            .h(px(
+                (theme::SIDEBAR_ROW_HEIGHT + theme::SIDEBAR_ROW_GAP) * row.fold.push
+            ))
+            .flex_none()
+            .overflow_hidden()
+            .opacity(row.fold.reveal)
+            .child(row_element)
+            .into_any_element()
+    }
+
     /// The top bar: back and forward buttons, then the breadcrumb of the open
     /// page (its ancestors, then itself), each part clickable. On Linux, its
     /// empty part moves the window and it ends with the window buttons (see
@@ -842,10 +944,39 @@ impl Editor {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use atelier_core::{Block, BlockKind, Caret, Workspace};
+    use atelier_core::{Block, BlockKind, Caret, ViewSource, Workspace};
     use gpui::TestAppContext;
 
     use crate::editor::test_support::open_editor_on;
+
+    #[gpui::test]
+    fn a_database_made_in_a_page_shows_under_it_with_its_view(cx: &mut TestAppContext) {
+        let mut workspace = Workspace::new();
+        let notes = workspace.create_page("Notes");
+        let (books, block) = workspace
+            .create_database_view(
+                notes,
+                1,
+                ViewSource::New {
+                    title: "Books".into(),
+                },
+            )
+            .unwrap();
+        let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        editor.update(cx, |editor, cx| {
+            // At the top level, only "Notes": "Books" is shown through it.
+            let top_rows = editor.sidebar_rows();
+            assert_eq!(top_rows.len(), 1);
+            assert_eq!(top_rows[0].page_id, notes);
+            editor.toggle_in_sidebar(notes, cx);
+            let rows = editor.sidebar_rows();
+            let view_block = rows[1].view_block.as_ref().unwrap();
+            assert_eq!((view_block.block, view_block.database), (block, books));
+            assert_eq!(view_block.view_name, "Table");
+            // The keyboard walks pages only.
+            assert_eq!(editor.visible_sidebar_pages(), [notes]);
+        });
+    }
 
     #[gpui::test]
     fn a_folding_page_keeps_its_sub_pages_until_the_end(cx: &mut TestAppContext) {

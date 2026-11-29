@@ -16,7 +16,8 @@
 //! inline table on its own.
 
 use atelier_core::{
-    BlockKind, CalendarDate, DocumentId, PropertyType, ViewLayout, ViewSource, ViewsOwner,
+    BlockKind, CalendarDate, DataSourceState, DocumentId, EditKind, PropertyType, ViewLayout,
+    ViewSource, ViewsOwner,
 };
 use gpui::{AnyElement, Context, CursorStyle, MouseButton, ScrollEvent, div, prelude::*, px};
 
@@ -52,43 +53,46 @@ impl Editor {
             })
     }
 
-    /// `/` "Database – Inline": creates an empty database shown at
-    /// `block_index` of the open page, with a "Tags" column,
-    /// and puts the cursor in the text block right below it (adding an
-    /// empty paragraph if there is none). The page stays open.
-    pub(super) fn create_inline_database(&mut self, block_index: usize, cx: &mut Context<Self>) {
-        let parent_id = self.history.current_page();
-        let created = self.workspace.create_database_view(
-            parent_id,
-            block_index,
-            ViewSource::New {
-                title: String::new(),
-            },
-        );
-        let Ok((database_id, _)) = created else {
-            return;
-        };
-        if let Err(error) = self.workspace.add_property(
-            database_id,
-            "Tags",
-            PropertyType::MultiSelect {
-                options: Vec::new(),
-            },
-        ) {
+    /// Puts a view block at `block_index` of the open page, showing data
+    /// from `source` (chosen in the palette after `/` "Database – Inline",
+    /// ADR 0023), and puts the cursor in the text block right below it
+    /// (adding an empty paragraph if there is none). A new data source gets
+    /// a "Tags" column. The page stays open. One undo step.
+    pub(super) fn create_inline_database(
+        &mut self,
+        block_index: usize,
+        source: ViewSource,
+        cx: &mut Context<Self>,
+    ) {
+        let is_new = matches!(source, ViewSource::New { .. });
+        let page_id = self.history.current_page();
+        self.start_undo_step(EditKind::Other);
+        let (database_id, block_id) =
+            match self
+                .workspace
+                .create_database_view(page_id, block_index, source)
+            {
+                Ok(created) => created,
+                Err(error) => return self.show_notice(error.to_string()),
+            };
+        if is_new
+            && let Err(error) = self.workspace.add_property(
+                database_id,
+                "Tags",
+                PropertyType::MultiSelect {
+                    options: Vec::new(),
+                },
+            )
+        {
             self.show_notice(error.to_string());
         }
         let caret = self.edit_page(|page| {
-            let database_block = page.blocks.iter().position(|block| {
-                block.kind
-                    == BlockKind::DatabaseView {
-                        database: database_id,
-                    }
-            })?;
-            match page.blocks.get(database_block + 1) {
+            let view_block = page.blocks.iter().position(|block| block.id == block_id)?;
+            match page.blocks.get(view_block + 1) {
                 Some(next) if next.kind.has_text() => {
-                    Some(atelier_core::Caret::new(database_block + 1, 0))
+                    Some(atelier_core::Caret::new(view_block + 1, 0))
                 }
-                _ => page.insert_block_after(database_block, BlockKind::Paragraph),
+                _ => page.insert_block_after(view_block, BlockKind::Paragraph),
             }
         });
         if let Some(caret) = caret {
@@ -131,6 +135,55 @@ impl Editor {
         self.workspace
             .database(database_id)
             .is_some_and(|database| self.shown_view(owner, database).layout == ViewLayout::Gallery)
+    }
+
+    /// A view block whose database is gone: in the trash (with "Restore",
+    /// when `in_trash` names it), or deleted for good. The block stays until
+    /// the user removes it: deleting a block never deletes data, and the
+    /// data never deletes a block (ADR 0023).
+    fn render_missing_data_source(
+        &self,
+        block_index: usize,
+        in_trash: Option<DocumentId>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let message = if in_trash.is_some() {
+            "This data source is in the Bin"
+        } else {
+            "This data source was deleted"
+        };
+        div()
+            .id(("inline-database-missing", block_index))
+            .debug_selector(move || format!("inline-database-missing-{block_index}"))
+            .h(px(32.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(8.))
+            .rounded(px(4.))
+            .bg(theme::hover())
+            .text_size(px(14.))
+            .text_color(theme::text_muted())
+            .child(ui_icon("icons/trash-2.svg", 16.).text_color(theme::text_muted()))
+            .child(div().flex_1().child(message))
+            .when_some(in_trash, |line, database_id| {
+                line.child(
+                    div()
+                        .id(("inline-database-restore", block_index))
+                        .debug_selector(move || format!("inline-database-restore-{block_index}"))
+                        .px(px(6.))
+                        .rounded(px(4.))
+                        .text_color(theme::text())
+                        .cursor(CursorStyle::PointingHand)
+                        .hover(|style| style.bg(theme::border()))
+                        .child("Restore")
+                        .on_click(cx.listener(move |editor, _, _, cx| {
+                            cx.stop_propagation();
+                            editor.restore_page(database_id, cx);
+                        })),
+                )
+            })
+            .into_any_element()
     }
 
     /// Under a database inside a page, past [`INLINE_ROW_LIMIT`] rows: how
@@ -178,6 +231,15 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let database_id = owner.database();
+        match self.workspace.data_source_state(database_id) {
+            DataSourceState::Present => {}
+            DataSourceState::InTrash => {
+                return self.render_missing_data_source(block_index, Some(database_id), cx);
+            }
+            DataSourceState::Deleted => {
+                return self.render_missing_data_source(block_index, None, cx);
+            }
+        }
         let title = self.render_page_block(block_index, database_id, cx);
         if self.workspace.database(database_id).is_none() {
             // Not loaded yet (the next frame loads it): the title alone.
@@ -400,6 +462,11 @@ mod tests {
         cx.simulate_input("inline");
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
+        // The palette asks where the data comes from: "New data source"
+        // comes first.
+        assert!(is_drawn("page-palette", cx));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
         editor.read_with(cx, |editor, _| {
             assert_eq!(editor.history.current_page(), notes);
             let page = editor.workspace.page(notes).unwrap();
@@ -433,6 +500,73 @@ mod tests {
                     .any(|block| matches!(block.kind, BlockKind::DatabaseView { .. }))
             );
         });
+    }
+
+    #[gpui::test]
+    fn an_existing_database_shows_in_a_page_from_a_copy_of_its_view(cx: &mut TestAppContext) {
+        let mut workspace = Workspace::new();
+        let books = workspace.create_database("Books");
+        workspace.add_database_row(books, "Dune").unwrap();
+        let notes = workspace.create_page("Notes");
+        let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, "Notes".len()));
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("/");
+        cx.simulate_input("inline");
+        cx.simulate_keystrokes("enter");
+        // Choosing "Books" goes on to its views: its "Table" comes first.
+        cx.simulate_input("Books");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(is_drawn("page-palette", cx));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, _| {
+            let page = editor.workspace.page(notes).unwrap();
+            let block = &page.blocks[1];
+            assert_eq!(block.kind, BlockKind::DatabaseView { database: books });
+            let database_view = &editor.workspace.database(books).unwrap().views()[0];
+            assert_eq!(block.views[0].name, database_view.name);
+            assert_ne!(block.views[0].id, database_view.id);
+            // No new database, and no "Tags" column added to "Books".
+            assert_eq!(editor.workspace.root_documents().len(), 2);
+            assert_eq!(
+                editor
+                    .workspace
+                    .database(books)
+                    .unwrap()
+                    .source()
+                    .properties()
+                    .len(),
+                1
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn a_block_whose_database_is_in_the_trash_offers_to_restore_it(cx: &mut TestAppContext) {
+        let (mut workspace, notes, books) = notes_with_books(1);
+        workspace.move_to_trash(books).unwrap();
+        let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        cx.run_until_parked();
+        assert!(is_drawn("inline-database-missing-1", cx));
+        click("inline-database-restore-1", cx);
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, _| {
+            assert!(!editor.workspace.is_in_trash(books));
+        });
+        assert!(is_drawn("inline-database-1", cx));
+        assert!(!is_drawn("inline-database-missing-1", cx));
+    }
+
+    #[gpui::test]
+    fn a_block_whose_database_was_deleted_says_so(cx: &mut TestAppContext) {
+        let (mut workspace, notes, books) = notes_with_books(1);
+        workspace.move_to_trash(books).unwrap();
+        workspace.empty_trash();
+        let (_, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        cx.run_until_parked();
+        assert!(is_drawn("inline-database-missing-1", cx));
+        assert!(!is_drawn("inline-database-restore-1", cx));
     }
 
     #[gpui::test]
