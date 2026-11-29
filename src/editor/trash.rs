@@ -32,6 +32,8 @@ pub(super) enum Confirmation {
         /// The copy goes right after this page.
         target: DocumentId,
     },
+    /// The "×" of an import's progress: stopping it leaves it all out.
+    CancelImport,
 }
 
 impl Editor {
@@ -42,6 +44,9 @@ impl Editor {
     /// if it was trashed: its bar offers to restore it.
     pub(super) fn move_page_to_trash(&mut self, page_id: DocumentId, cx: &mut Context<Self>) {
         self.page_menu = None;
+        if self.refuses_for_import(page_id) {
+            return cx.notify();
+        }
         self.start_undo_step(EditKind::Other);
         let Some(trashed) = self.workspace.move_to_trash(page_id) else {
             return cx.notify();
@@ -78,6 +83,7 @@ impl Editor {
             Confirmation::Duplicate { source, target } => {
                 self.copy_page_now(source, target, true, cx);
             }
+            Confirmation::CancelImport => self.cancel_import(cx),
             Confirmation::EmptyTrash => {
                 // The open page may be about to disappear: leave it first.
                 if self.workspace.is_in_trash(self.history.current_page()) {
@@ -443,6 +449,11 @@ impl Editor {
                     "Every page in the Bin is deleted with its sub-pages. {undo_keys} can still bring them back until you quit Atelier."
                 ),
             ),
+            Confirmation::CancelImport => (
+                "Stop the import?".to_string(),
+                "Nothing of it is added to the workspace. You can import the files again later."
+                    .to_string(),
+            ),
             Confirmation::Duplicate { source, .. } => {
                 let title = self
                     .workspace
@@ -456,6 +467,7 @@ impl Editor {
             }
         };
         let is_duplicate = matches!(confirmation, Confirmation::Duplicate { .. });
+        let is_cancel_import = confirmation == Confirmation::CancelImport;
         let button = |id: &'static str, label: &'static str| {
             div()
                 .id(id)
@@ -511,11 +523,20 @@ impl Editor {
                                 .justify_end()
                                 .gap(px(8.))
                                 .child(
-                                    button("cancel-confirmation", "Cancel")
-                                        .hover(|style| style.bg(theme::hover()))
-                                        .on_click(cx.listener(|editor, _, _, cx| {
+                                    button(
+                                        "cancel-confirmation",
+                                        if is_cancel_import {
+                                            "Keep importing"
+                                        } else {
+                                            "Cancel"
+                                        },
+                                    )
+                                    .hover(|style| style.bg(theme::hover()))
+                                    .on_click(cx.listener(
+                                        |editor, _, _, cx| {
                                             editor.cancel_confirmation(cx);
-                                        })),
+                                        },
+                                    )),
                                 )
                                 .when(is_duplicate, |buttons| {
                                     buttons.child(
@@ -534,6 +555,13 @@ impl Editor {
                                 .child(if is_duplicate {
                                     button("duplicate-everything", "Duplicate everything")
                                         .bg(theme::accent())
+                                        .text_color(theme::surface())
+                                        .on_click(cx.listener(|editor, _, _, cx| {
+                                            editor.confirm(cx);
+                                        }))
+                                } else if is_cancel_import {
+                                    button("confirm-cancel-import", "Stop import")
+                                        .bg(theme::danger())
                                         .text_color(theme::surface())
                                         .on_click(cx.listener(|editor, _, _, cx| {
                                             editor.confirm(cx);

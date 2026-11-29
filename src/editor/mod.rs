@@ -81,6 +81,7 @@ mod gallery;
 mod hover_trail;
 mod icon_picker;
 mod image_blocks;
+mod import_screen;
 mod inline_database;
 mod inline_objects;
 mod link_editor;
@@ -637,6 +638,12 @@ pub struct Editor {
     trash_panel_open: bool,
     /// A deletion for good waiting for the user's yes, if any.
     confirmation: Option<Confirmation>,
+    /// The import running, if any (see `import_screen`).
+    import: Option<import_screen::ImportRun>,
+    /// The report of the last import, until the user dismisses it.
+    import_report: Option<atelier_core::ImportReport>,
+    /// Whether that report is open.
+    import_report_open: bool,
     /// The selected blocks with their children, computed once per frame and
     /// read while drawing the list (empty when no block is selected).
     selected_blocks: Range<usize>,
@@ -873,6 +880,9 @@ impl Editor {
             notice: None,
             trash_panel_open: false,
             confirmation: None,
+            import: None,
+            import_report: None,
+            import_report_open: false,
             selected_blocks: 0..0,
             slash_menu: None,
             mention_menu: None,
@@ -1966,6 +1976,9 @@ impl Editor {
     /// page; if no page is left at all, a new empty one.
     fn delete_page(&mut self, page_id: DocumentId, cx: &mut Context<Self>) {
         self.page_menu = None;
+        if self.refuses_for_import(page_id) {
+            return cx.notify();
+        }
         self.start_undo_step(EditKind::Other);
         let Some(deletion) = self.workspace.delete_page(page_id) else {
             return cx.notify();
@@ -4183,6 +4196,7 @@ impl Render for Editor {
             .children(self.render_sidebar_drag_label())
             .children(self.render_row_drag_label())
             .children(self.render_card_drag_label())
+            .children(self.render_import_report(cx))
             .children(self.render_confirmation(window_corners, cx));
         window_frame::frame(content, window)
     }

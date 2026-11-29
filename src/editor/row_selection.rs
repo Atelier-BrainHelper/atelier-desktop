@@ -136,6 +136,9 @@ impl Editor {
     /// one undo step. They can be restored from there.
     pub(super) fn delete_selected_rows(&mut self, cx: &mut Context<Self>) {
         let rows = self.selected_rows_in_order();
+        if rows.iter().any(|&row| self.refuses_for_import(row)) {
+            return cx.notify();
+        }
         self.selected_rows.clear();
         if rows.is_empty() {
             return cx.notify();

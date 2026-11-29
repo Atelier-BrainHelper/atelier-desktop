@@ -8,7 +8,7 @@
 //! `7:30 pm`, `17:45`), Enter to apply, Escape to close without changing
 //! it.
 
-use atelier_core::{TimeOfDay, WorkspaceSettings};
+use atelier_core::{ImportDestination, TimeOfDay, WorkspaceSettings};
 use gpui::{
     Context, CursorStyle, FontWeight, IntoElement, MouseButton, anchored, deferred, div,
     prelude::*, px,
@@ -191,8 +191,47 @@ impl Editor {
                         .text_size(px(12.))
                         .text_color(theme::text_muted())
                         .child(hint),
-                ),
+                )
+                .child(self.render_import_row(cx)),
         )
+    }
+
+    /// The "Import" section: a whole workspace exported from another app,
+    /// imported to the top level.
+    fn render_import_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .mt(px(12.))
+            .pt(px(12.))
+            .border_t_1()
+            .border_color(theme::border())
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .child(
+                div().child("Import").child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme::text_muted())
+                        .child("A workspace exported from Notion as HTML (.zip)"),
+                ),
+            )
+            .child(
+                div()
+                    .id("settings-import-workspace")
+                    .debug_selector(|| "settings-import-workspace".to_string())
+                    .px(px(8.))
+                    .py(px(4.))
+                    .rounded(px(4.))
+                    .bg(theme::hover())
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(|style| style.bg(theme::border()))
+                    .child("Import a Notion workspace…")
+                    .on_click(cx.listener(|editor, _, _, cx| {
+                        editor.close_settings(cx);
+                        editor.choose_import_files(ImportDestination::TopLevel, cx);
+                    })),
+            )
     }
 
     /// The "Paper colour" setting: its current name and one swatch per color.

@@ -168,6 +168,9 @@ impl Editor {
         place: PagePlace,
         cx: &mut Context<Self>,
     ) {
+        if self.refuses_for_import(page) {
+            return cx.notify();
+        }
         let moved = self.change_page_tree(|workspace| workspace.move_page(page, place), cx);
         if moved
             && let PagePlace::Inside(new_parent) = place

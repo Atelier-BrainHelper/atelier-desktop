@@ -495,6 +495,7 @@ impl Editor {
             .flex()
             .flex_col()
             .gap(px(6.))
+            .children(self.render_import_status(cx))
             .child(
                 div()
                     .h(px(18.))

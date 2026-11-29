@@ -14,7 +14,7 @@
 //!
 //! The look is the shared one of `menu`.
 
-use atelier_core::{Caret, DocumentId, DocumentKind};
+use atelier_core::{Caret, DocumentId, DocumentKind, ImportDestination};
 use gpui::{AnyElement, Context, Pixels, Point, prelude::*};
 
 use super::Editor;
@@ -151,7 +151,19 @@ impl Editor {
             editor.move_page_to_trash(page, cx);
         }));
 
+        let import_here = menu::button(
+            "page-menu-import",
+            "icons/folder-input.svg",
+            "Import from Notion…",
+            Shortcut::None,
+        )
+        .debug_selector(|| "page-menu-import".to_string())
+        .on_click(cx.listener(move |editor, _, _, cx| {
+            editor.close_page_menu(cx);
+            editor.choose_import_files(ImportDestination::Under(page), cx);
+        }));
         let copy = self.with_menu_hover(copy, ("page-menu", 0), cx);
+        let import_here = self.with_menu_hover(import_here, ("page-menu", 5), cx);
         let duplicate = self.with_menu_hover(duplicate, ("page-menu", 1), cx);
         let rename = self.with_menu_hover(rename, ("page-menu", 2), cx);
         let move_to = self.with_menu_hover(move_to, ("page-menu", 3), cx);
@@ -169,7 +181,8 @@ impl Editor {
                     .child(copy)
                     .child(duplicate)
                     .child(rename)
-                    .child(move_to),
+                    .child(move_to)
+                    .child(import_here),
             )
             .child(menu::separator())
             .child(menu::group().child(move_to_bin));
