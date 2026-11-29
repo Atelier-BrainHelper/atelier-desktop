@@ -17,6 +17,11 @@
 //!   the centre of the view, and opens it, ready for its title.
 //! - A click on the title renames the board in place; a click on its icon
 //!   opens the icon picker.
+//! - Shift+click adds a card to the selection, or takes it out; a click on
+//!   another card or on the canvas, or Escape, leaves the selection. A
+//!   right-click on a card selects it (or keeps the selection it belongs
+//!   to) and opens the cards' menu: "Collapse to page" (ADR 0028). Selecting
+//!   by dragging a rectangle comes later.
 //!
 //! The rules (where a card goes, what a move changes) are in the core; this
 //! file turns pixels into canvas points and back, and draws.
@@ -31,6 +36,7 @@ use gpui::{
 };
 
 use super::icon_picker::displayed_icon;
+use super::menu::{self, Shortcut};
 use super::text_field::TextField;
 use super::{Editor, displayed_title};
 use crate::theme;
@@ -149,6 +155,10 @@ pub(super) struct WhiteboardView {
     canvas_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// The title's field while the board is renamed.
     pub(super) title_field: Option<TextField>,
+    /// The selected cards' documents, in the order they were selected.
+    pub(super) selected_cards: Vec<DocumentId>,
+    /// Where the cards' menu is open, in the window, if it is.
+    card_menu: Option<Point<Pixels>>,
 }
 
 impl WhiteboardView {
@@ -159,6 +169,8 @@ impl WhiteboardView {
             press: None,
             canvas_bounds: Rc::default(),
             title_field: None,
+            selected_cards: Vec::new(),
+            card_menu: None,
         }
     }
 }
@@ -373,6 +385,23 @@ impl Editor {
             return self.open_document(document, cx);
         }
         if let Some(view) = &mut self.whiteboard {
+            view.card_menu = None;
+            if event.modifiers.shift {
+                // Shift+click selects; it never drags.
+                if let Some(index) = view
+                    .selected_cards
+                    .iter()
+                    .position(|&each| each == document)
+                {
+                    view.selected_cards.remove(index);
+                } else {
+                    view.selected_cards.push(document);
+                }
+                return cx.notify();
+            }
+            if !view.selected_cards.contains(&document) {
+                view.selected_cards.clear();
+            }
             view.press = Some(CardPress {
                 document,
                 pressed_at: event.position,
@@ -381,6 +410,81 @@ impl Editor {
             });
         }
         cx.notify();
+    }
+
+    /// A right-click on a card: selects it, unless it is already selected
+    /// with others, and opens the cards' menu at the pointer.
+    fn on_card_right_mouse_down(
+        &mut self,
+        document: DocumentId,
+        event: &MouseDownEvent,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_fields(cx);
+        if let Some(view) = &mut self.whiteboard {
+            if !view.selected_cards.contains(&document) {
+                view.selected_cards = vec![document];
+            }
+            view.press = None;
+            view.card_menu = Some(event.position);
+        }
+        cx.notify();
+    }
+
+    /// A press on the canvas, outside the cards: leaves the selection.
+    fn on_canvas_mouse_down(&mut self, cx: &mut Context<Self>) {
+        if self.clear_card_selection(cx) {
+            cx.notify();
+        }
+    }
+
+    /// Escape on a board: closes the cards' menu, or else leaves the
+    /// selection. Returns `false` when there was neither.
+    pub(super) fn escape_card_selection(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(view) = &mut self.whiteboard else {
+            return false;
+        };
+        if view.card_menu.take().is_some() {
+            cx.notify();
+            return true;
+        }
+        self.clear_card_selection(cx)
+    }
+
+    /// Leaves the cards' selection and closes their menu. Returns `false`
+    /// when no card was selected.
+    fn clear_card_selection(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(view) = &mut self.whiteboard else {
+            return false;
+        };
+        view.card_menu = None;
+        if view.selected_cards.is_empty() {
+            return false;
+        }
+        view.selected_cards.clear();
+        cx.notify();
+        true
+    }
+
+    /// "Collapse to page" on the selected cards (ADR 0028): their documents
+    /// go into a new page, whose card takes the first card's place, and the
+    /// new page opens, ready for its title. One undo step puts everything
+    /// back.
+    fn collapse_selected_cards_to_page(&mut self, cx: &mut Context<Self>) {
+        let Some(view) = &mut self.whiteboard else {
+            return;
+        };
+        let board = view.id;
+        let selected = std::mem::take(&mut view.selected_cards);
+        view.card_menu = None;
+        if selected.is_empty() {
+            return cx.notify();
+        }
+        self.start_whiteboard_undo_step(board);
+        match self.workspace.collapse_cards_to_page(board, &selected) {
+            Some(new_page) => self.open_document(new_page, cx),
+            None => cx.notify(),
+        }
     }
 
     /// The mouse moves over the canvas: a pressed card follows it, once it
@@ -454,6 +558,10 @@ impl Editor {
             .left_0()
             .size_full()
             .overflow_hidden()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|editor, _, _, cx| editor.on_canvas_mouse_down(cx)),
+            )
             .on_scroll(cx.listener(Self::on_whiteboard_scroll))
             .on_pinch(cx.listener(Self::on_whiteboard_pinch))
             .on_mouse_move(cx.listener(Self::on_whiteboard_mouse_move))
@@ -494,6 +602,7 @@ impl Editor {
                     .and_then(|press| press.dragged_to);
                 let corner = dragged_to.unwrap_or(card.position);
                 let card_start = card.position;
+                let is_selected = view.selected_cards.contains(&document);
                 let screen_corner = camera.to_view(corner);
                 let info = self.workspace.info(document);
                 let title =
@@ -513,7 +622,7 @@ impl Editor {
                     .rounded(px(theme::WHITEBOARD_CARD_RADIUS * zoom))
                     .bg(theme::surface())
                     .border_1()
-                    .border_color(if dragged_to.is_some() {
+                    .border_color(if dragged_to.is_some() || is_selected {
                         theme::whiteboard_card_dragged_outline()
                     } else {
                         theme::border()
@@ -537,10 +646,56 @@ impl Editor {
                             cx.stop_propagation();
                             editor.on_card_mouse_down(document, card_start, event, cx);
                         }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |editor, event: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            editor.on_card_right_mouse_down(document, event, cx);
+                        }),
                     );
+                // Selected cards are tinted like selected blocks.
+                let card_element = card_element.when(is_selected, |card| {
+                    card.child(div().absolute().inset_0().bg(theme::block_selection()))
+                });
                 Some(card_element.into_any_element())
             })
             .collect()
+    }
+
+    /// The cards' menu, at the pointer, while it is open.
+    pub(super) fn render_card_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let view = self.whiteboard.as_ref()?;
+        let position = view.card_menu?;
+        let title = match view.selected_cards.len() {
+            1 => "1 card".to_string(),
+            count => format!("{count} cards"),
+        };
+        let collapse = menu::button(
+            "card-menu-collapse-to-page",
+            "icons/folder-input.svg",
+            "Collapse to page",
+            Shortcut::None,
+        )
+        .debug_selector(|| "card-menu-collapse-to-page".to_string())
+        .on_click(cx.listener(|editor, _, window, cx| {
+            window.focus(&editor.focus_handle, cx);
+            editor.collapse_selected_cards_to_page(cx);
+        }));
+        let collapse = self.with_menu_hover(collapse, ("card-menu", 0), cx);
+        let panel = menu::panel("card-menu")
+            .debug_selector(|| "card-menu".to_string())
+            .child(self.popover_layers())
+            .on_mouse_down_out(cx.listener(|editor, _, _, cx| {
+                if let Some(view) = &mut editor.whiteboard
+                    && view.card_menu.take().is_some()
+                {
+                    cx.notify();
+                }
+            }))
+            .child(menu::title(title))
+            .child(menu::group().child(collapse));
+        Some(menu::at_position(position, menu::fade_in("card-menu-fade", panel)).into_any_element())
     }
 
     /// The board's icon and title, top left, under the top bar: a click
@@ -823,6 +978,53 @@ mod tests {
         (editor, cx, [notes, board, kyoto])
     }
 
+    /// Opens the board "Cities" with three cards, in this order: Kyoto,
+    /// Osaka, Nara, side by side.
+    fn open_cities(
+        cx: &mut TestAppContext,
+    ) -> (Entity<Editor>, &mut VisualTestContext, [DocumentId; 4]) {
+        let mut workspace = Workspace::new();
+        let notes = workspace.create_page("Notes");
+        let board = workspace.create_whiteboard("Cities");
+        let mut place = |title: &str, x: f32| {
+            workspace
+                .create_on_whiteboard(board, DocumentKind::Page, title, CanvasPoint::new(x, 0.))
+                .unwrap()
+        };
+        let cities = [
+            place("Kyoto", 0.),
+            place("Osaka", 300.),
+            place("Nara", 600.),
+        ];
+        let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        editor.update(cx, |editor, cx| editor.open_document(board, cx));
+        cx.run_until_parked();
+        (editor, cx, [board, cities[0], cities[1], cities[2]])
+    }
+
+    fn center_of_card(card_index: usize, cx: &mut VisualTestContext) -> Point<Pixels> {
+        cx.run_until_parked();
+        let selector: &'static str = match card_index {
+            0 => "whiteboard-card-0",
+            1 => "whiteboard-card-1",
+            _ => "whiteboard-card-2",
+        };
+        cx.debug_bounds(selector)
+            .expect("the card is drawn")
+            .center()
+    }
+
+    fn shift_click_card(card_index: usize, cx: &mut VisualTestContext) {
+        let center = center_of_card(card_index, cx);
+        cx.simulate_click(center, Modifiers::shift());
+    }
+
+    fn selected_cards(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> Vec<DocumentId> {
+        editor.read_with(cx, |editor, _| {
+            editor.whiteboard.as_ref().unwrap().selected_cards.clone()
+        })
+    }
+
     fn card_center(cx: &mut VisualTestContext) -> Point<Pixels> {
         cx.run_until_parked();
         cx.debug_bounds("whiteboard-card-0")
@@ -936,6 +1138,93 @@ mod tests {
         editor.read_with(cx, |editor, _| {
             assert_eq!(editor.history.current_document(), board);
         });
+    }
+
+    #[gpui::test]
+    fn shift_click_selects_cards_and_a_click_on_the_canvas_leaves_them(cx: &mut TestAppContext) {
+        let (editor, cx, [_, kyoto, _, nara]) = open_cities(cx);
+        shift_click_card(2, cx);
+        shift_click_card(0, cx);
+        assert_eq!(selected_cards(&editor, cx), [nara, kyoto]);
+        shift_click_card(2, cx);
+        assert_eq!(
+            selected_cards(&editor, cx),
+            [kyoto],
+            "Shift+click again unselects"
+        );
+
+        let canvas = cx.debug_bounds("whiteboard-canvas").unwrap();
+        cx.simulate_click(
+            canvas.bottom_right() - point(px(40.), px(120.)),
+            Modifiers::none(),
+        );
+        assert!(selected_cards(&editor, cx).is_empty());
+
+        shift_click_card(1, cx);
+        cx.simulate_keystrokes("escape");
+        assert!(selected_cards(&editor, cx).is_empty(), "Escape leaves them");
+    }
+
+    #[gpui::test]
+    fn collapse_to_page_puts_the_selected_cards_in_a_new_page(cx: &mut TestAppContext) {
+        let (editor, cx, [board, kyoto, osaka, nara]) = open_cities(cx);
+        shift_click_card(1, cx);
+        shift_click_card(2, cx);
+        let on_nara = center_of_card(2, cx);
+        cx.simulate_mouse_down(on_nara, MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(on_nara, MouseButton::Right, Modifiers::none());
+        assert_eq!(
+            selected_cards(&editor, cx),
+            [osaka, nara],
+            "the selection stays"
+        );
+        click("card-menu-collapse-to-page", cx);
+
+        let new_page = editor.read_with(cx, |editor, _| {
+            let new_page = editor.history.current_document();
+            assert!(!editor.shows_whiteboard(), "the new page opens");
+            assert_eq!(editor.caret, Caret::new(0, 0), "ready for its title");
+            assert_eq!(
+                editor.workspace.info(new_page).unwrap().children,
+                [osaka, nara]
+            );
+            let board_info = editor.workspace.info(board).unwrap();
+            assert_eq!(board_info.children, [kyoto, new_page]);
+            new_page
+        });
+
+        cx.simulate_keystrokes("secondary-z");
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(
+                editor.history.current_document(),
+                board,
+                "back on the board"
+            );
+            assert!(editor.workspace.info(new_page).is_none());
+            assert_eq!(
+                editor.workspace.info(board).unwrap().children,
+                [kyoto, osaka, nara]
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn a_right_click_on_an_unselected_card_selects_only_it(cx: &mut TestAppContext) {
+        let (editor, cx, [_, kyoto, osaka, _]) = open_cities(cx);
+        shift_click_card(1, cx);
+        assert_eq!(selected_cards(&editor, cx), [osaka]);
+        let on_kyoto = center_of_card(0, cx);
+        cx.simulate_mouse_down(on_kyoto, MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(on_kyoto, MouseButton::Right, Modifiers::none());
+        assert_eq!(selected_cards(&editor, cx), [kyoto]);
+        assert!(cx.debug_bounds("card-menu").is_some());
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("card-menu").is_none(),
+            "Escape closes the menu first"
+        );
+        assert_eq!(selected_cards(&editor, cx), [kyoto]);
     }
 
     #[gpui::test]

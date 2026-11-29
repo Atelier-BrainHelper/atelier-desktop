@@ -200,6 +200,24 @@ impl Editor {
         true
     }
 
+    /// "Collapse to page" on the selected blocks (ADR 0028): they go into a
+    /// new sub-page, which takes their place, and the new page opens,
+    /// ready for its title, as with `/page`. One undo step puts everything
+    /// back. Returns `false` when no block is selected (or the core refuses,
+    /// in a database).
+    pub(super) fn collapse_selected_blocks_to_page(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(group) = self.selected_group() else {
+            return false;
+        };
+        self.start_undo_step(EditKind::Other);
+        let page_id = self.shown_page;
+        let Some(new_page) = self.workspace.collapse_blocks_to_page(page_id, group) else {
+            return false;
+        };
+        self.open_document(new_page, cx);
+        true
+    }
+
     /// Tab or Shift+Tab while blocks are selected: nests their list items
     /// and toggles, or un-nests them all.
     /// The selection stays on the same blocks (their positions don't

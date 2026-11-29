@@ -9,7 +9,8 @@
 //!   where it fits, when the mouse rests on them (or with Right). "Font"
 //!   offers Sans serif, Serif and Mono (Lilex, the code's font: the text
 //!   keeps its styles, unlike a code block).
-//! - "Copy", "Paste", "Duplicate" and "Delete" act at once. On a single
+//! - "Copy", "Paste", "Duplicate", "Collapse to page" and "Delete" act at
+//!   once. On a single
 //!   sub-page, "Change icon" comes first and opens the app's icon picker.
 //!
 //! Opened from the handle, the menu sits left of the block; with no room
@@ -89,6 +90,9 @@ pub(super) enum BlockMenuEntry {
     Copy,
     Paste,
     Duplicate,
+    /// Puts the selected blocks in a new sub-page, which takes their place
+    /// (ADR 0028).
+    CollapseToPage,
     Delete,
     /// A block type of "Turn into".
     Kind(BlockKind),
@@ -104,10 +108,11 @@ impl BlockMenuEntry {
         BlockMenuEntry::Font,
     ];
     /// The second group of the main list.
-    const SECOND_GROUP: [BlockMenuEntry; 4] = [
+    const SECOND_GROUP: [BlockMenuEntry; 5] = [
         BlockMenuEntry::Copy,
         BlockMenuEntry::Paste,
         BlockMenuEntry::Duplicate,
+        BlockMenuEntry::CollapseToPage,
         BlockMenuEntry::Delete,
     ];
 
@@ -120,6 +125,7 @@ impl BlockMenuEntry {
             BlockMenuEntry::Copy => "Copy",
             BlockMenuEntry::Paste => "Paste",
             BlockMenuEntry::Duplicate => "Duplicate",
+            BlockMenuEntry::CollapseToPage => "Collapse to page",
             BlockMenuEntry::Delete => "Delete",
             BlockMenuEntry::Kind(kind) => kind.label(),
             BlockMenuEntry::FontChoice(font) => font.label(),
@@ -135,6 +141,7 @@ impl BlockMenuEntry {
             BlockMenuEntry::Copy => "icons/copy.svg",
             BlockMenuEntry::Paste => "icons/clipboard-paste.svg",
             BlockMenuEntry::Duplicate => "icons/copy-plus.svg",
+            BlockMenuEntry::CollapseToPage => "icons/folder-input.svg",
             BlockMenuEntry::Delete => "icons/trash-2.svg",
             BlockMenuEntry::Kind(kind) => kind_icon(kind),
         }
@@ -189,6 +196,7 @@ impl BlockMenuEntry {
             BlockMenuEntry::Copy => "block-menu-copy".to_string(),
             BlockMenuEntry::Paste => "block-menu-paste".to_string(),
             BlockMenuEntry::Duplicate => "block-menu-duplicate".to_string(),
+            BlockMenuEntry::CollapseToPage => "block-menu-collapse-to-page".to_string(),
             BlockMenuEntry::Delete => "block-menu-delete".to_string(),
             BlockMenuEntry::Kind(kind) => {
                 let index = turn_into_kinds().iter().position(|&each| each == kind);
@@ -611,6 +619,10 @@ impl Editor {
             BlockMenuEntry::Duplicate => {
                 self.close_block_menu(cx);
                 self.duplicate_blocks(cx);
+            }
+            BlockMenuEntry::CollapseToPage => {
+                self.close_block_menu(cx);
+                self.collapse_selected_blocks_to_page(cx);
             }
             BlockMenuEntry::Delete => {
                 self.close_block_menu(cx);
@@ -1192,6 +1204,46 @@ mod tests {
         editor.read_with(cx, |editor, _| {
             assert_eq!(editor.selected_group(), Some(3..5))
         });
+    }
+
+    #[gpui::test]
+    fn collapse_to_page_opens_a_new_page_holding_the_blocks(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(3, 0));
+        let page_id = editor.read_with(cx, |editor, _| editor.shown_page);
+        cx.simulate_keystrokes("shift-down");
+        let in_c = point_in_block(&editor, 4, 0., cx);
+        cx.simulate_mouse_down(in_c, MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(in_c, MouseButton::Right, Modifiers::none());
+        click("block-menu-collapse-to-page", cx);
+
+        let new_page = editor.read_with(cx, |editor, _| {
+            assert_ne!(editor.shown_page, page_id, "the new page opens");
+            assert_eq!(editor.caret, Caret::new(0, 0), "ready for its title");
+            assert_eq!(
+                editor.workspace.info(editor.shown_page).unwrap().parent,
+                Some(page_id)
+            );
+            editor.shown_page
+        });
+        assert_eq!(texts(&editor, cx), ["", "b", "c"]);
+        editor.read_with(cx, |editor, _| {
+            let page = editor.workspace.page(page_id).unwrap();
+            assert_eq!(page.blocks.len(), 4);
+            assert_eq!(page.blocks[3].kind.linked_page(), Some(new_page));
+        });
+    }
+
+    #[gpui::test]
+    fn one_undo_puts_back_the_collapsed_blocks(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(4, 0));
+        let page_id = editor.read_with(cx, |editor, _| editor.shown_page);
+        click_handle(&editor, 1, cx);
+        click("block-menu-collapse-to-page", cx);
+        cx.simulate_keystrokes("secondary-z");
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.shown_page, page_id, "back on the page");
+        });
+        assert_eq!(texts(&editor, cx), ["T", "a", "a1", "b", "c"]);
     }
 
     #[gpui::test]

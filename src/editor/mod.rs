@@ -1726,12 +1726,17 @@ impl Editor {
             || self.leave_sidebar_keyboard(cx)
             || self.cancel_block_drag(cx)
             || self.escape_open_block_menu(cx)
+            || self.escape_card_selection(cx)
             || self.close_text_menu_popup(cx)
             || self.finish_marquee(cx)
             || self.cancel_confirmation(cx)
             || self.close_trash_panel(cx)
             || self.clear_row_selection(cx)
         {
+            return;
+        }
+        // The rest acts on the page, hidden under a board.
+        if self.shows_whiteboard() && !self.keys_go_to_page() {
             return;
         }
         // Escape undoes one thing at a time: a menu, then the selected
@@ -4225,7 +4230,13 @@ impl Render for Editor {
             .on_action(Self::page_action(cx, Self::select_to_block_end))
             .on_action(Self::page_action(cx, Self::select_all))
             .on_action(Self::page_action(cx, Self::enter))
-            .on_action(Self::page_action(cx, Self::escape))
+            // Escape also reaches a whiteboard: it leaves its cards'
+            // selection.
+            .on_action(cx.listener(|editor, action: &Escape, window, cx| {
+                if editor.keys_go_to_page() || editor.shows_whiteboard() {
+                    editor.escape(action, window, cx);
+                }
+            }))
             .on_action(Self::page_action(cx, Self::insert_line_break))
             .on_action(Self::page_action(cx, Self::copy))
             .on_action(Self::page_action(cx, Self::cut))
@@ -4425,6 +4436,7 @@ impl Render for Editor {
             .children(self.render_marquee())
             .children(self.render_block_menu(window, cx))
             .children(self.render_page_menu(cx))
+            .children(self.render_card_menu(cx))
             .children(self.render_page_palette(window, cx))
             .children(self.render_text_menu(window, cx))
             .children(self.render_link_editor(cx))
