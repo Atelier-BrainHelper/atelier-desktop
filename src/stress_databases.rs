@@ -237,30 +237,40 @@ fn add_tasks_database(
     let views = workspace
         .edit_database(tasks, |database, _| {
             let table = database.views()[0].id;
-            let board = database.add_view(
+            let board = database.views_mut().add_view(
                 "Board",
                 ViewLayout::Board {
                     group_by: Some(properties.status),
                 },
             );
-            let gallery = database.add_view("Gallery", ViewLayout::Gallery);
-            let filtered = database.add_view("Urgent plans", ViewLayout::Table);
-            database.add_filter(
+            let gallery = database
+                .views_mut()
+                .add_view("Gallery", ViewLayout::Gallery);
+            let filtered = database
+                .views_mut()
+                .add_view("Urgent plans", ViewLayout::Table);
+            database.views_mut().add_filter(
                 filtered,
                 Filter {
                     property: properties.priority,
                     condition: FilterCondition::IsAnyOf(priorities[..2].to_vec()),
                 },
             )?;
-            database.add_filter(
+            database.views_mut().add_filter(
                 filtered,
                 Filter {
                     property: properties.notes,
                     condition: FilterCondition::TextContains("plan".to_string()),
                 },
             )?;
-            database.set_sort(filtered, properties.due, SortDirection::Ascending)?;
-            database.set_sort(filtered, properties.estimate, SortDirection::Descending)?;
+            database
+                .views_mut()
+                .set_sort(filtered, properties.due, SortDirection::Ascending)?;
+            database.views_mut().set_sort(
+                filtered,
+                properties.estimate,
+                SortDirection::Descending,
+            )?;
             Ok(vec![
                 ("table", table),
                 ("board", board),
@@ -282,7 +292,9 @@ fn put_view_first(
 ) {
     if let Some(&(_, view)) = views.iter().find(|(view_name, _)| *view_name == name) {
         workspace
-            .edit_database(database, |database, _| database.move_view(view, 0))
+            .edit_database(database, |database, _| {
+                database.views_mut().move_view(view, 0)
+            })
             .expect("the view exists");
     }
 }
@@ -477,7 +489,7 @@ fn add_inline_databases(workspace: &mut Workspace, random: &mut StressRandom) ->
         workspace
             .edit_database(database, |database, _| {
                 let first_view = database.views()[0].id;
-                database.set_view_layout(first_view, layout)
+                database.views_mut().set_view_layout(first_view, layout)
             })
             .expect("a task database can show any layout");
     }

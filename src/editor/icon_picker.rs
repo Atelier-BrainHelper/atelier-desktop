@@ -325,9 +325,11 @@ impl Editor {
                     database.source_mut().set_property_icon(property, icon)
                 })
             }
-            IconTarget::View(database, view) => self
-                .workspace
-                .edit_database(database, |database, _| database.set_view_icon(view, icon)),
+            IconTarget::View(database, view) => {
+                self.workspace.edit_database(database, |database, _| {
+                    database.views_mut().set_view_icon(view, icon)
+                })
+            }
         };
         if let Err(error) = result {
             self.show_notice(error.to_string());

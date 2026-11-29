@@ -54,6 +54,7 @@ impl Editor {
         };
         let view = self.shown_view(database_id, database);
         database
+            .source()
             .shown_properties(view)
             .map(|property| self.column_width_in(view, property))
             .collect()
@@ -113,7 +114,11 @@ impl Editor {
         if let Err(error) = self
             .workspace
             .edit_database(resize.database, |database, _| {
-                database.set_column_width(resize.view, resize.property, f32::from(resize.width))
+                database.views_mut().set_column_width(
+                    resize.view,
+                    resize.property,
+                    f32::from(resize.width),
+                )
             })
         {
             self.show_notice(error.to_string());

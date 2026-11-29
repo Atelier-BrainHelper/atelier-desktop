@@ -184,7 +184,7 @@ impl Editor {
         else {
             return self.render_board_without_group(database_id, cx);
         };
-        let shown_properties: Vec<&Property> = database.shown_properties(view).collect();
+        let shown_properties: Vec<&Property> = database.source().shown_properties(view).collect();
         let drop_target = self.card_drop_target(database_id);
         let column_elements: Vec<AnyElement> = columns
             .iter()
@@ -434,7 +434,9 @@ mod tests {
             let view = workspace.database(tasks).unwrap().views()[0].id;
             workspace
                 .edit_database(tasks, |database, _| {
-                    database.set_view_layout(view, ViewLayout::Board { group_by: None })
+                    database
+                        .views_mut()
+                        .set_view_layout(view, ViewLayout::Board { group_by: None })
                 })
                 .unwrap();
         }
@@ -556,7 +558,9 @@ mod tests {
         let view = workspace.database(notes).unwrap().views()[0].id;
         workspace
             .edit_database(notes, |database, _| {
-                database.set_view_layout(view, ViewLayout::Board { group_by: None })
+                database
+                    .views_mut()
+                    .set_view_layout(view, ViewLayout::Board { group_by: None })
             })
             .unwrap();
         let (_, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
@@ -578,7 +582,9 @@ mod tests {
         let view = workspace.database(tasks).unwrap().views()[0].id;
         workspace
             .edit_database(tasks, |database, _| {
-                database.set_view_layout(view, ViewLayout::Board { group_by: None })
+                database
+                    .views_mut()
+                    .set_view_layout(view, ViewLayout::Board { group_by: None })
             })
             .unwrap();
         let (_, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));

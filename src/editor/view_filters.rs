@@ -390,7 +390,9 @@ impl Editor {
         }
         self.start_undo_step(EditKind::Other);
         if let Err(error) = self.workspace.edit_database(database_id, |database, _| {
-            database.set_filter(view_id, position, typed_filter)
+            database
+                .views_mut()
+                .set_filter(view_id, position, typed_filter)
         }) {
             self.show_notice(error.to_string());
         }
@@ -447,7 +449,7 @@ impl Editor {
         self.commit_filter_value();
         self.start_undo_step(EditKind::Other);
         match self.workspace.edit_database(database_id, |database, _| {
-            database.add_filter(view, new_filter)
+            database.views_mut().add_filter(view, new_filter)
         }) {
             Ok(position) => self.open_view_filter_menu(database_id, position, cx),
             Err(error) => self.show_notice(error.to_string()),
@@ -500,7 +502,9 @@ impl Editor {
         if new_filter != filter {
             self.start_undo_step(EditKind::Other);
             if let Err(error) = self.workspace.edit_database(database_id, |database, _| {
-                database.set_filter(view_id, position, new_filter)
+                database
+                    .views_mut()
+                    .set_filter(view_id, position, new_filter)
             }) {
                 self.show_notice(error.to_string());
             }
@@ -537,7 +541,7 @@ impl Editor {
                     options.push(option);
                 }
             }
-            database.set_filter(view_id, position, filter)
+            database.views_mut().set_filter(view_id, position, filter)
         });
         if let Err(error) = result {
             self.show_notice(error.to_string());
@@ -556,7 +560,7 @@ impl Editor {
         let (database_id, view_id) = (menu.database, menu.view);
         self.start_undo_step(EditKind::Other);
         if let Err(error) = self.workspace.edit_database(database_id, |database, _| {
-            database.remove_filter(view_id, position)
+            database.views_mut().remove_filter(view_id, position)
         }) {
             self.show_notice(error.to_string());
         }

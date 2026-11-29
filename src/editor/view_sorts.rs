@@ -115,8 +115,8 @@ impl Editor {
         let result = self
             .workspace
             .edit_database(database_id, |database, _| match direction {
-                Some(direction) => database.set_sort(view, property, direction),
-                None => database.remove_sort(view, property),
+                Some(direction) => database.views_mut().set_sort(view, property, direction),
+                None => database.views_mut().remove_sort(view, property),
             });
         if let Err(error) = result {
             self.show_notice(error.to_string());

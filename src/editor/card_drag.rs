@@ -301,7 +301,9 @@ mod tests {
         let view = workspace.database(tasks).unwrap().views()[0].id;
         workspace
             .edit_database(tasks, |database, _| {
-                database.set_view_layout(view, ViewLayout::Board { group_by: None })
+                database
+                    .views_mut()
+                    .set_view_layout(view, ViewLayout::Board { group_by: None })
             })
             .unwrap();
         (workspace, tasks, status, rows)

@@ -228,7 +228,9 @@ impl Editor {
     fn add_view(&mut self, database_id: DocumentId, cx: &mut Context<Self>) {
         self.start_undo_step(EditKind::Other);
         match self.workspace.edit_database(database_id, |database, _| {
-            Ok(database.add_view(NEW_VIEW_NAME, ViewLayout::Table))
+            Ok(database
+                .views_mut()
+                .add_view(NEW_VIEW_NAME, ViewLayout::Table))
         }) {
             Ok(view_id) => self.show_view(database_id, view_id, cx),
             Err(error) => self.show_notice(error.to_string()),
@@ -275,7 +277,7 @@ impl Editor {
         let Some(database) = self.workspace.database(database_id) else {
             return;
         };
-        let values = database.values_for_new_row(
+        let values = database.source().values_for_new_row(
             self.shown_view(database_id, database),
             CalendarDate::today(),
         );
@@ -491,6 +493,7 @@ impl Editor {
         let shown_view = self.shown_view(database_id, database);
         let view_id = shown_view.id;
         let cells: Vec<AnyElement> = database
+            .source()
             .shown_properties(shown_view)
             .enumerate()
             .map(|(column_index, property)| {
@@ -646,6 +649,7 @@ impl Editor {
         let row_values = self.workspace.property_values(row_id);
         let shown_view = self.shown_view(database_id, database);
         let cells: Vec<AnyElement> = database
+            .source()
             .shown_properties(shown_view)
             .enumerate()
             .map(|(column_index, property)| {
@@ -1208,8 +1212,10 @@ mod tests {
         let first_view = workspace.database(books).unwrap().views()[0].id;
         let short_view = workspace
             .edit_database(books, |database, _| {
-                let short_view = database.add_view("Short", ViewLayout::Table);
-                database.set_property_hidden(short_view, author, true)?;
+                let short_view = database.views_mut().add_view("Short", ViewLayout::Table);
+                database
+                    .views_mut()
+                    .set_property_hidden(short_view, author, true)?;
                 Ok(short_view)
             })
             .unwrap();

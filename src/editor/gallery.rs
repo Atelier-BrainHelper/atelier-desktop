@@ -363,7 +363,7 @@ impl Editor {
             return div().into_any_element();
         };
         let view = self.shown_view(database_id, database);
-        let shown_properties: Vec<&Property> = database.shown_properties(view).collect();
+        let shown_properties: Vec<&Property> = database.source().shown_properties(view).collect();
         let card_rows = self.gallery_card_rows(database_id);
         let shows_covers = self.gallery_shows_covers(&card_rows);
         let cards = (first_card..first_card + card_count).map(|index| match card_rows.get(index) {
@@ -442,7 +442,7 @@ impl Editor {
             return div().into_any_element();
         };
         let view = self.shown_view(database_id, database);
-        let shown_properties: Vec<&Property> = database.shown_properties(view).collect();
+        let shown_properties: Vec<&Property> = database.source().shown_properties(view).collect();
         let card_rows = self.gallery_card_rows(database_id);
         let shows_covers = self.gallery_shows_covers(&card_rows);
         let cards: Vec<AnyElement> = card_rows
@@ -574,7 +574,9 @@ mod tests {
         let view = workspace.database(books).unwrap().views()[0].id;
         workspace
             .edit_database(books, |database, _| {
-                database.set_view_layout(view, ViewLayout::Gallery)
+                database
+                    .views_mut()
+                    .set_view_layout(view, ViewLayout::Gallery)
             })
             .unwrap();
         let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
@@ -599,7 +601,9 @@ mod tests {
         let view = workspace.database(books).unwrap().views()[0].id;
         workspace
             .edit_database(books, |database, _| {
-                database.set_view_layout(view, ViewLayout::Gallery)
+                database
+                    .views_mut()
+                    .set_view_layout(view, ViewLayout::Gallery)
             })
             .unwrap();
         (workspace, books)
@@ -664,7 +668,9 @@ mod tests {
         let view = workspace.database(books).unwrap().views()[0].id;
         workspace
             .edit_database(books, |database, _| {
-                database.set_view_layout(view, ViewLayout::Gallery)
+                database
+                    .views_mut()
+                    .set_view_layout(view, ViewLayout::Gallery)
             })
             .unwrap();
         let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
@@ -705,7 +711,9 @@ mod tests {
         let view = workspace.database(books).unwrap().views()[0].id;
         workspace
             .edit_database(books, |database, _| {
-                database.set_view_layout(view, ViewLayout::Gallery)
+                database
+                    .views_mut()
+                    .set_view_layout(view, ViewLayout::Gallery)
             })
             .unwrap();
         let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
@@ -752,7 +760,9 @@ mod tests {
         let view = workspace.database(books).unwrap().views()[0].id;
         workspace
             .edit_database(books, |database, _| {
-                database.set_view_layout(view, ViewLayout::Gallery)
+                database
+                    .views_mut()
+                    .set_view_layout(view, ViewLayout::Gallery)
             })
             .unwrap();
         let (_, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));

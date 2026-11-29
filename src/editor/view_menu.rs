@@ -166,7 +166,9 @@ impl Editor {
     ) {
         self.start_undo_step(EditKind::Other);
         if let Err(error) = self.workspace.edit_database(database_id, |database, _| {
-            database.set_board_group_by(view_id, Some(property))
+            database
+                .views_mut()
+                .set_board_group_by(view_id, Some(property))
         }) {
             self.show_notice(error.to_string());
         }
@@ -220,7 +222,7 @@ impl Editor {
         }
         self.start_undo_step(EditKind::Other);
         if let Err(error) = self.workspace.edit_database(menu.database, |database, _| {
-            database.rename_view(menu.view, new_name)
+            database.views_mut().rename_view(menu.view, new_name)
         }) {
             self.show_notice(error.to_string());
         }
@@ -251,10 +253,9 @@ impl Editor {
         self.close_view_tab_menu(cx);
         self.close_view_menu(cx);
         self.start_undo_step(EditKind::Other);
-        if let Err(error) = self
-            .workspace
-            .edit_database(database_id, |database, _| database.remove_view(view_id))
-        {
+        if let Err(error) = self.workspace.edit_database(database_id, |database, _| {
+            database.views_mut().remove_view(view_id)
+        }) {
             self.show_notice(error.to_string());
         }
         self.table_scroll_x.remove(&database_id);
@@ -282,7 +283,9 @@ impl Editor {
     ) {
         self.start_undo_step(EditKind::Other);
         if let Err(error) = self.workspace.edit_database(database_id, |database, _| {
-            database.set_property_hidden(view, property, hidden)
+            database
+                .views_mut()
+                .set_property_hidden(view, property, hidden)
         }) {
             self.show_notice(error.to_string());
         }
@@ -321,7 +324,7 @@ impl Editor {
         if !is_same_layout {
             self.start_undo_step(EditKind::Other);
             if let Err(error) = self.workspace.edit_database(database_id, |database, _| {
-                database.set_view_layout(view_id, layout)
+                database.views_mut().set_view_layout(view_id, layout)
             }) {
                 self.show_notice(error.to_string());
             }
