@@ -1730,6 +1730,7 @@ impl Editor {
         }
         if self.cancel_sidebar_drag(cx)
             || self.cancel_card_press(cx)
+            || self.finish_card_marquee(cx)
             || self.cancel_row_drag(cx)
             || self.cancel_card_drag(cx)
             || self.cancel_column_resize(cx)
@@ -2478,6 +2479,10 @@ impl Editor {
             self.update_card_press(event, cx);
             return;
         }
+        if self.has_card_marquee() {
+            self.update_card_marquee(event, cx);
+            return;
+        }
         if self.row_drag.is_some() {
             if button_is_held {
                 self.update_row_drag(event.position, cx);
@@ -2865,6 +2870,22 @@ impl Editor {
                             )
                         })
                         .when(self.is_dragged(item_index), |block| block.opacity(0.4))
+                        // Dragged page blocks would go inside this one.
+                        .when(self.is_page_block_drop_target(item_index), |block| {
+                            block.child(
+                                div()
+                                    .debug_selector(move || {
+                                        format!("block-drop-target-{item_index}")
+                                    })
+                                    .absolute()
+                                    .top(highlight_top)
+                                    .bottom_0()
+                                    .left(px(-theme::BLOCK_SELECTION_PADDING_LEFT))
+                                    .right_0()
+                                    .rounded(px(4.))
+                                    .bg(theme::page_block_drop_target()),
+                            )
+                        })
                         // A right-click opens the block menu.
                         .when(self.has_drag_handle(item_index), |block| {
                             block.on_mouse_down(
@@ -4226,8 +4247,18 @@ impl Render for Editor {
             .font_family(theme::UI_FONT_FAMILY)
             .key_context("Editor")
             .track_focus(&self.focus_handle)
-            .on_action(Self::page_action(cx, Self::backspace))
-            .on_action(Self::page_action(cx, Self::delete))
+            // Delete and Backspace also reach a whiteboard: they move its
+            // selected cards to the Bin.
+            .on_action(cx.listener(|editor, action: &Backspace, window, cx| {
+                if !editor.trash_selected_cards(cx) && editor.keys_go_to_page() {
+                    editor.backspace(action, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|editor, action: &Delete, window, cx| {
+                if !editor.trash_selected_cards(cx) && editor.keys_go_to_page() {
+                    editor.delete(action, window, cx);
+                }
+            }))
             .on_action(Self::page_action(cx, Self::delete_word_backward))
             .on_action(Self::page_action(cx, Self::delete_word_forward))
             .on_action(Self::page_action(cx, Self::delete_to_block_start))
@@ -4236,12 +4267,12 @@ impl Render for Editor {
             // Up, Down and Enter also reach a whiteboard: they drive its
             // cards' menu when the keyboard opened it.
             .on_action(cx.listener(|editor, action: &Up, window, cx| {
-                if !editor.move_card_menu_highlight(cx) && editor.keys_go_to_page() {
+                if !editor.move_card_menu_highlight(false, cx) && editor.keys_go_to_page() {
                     editor.up(action, window, cx);
                 }
             }))
             .on_action(cx.listener(|editor, action: &Down, window, cx| {
-                if !editor.move_card_menu_highlight(cx) && editor.keys_go_to_page() {
+                if !editor.move_card_menu_highlight(true, cx) && editor.keys_go_to_page() {
                     editor.down(action, window, cx);
                 }
             }))

@@ -31,7 +31,7 @@ use super::document_drop::DocumentDrop;
 const DRAG_START_DISTANCE: f32 = 4.;
 /// The share of a row, at its top and at its bottom, that means "next to
 /// it" rather than "inside it".
-const ROW_EDGE_SHARE: f32 = 0.25;
+pub(super) const ROW_EDGE_SHARE: f32 = 0.25;
 /// Distance from the top or bottom of the list where a drag scrolls it.
 const DRAG_SCROLL_EDGE: f32 = 32.;
 
@@ -134,7 +134,7 @@ impl Editor {
         }
         let dragged_page = drag.page;
         let drop = if over_sidebar {
-            self.sidebar_drop_at(dragged_page, position)
+            self.sidebar_drop_at(&[dragged_page], position)
                 .map(DocumentDrop::Tree)
         } else {
             self.open_document_drop_at(dragged_page, position)
@@ -186,10 +186,24 @@ impl Editor {
         place: PagePlace,
         cx: &mut Context<Self>,
     ) {
-        if self.refuses_for_import(page) {
+        self.move_documents_in_tree(&[page], place, cx);
+    }
+
+    /// Moves `documents`, side by side in this order, as one undo step (all
+    /// or nothing, see `Workspace::move_pages`), and unfolds a new parent.
+    pub(super) fn move_documents_in_tree(
+        &mut self,
+        documents: &[DocumentId],
+        place: PagePlace,
+        cx: &mut Context<Self>,
+    ) {
+        if documents.is_empty() {
+            return;
+        }
+        if documents.iter().any(|&page| self.refuses_for_import(page)) {
             return cx.notify();
         }
-        let moved = self.change_page_tree(|workspace| workspace.move_page(page, place), cx);
+        let moved = self.change_page_tree(|workspace| workspace.move_pages(documents, place), cx);
         if moved
             && let PagePlace::Inside(new_parent) = place
             && !self.expanded_in_sidebar.contains(&new_parent)
@@ -198,11 +212,12 @@ impl Editor {
         }
     }
 
-    /// Where `dragged_page` would land in the tree with the mouse at
-    /// `position`: `None` outside the rows, or where the core refuses it.
+    /// Where `dragged_pages` would land in the tree with the mouse at
+    /// `position`: `None` outside the rows, or where the core refuses one
+    /// of them.
     pub(super) fn sidebar_drop_at(
         &self,
-        dragged_page: DocumentId,
+        dragged_pages: &[DocumentId],
         position: Point<Pixels>,
     ) -> Option<PagePlace> {
         let rows = self.sidebar_row_bounds.borrow();
@@ -222,7 +237,7 @@ impl Editor {
             }
         };
         self.workspace
-            .can_move_page(dragged_page, place)
+            .can_move_pages(dragged_pages, place)
             .then_some(place)
     }
 
@@ -289,16 +304,16 @@ impl Editor {
     }
 
     /// The page dragged from the tree and the pointer, for its label.
-    pub(super) fn sidebar_drag_label_place(&self) -> Option<(DocumentId, Point<Pixels>)> {
+    pub(super) fn sidebar_drag_label_place(&self) -> Option<(Vec<DocumentId>, Point<Pixels>)> {
         let drag = self.sidebar_drag.as_ref().filter(|drag| drag.moved)?;
-        Some((drag.page, drag.position))
+        Some((vec![drag.page], drag.position))
     }
 
     // --- Drawing ------------------------------------------------------------
 
     /// Whether this row's page is the one carried (it fades).
     pub(super) fn is_dragged_in_sidebar(&self, page: DocumentId) -> bool {
-        self.carried_document() == Some(page)
+        self.carried_documents().contains(&page)
     }
 
     /// What this row shows about where the carried document would land.

@@ -489,6 +489,12 @@ pub fn sidebar_drop_target() -> Hsla {
     accent().opacity(0.18)
 }
 
+/// A page block of the open page that dragged page blocks would go
+/// inside: lit like a row of the tree.
+pub fn page_block_drop_target() -> Hsla {
+    sidebar_drop_target()
+}
+
 /// Outline of the sidebar row the keyboard acts on.
 pub fn sidebar_keyboard_outline() -> Hsla {
     accent().opacity(0.55)

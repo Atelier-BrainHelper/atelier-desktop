@@ -8,6 +8,8 @@
 //! - **Move to** (the page menu): choosing a page moves the menu's page
 //!   inside it, as its last sub-page; "Private" moves it to the top level.
 //!   Only the places the core allows are listed (`Workspace::can_move_page`).
+//!   "Move to" in a whiteboard's cards' menu moves every selected card's
+//!   document there, side by side (`Workspace::move_pages`).
 //! - **Data source** (`/` "Database – Inline", ADR 0023): "New data source"
 //!   makes a new database; choosing an existing database goes on to its
 //!   views.
@@ -45,6 +47,9 @@ pub(super) enum PalettePurpose {
     Search,
     /// Moves this page into the chosen one.
     MovePage(DocumentId),
+    /// Moves the documents of the cards selected on the shown whiteboard
+    /// into the chosen one (read from the board, not kept here).
+    MoveSelectedCards,
     /// Chooses where a new view block at `block_index` of the open page
     /// takes its data from: a new database, or an existing one.
     DataSource {
@@ -185,9 +190,12 @@ impl Editor {
     /// Whether "Move to" is open: the floating sidebar stays out while it
     /// is, since the palette opens over it.
     pub(super) fn is_moving_a_page_with_the_palette(&self) -> bool {
-        self.page_palette
-            .as_ref()
-            .is_some_and(|palette| matches!(palette.purpose, PalettePurpose::MovePage(_)))
+        self.page_palette.as_ref().is_some_and(|palette| {
+            matches!(
+                palette.purpose,
+                PalettePurpose::MovePage(_) | PalettePurpose::MoveSelectedCards
+            )
+        })
     }
 
     /// Cmd+K: the link field when there is text to link (see
@@ -226,6 +234,22 @@ impl Editor {
                     .filter(|&page| {
                         self.workspace
                             .can_move_page(moved_page, PagePlace::Inside(page))
+                    })
+                    .map(PaletteChoice::Page);
+                top_level.into_iter().chain(destinations).collect()
+            }
+            PalettePurpose::MoveSelectedCards => {
+                let moved = self.selected_cards_in_card_order();
+                let top_level_matches = TOP_LEVEL_NAME
+                    .to_lowercase()
+                    .starts_with(&query.to_lowercase());
+                let top_level = (top_level_matches
+                    && self.top_level_place_for_all(&moved).is_some())
+                .then_some(PaletteChoice::TopLevel);
+                let destinations = matching_pages()
+                    .filter(|&page| {
+                        self.workspace
+                            .can_move_pages(&moved, PagePlace::Inside(page))
                     })
                     .map(PaletteChoice::Page);
                 top_level.into_iter().chain(destinations).collect()
@@ -274,6 +298,14 @@ impl Editor {
         let last_top_level = *self.workspace.root_documents().last()?;
         let place = PagePlace::After(last_top_level);
         self.workspace.can_move_page(page, place).then_some(place)
+    }
+
+    /// The top level's place for `pages` together: after the last top-level
+    /// document, when they can all go there.
+    fn top_level_place_for_all(&self, pages: &[DocumentId]) -> Option<PagePlace> {
+        let last_top_level = *self.workspace.root_documents().last()?;
+        let place = PagePlace::After(last_top_level);
+        self.workspace.can_move_pages(pages, place).then_some(place)
     }
 
     /// Up and Down in the palette. Returns `false` when it isn't open.
@@ -342,6 +374,15 @@ impl Editor {
             (PalettePurpose::MovePage(moved_page), PaletteChoice::TopLevel) => {
                 if let Some(place) = self.top_level_place(moved_page) {
                     self.move_page_in_tree(moved_page, place, cx);
+                }
+            }
+            (PalettePurpose::MoveSelectedCards, PaletteChoice::Page(new_parent)) => {
+                self.move_selected_cards_to(PagePlace::Inside(new_parent), cx);
+            }
+            (PalettePurpose::MoveSelectedCards, PaletteChoice::TopLevel) => {
+                let moved = self.selected_cards_in_card_order();
+                if let Some(place) = self.top_level_place_for_all(&moved) {
+                    self.move_selected_cards_to(place, cx);
                 }
             }
             (PalettePurpose::DataSource { block_index }, PaletteChoice::NewDataSource) => {
@@ -437,6 +478,13 @@ impl Editor {
                     theme::MOVE_PALETTE_WIDTH,
                 )
             }
+            PalettePurpose::MoveSelectedCards => {
+                let title = match self.selected_cards_in_card_order().len() {
+                    1 => "Move 1 card to".to_string(),
+                    count => format!("Move {count} cards to"),
+                };
+                (Some(title), "Search a page", theme::MOVE_PALETTE_WIDTH)
+            }
         };
         let position = palette.position.unwrap_or_else(|| {
             let window_width = window.viewport_size().width;
@@ -461,7 +509,9 @@ impl Editor {
                     PalettePurpose::DataSource { .. } => "No databases found",
                     PalettePurpose::View { .. } => "No views found",
                     PalettePurpose::Search => "No results",
-                    PalettePurpose::MovePage(_) => "No pages found",
+                    PalettePurpose::MovePage(_) | PalettePurpose::MoveSelectedCards => {
+                        "No pages found"
+                    }
                 })
                 .into_any_element()
         } else {

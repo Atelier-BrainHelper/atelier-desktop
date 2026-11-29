@@ -3,10 +3,14 @@
 //!
 //! Three drags carry a document:
 //!
-//! - a page block (a sub-page, a sub-database or a sub-whiteboard) dragged
-//!   alone by its ⋮⋮ handle (`block_drag`);
-//! - a card dragged on a whiteboard (`whiteboard_view`);
+//! - page blocks (sub-pages, sub-databases or sub-whiteboards) dragged by
+//!   their ⋮⋮ handle, one or several, without other blocks (`block_drag`);
+//! - cards dragged on a whiteboard, one or the whole selection
+//!   (`whiteboard_view`);
 //! - a row of the sidebar's tree (`sidebar_drag`).
+//!
+//! Several documents carried together land side by side, in their order,
+//! only where every one of them can go (`Workspace::move_pages`).
 //!
 //! Over the sidebar, the first two leave the page or the board: the tree
 //! shows where the document would land (before, after or inside a row),
@@ -69,15 +73,20 @@ impl Editor {
     /// Whether a drag carries a document now: what lets the hidden sidebar
     /// open while the button is held.
     pub(super) fn carries_document(&self) -> bool {
-        self.carried_document().is_some()
+        !self.carried_documents().is_empty()
     }
 
-    /// The document being carried, once the mouse moved: from the tree, a
-    /// page block or a whiteboard's card.
-    pub(super) fn carried_document(&self) -> Option<DocumentId> {
-        self.sidebar_carried_document()
-            .or_else(|| self.block_drag_document())
-            .or_else(|| self.card_press_document())
+    /// The documents being carried, once the mouse moved: a row of the
+    /// tree, page blocks or a whiteboard's cards. Empty when none is.
+    pub(super) fn carried_documents(&self) -> Vec<DocumentId> {
+        if let Some(document) = self.sidebar_carried_document() {
+            return vec![document];
+        }
+        let from_page = self.block_drag_documents();
+        if !from_page.is_empty() {
+            return from_page;
+        }
+        self.card_press_documents()
     }
 
     /// Where the carried document would land in the tree, whatever drag
@@ -220,12 +229,17 @@ impl Editor {
     /// for a row of the tree, over the sidebar for a page block or a card
     /// (elsewhere, the block or the card itself shows the drag).
     pub(super) fn render_document_drag_label(&self) -> Option<AnyElement> {
-        let (document, position) = self
+        let (documents, position) = self
             .sidebar_drag_label_place()
             .or_else(|| self.block_drag_label_place())
             .or_else(|| self.card_press_label_place())?;
-        let info = self.workspace.info(document);
-        let title = displayed_title(info.map_or("", |info| info.title.as_str())).to_string();
+        let info = self.workspace.info(*documents.first()?);
+        let first_title = displayed_title(info.map_or("", |info| info.title.as_str()));
+        // Several documents: the first one's title, and how many others.
+        let title = match documents.len() {
+            1 => first_title.to_string(),
+            count => format!("{first_title} + {}", count - 1),
+        };
         Some(drag_label(
             Some(displayed_icon(info).into_any_element()),
             title,
@@ -698,5 +712,145 @@ mod tests {
             children(&editor, documents.home, cx),
             [documents.kyoto, documents.cities, documents.board]
         );
+    }
+
+    // --- Several documents at once ------------------------------------------
+
+    #[gpui::test]
+    fn several_page_blocks_dragged_onto_a_row_go_inside_it_in_one_undo_step(
+        cx: &mut TestAppContext,
+    ) {
+        let (editor, cx, documents) = home_and_archive(cx);
+        editor.update(cx, |editor, cx| editor.select_blocks(2, 4, cx));
+        let end = drag_block_to_row(&editor, 3, documents.archive, IN_THE_MIDDLE, cx);
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(
+                editor.tree_drop_place(),
+                Some(PagePlace::Inside(documents.archive))
+            );
+        });
+        assert!(is_drawn("drag-label", cx));
+        release(end, cx);
+        assert_eq!(
+            children(&editor, documents.archive, cx),
+            [documents.kyoto, documents.cities, documents.board],
+            "side by side, in the page's order"
+        );
+        assert_eq!(children(&editor, documents.home, cx), []);
+
+        cx.simulate_keystrokes("secondary-z");
+        assert_eq!(
+            children(&editor, documents.home, cx),
+            [documents.kyoto, documents.cities, documents.board]
+        );
+        assert_eq!(children(&editor, documents.archive, cx), []);
+    }
+
+    #[gpui::test]
+    fn several_page_blocks_go_nowhere_one_of_them_cannot_go(cx: &mut TestAppContext) {
+        let (editor, cx, documents) = home_and_archive(cx);
+        unfold(&editor, documents.home, cx);
+        editor.update(cx, |editor, cx| editor.select_blocks(2, 4, cx));
+        // Cities can't go inside itself, so none of them goes.
+        let end = drag_block_to_row(&editor, 2, documents.cities, IN_THE_MIDDLE, cx);
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.tree_drop_place(), None);
+        });
+        release(end, cx);
+        assert_eq!(
+            children(&editor, documents.home, cx),
+            [documents.kyoto, documents.cities, documents.board]
+        );
+    }
+
+    #[gpui::test]
+    fn the_selected_cards_dragged_onto_a_row_all_leave_the_board(cx: &mut TestAppContext) {
+        let (editor, cx, documents) = home_and_archive(cx);
+        let paris = open_board(&editor, &documents, cx);
+        let rome = editor.update(cx, |editor, cx| {
+            let rome = editor
+                .workspace
+                .create_on_whiteboard(
+                    documents.board,
+                    DocumentKind::Page,
+                    "Rome",
+                    CanvasPoint::new(400., 400.),
+                )
+                .unwrap();
+            cx.notify();
+            rome
+        });
+        cx.run_until_parked();
+        for card_index in ["whiteboard-card-0", "whiteboard-card-1"] {
+            let center = cx.debug_bounds(card_index).unwrap().center();
+            cx.simulate_click(center, Modifiers::shift());
+        }
+        let card = cx.debug_bounds("whiteboard-card-1").unwrap().center();
+        press(card, cx);
+        move_to(card + point(px(30.), px(0.)), cx);
+        let on_archive = point_on_row(&editor, documents.archive, IN_THE_MIDDLE, cx);
+        move_to(on_archive, cx);
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(
+                editor.tree_drop_place(),
+                Some(PagePlace::Inside(documents.archive))
+            );
+        });
+        release(on_archive, cx);
+        assert_eq!(children(&editor, documents.archive, cx), [paris, rome]);
+        assert_eq!(children(&editor, documents.board, cx), []);
+
+        cx.simulate_keystrokes("secondary-z");
+        assert_eq!(children(&editor, documents.board, cx), [paris, rome]);
+    }
+
+    // --- A page block into another page block -------------------------------
+
+    #[gpui::test]
+    fn a_page_block_dropped_on_the_middle_of_another_goes_inside_it(cx: &mut TestAppContext) {
+        let (editor, cx, documents) = home_and_archive(cx);
+        let handle = handle_of_block(&editor, 2, cx);
+        press(handle, cx);
+        move_to(handle + point(px(0.), px(20.)), cx);
+        let on_board = point_in_row(&editor, 4, IN_THE_MIDDLE, handle, 0., cx);
+        move_to(on_board, cx);
+        assert!(
+            is_drawn("block-drop-target-4", cx),
+            "the board's block lights up"
+        );
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.drop_line_depth(4), None, "no line between blocks");
+            assert_eq!(editor.drop_line_depth(5), None);
+        });
+        release(on_board, cx);
+        assert_eq!(children(&editor, documents.board, cx), [documents.kyoto]);
+        assert_eq!(
+            children(&editor, documents.home, cx),
+            [documents.cities, documents.board]
+        );
+
+        cx.simulate_keystrokes("secondary-z");
+        assert_eq!(
+            children(&editor, documents.home, cx),
+            [documents.kyoto, documents.cities, documents.board]
+        );
+    }
+
+    #[gpui::test]
+    fn the_top_of_a_page_block_still_drops_above_it(cx: &mut TestAppContext) {
+        let (editor, cx, documents) = home_and_archive(cx);
+        let handle = handle_of_block(&editor, 2, cx);
+        press(handle, cx);
+        move_to(handle + point(px(0.), px(20.)), cx);
+        let top_of_board = point_in_row(&editor, 4, IN_THE_TOP, handle, 0., cx);
+        move_to(top_of_board, cx);
+        assert!(!is_drawn("block-drop-target-4", cx));
+        release(top_of_board, cx);
+        assert_eq!(
+            children(&editor, documents.home, cx),
+            [documents.cities, documents.kyoto, documents.board],
+            "moved between the blocks"
+        );
+        assert_eq!(children(&editor, documents.board, cx), []);
     }
 }
