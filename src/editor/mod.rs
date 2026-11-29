@@ -127,9 +127,9 @@ use std::{
 };
 
 use atelier_core::{
-    AssetId, Block, BlockId, BlockKind, CalendarDate, Caret, DocumentId, DocumentKind, EditKind,
-    Page, PageCaret, PageCover, PageDeletion, PageIcon, SelectOptionId, TextMark, TextStyle,
-    ViewId, ViewsOwner, Workspace, blocks_from_markdown, decode_blocks, next_boundary,
+    AssetId, Block, BlockId, BlockKind, CalendarDate, Caret, CloseError, DocumentId, DocumentKind,
+    EditKind, Page, PageCaret, PageCover, PageDeletion, PageIcon, SelectOptionId, TextMark,
+    TextStyle, ViewId, ViewsOwner, Workspace, blocks_from_markdown, decode_blocks, next_boundary,
     next_word_end, previous_boundary, previous_word_start,
 };
 use gpui::{
@@ -1061,7 +1061,19 @@ impl Editor {
         file_blocks::forget_opened_files();
         // The editor goes right after: it keeps an empty workspace meanwhile.
         let workspace = std::mem::replace(&mut self.workspace, Workspace::new());
-        match workspace.close(CLOSING_TIME_LIMIT) {
+        // A save that fails gives the workspace back: tried once more (a
+        // busy disk), then reported. The changes stay in memory until the
+        // app is gone.
+        let mut closing = workspace.close(CLOSING_TIME_LIMIT);
+        if let Err(CloseError::NotSaved {
+            workspace: not_closed,
+            error,
+        }) = closing
+        {
+            log::warn!("closing: saving failed ({error}), trying again");
+            closing = not_closed.close(CLOSING_TIME_LIMIT);
+        }
+        match closing {
             Ok(tidy_up) if tidy_up.removed_assets > 0 || !tidy_up.finished => log::info!(
                 "closing: {} unused files deleted{}",
                 tidy_up.removed_assets,
@@ -1072,7 +1084,14 @@ impl Editor {
                 }
             ),
             Ok(_) => {}
-            Err(error) => log::error!("the workspace couldn't be closed cleanly: {error}"),
+            Err(CloseError::NotSaved {
+                workspace: not_closed,
+                error,
+            }) => {
+                log::error!("closing: the last changes couldn't be saved: {error}");
+                self.workspace = *not_closed;
+            }
+            Err(error) => log::error!("closing: {error}"),
         }
     }
 
