@@ -221,6 +221,7 @@ actions!(
         SelectBlockUp,
         SelectBlockDown,
         DuplicateBlocks,
+        OpenBlockMenu,
         MoveBlocksUp,
         MoveBlocksDown,
         ToggleBold,
@@ -309,6 +310,9 @@ pub fn bind_keys(cx: &mut App) {
         shortcut("shift-up", Box::new(SelectBlockUp)),
         shortcut("shift-down", Box::new(SelectBlockDown)),
         shortcut(&format!("{command_key}-d"), Box::new(DuplicateBlocks)),
+        // The block menu, while typing: Cmd+/ on a US keyboard, which the
+        // layout adapts to Cmd+: on a French AZERTY one.
+        shortcut(&format!("{command_key}-/"), Box::new(OpenBlockMenu)),
         // Text styles (Ctrl instead of Cmd outside macOS).
         shortcut(&format!("{command_key}-b"), Box::new(ToggleBold)),
         shortcut(&format!("{command_key}-i"), Box::new(ToggleItalic)),
@@ -4229,8 +4233,18 @@ impl Render for Editor {
             .on_action(Self::page_action(cx, Self::delete_to_block_start))
             .on_action(Self::page_action(cx, Self::left))
             .on_action(Self::page_action(cx, Self::right))
-            .on_action(Self::page_action(cx, Self::up))
-            .on_action(Self::page_action(cx, Self::down))
+            // Up, Down and Enter also reach a whiteboard: they drive its
+            // cards' menu when the keyboard opened it.
+            .on_action(cx.listener(|editor, action: &Up, window, cx| {
+                if !editor.move_card_menu_highlight(cx) && editor.keys_go_to_page() {
+                    editor.up(action, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|editor, action: &Down, window, cx| {
+                if !editor.move_card_menu_highlight(cx) && editor.keys_go_to_page() {
+                    editor.down(action, window, cx);
+                }
+            }))
             .on_action(Self::page_action(cx, Self::select_left))
             .on_action(Self::page_action(cx, Self::select_right))
             .on_action(Self::page_action(cx, Self::word_left))
@@ -4242,7 +4256,11 @@ impl Render for Editor {
             .on_action(Self::page_action(cx, Self::select_to_block_start))
             .on_action(Self::page_action(cx, Self::select_to_block_end))
             .on_action(Self::page_action(cx, Self::select_all))
-            .on_action(Self::page_action(cx, Self::enter))
+            .on_action(cx.listener(|editor, action: &Enter, window, cx| {
+                if !editor.pick_highlighted_card_menu_line(cx) && editor.keys_go_to_page() {
+                    editor.enter(action, window, cx);
+                }
+            }))
             // Escape also reaches a whiteboard: it leaves its cards'
             // selection.
             .on_action(cx.listener(|editor, action: &Escape, window, cx| {
@@ -4283,6 +4301,10 @@ impl Render for Editor {
                     }
                 },
             ))
+            // Reaches a whiteboard too: there it opens the cards' menu.
+            .on_action(cx.listener(|editor, _: &OpenBlockMenu, _, cx| {
+                editor.toggle_block_menu_from_keyboard(cx);
+            }))
             .on_action(Self::page_action(cx, |editor, _: &ToggleBold, _, cx| {
                 editor.toggle_text_style(TextStyle::Bold, cx);
             }))

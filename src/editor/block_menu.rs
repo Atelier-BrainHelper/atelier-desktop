@@ -18,8 +18,16 @@
 //! highlight, Right opens a sub-menu and Left closes it, Enter picks,
 //! Escape closes. What each action does is the core's job, called through
 //! the block selection's own functions.
+//!
+//! Cmd+/ (Cmd+: on a French keyboard, Ctrl+/ outside macOS) opens the menu
+//! without the mouse, placed as from the handle. While typing, it selects
+//! the cursor's block first and remembers where the cursor was: Escape, a
+//! second Cmd+/, "Turn into", "Font" and "Copy" then put the cursor (and
+//! the selected text) back, so typing goes on. On blocks already selected,
+//! it opens for all of them, and Escape keeps them selected, as with the
+//! mouse.
 
-use atelier_core::{BlockFont, BlockKind, DocumentId, EditKind};
+use atelier_core::{BlockFont, BlockKind, Caret, DocumentId, EditKind};
 use gpui::{
     AnyElement, Bounds, Context, MouseDownEvent, Pixels, Point, SharedString, Window, anchored,
     deferred, div, point, prelude::*, px, size,
@@ -42,6 +50,20 @@ pub(super) struct BlockMenu {
     submenu: Option<BlockSubmenu>,
     /// The highlighted line of the sub-menu, once the keyboard went into it.
     submenu_highlighted: Option<usize>,
+    /// Where the text cursor was when Cmd+/ opened the menu while typing:
+    /// closing the menu puts it back there. `None` when the menu was opened
+    /// on blocks already selected, which then stay selected.
+    return_to: Option<TextPlace>,
+}
+
+/// The text cursor and the other end of the selected text, kept while the
+/// block menu is open (see [`BlockMenu::return_to`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TextPlace {
+    caret: Caret,
+    /// The other end of the selected text, in the cursor's block (the
+    /// cursor's own offset when no text was selected).
+    selection_anchor: usize,
 }
 
 /// What the block menu was opened from.
@@ -51,6 +73,9 @@ enum BlockMenuAnchor {
     Handle(Point<Pixels>),
     /// A right-click, at this point of the window.
     Pointer(Point<Pixels>),
+    /// The keyboard (Cmd+/): the menu goes where a click on the first
+    /// selected block's handle would put it, worked out at each frame.
+    Keyboard,
 }
 
 /// The sub-menus of the block menu.
@@ -285,6 +310,9 @@ fn block_menu_origin(
     let width = px(theme::MENU_WIDTH);
     let margin = px(theme::MENU_WINDOW_MARGIN);
     let origin = match anchor {
+        // Turned into a handle's position before coming here; the corner
+        // of the window if that block isn't drawn.
+        BlockMenuAnchor::Keyboard => point(margin, margin),
         BlockMenuAnchor::Pointer(position) => position,
         BlockMenuAnchor::Handle(handle) => {
             let handle_left = handle.x - px(theme::DRAG_HANDLE_WIDTH / 2.);
@@ -373,6 +401,17 @@ impl Editor {
     }
 
     fn open_block_menu_from(&mut self, anchor: BlockMenuAnchor, cx: &mut Context<Self>) {
+        self.open_block_menu_returning(anchor, None, cx);
+    }
+
+    /// Opens the block menu for the selected blocks; closing it puts the
+    /// text cursor back at `return_to`, when given.
+    fn open_block_menu_returning(
+        &mut self,
+        anchor: BlockMenuAnchor,
+        return_to: Option<TextPlace>,
+        cx: &mut Context<Self>,
+    ) {
         if self.selected_group().is_none() {
             return;
         }
@@ -383,8 +422,72 @@ impl Editor {
             highlighted: 0,
             submenu: None,
             submenu_highlighted: None,
+            return_to,
         });
         cx.notify();
+    }
+
+    /// Cmd+/ (Cmd+: on a French keyboard): opens the block menu without the
+    /// mouse, or closes it when open. While typing, it selects the cursor's
+    /// block first and remembers where the cursor was; with blocks already
+    /// selected, it opens for all of them. On a whiteboard, it opens the
+    /// selected cards' menu instead. Does nothing in the title, in a field
+    /// or in the sidebar's tree.
+    pub(super) fn toggle_block_menu_from_keyboard(&mut self, cx: &mut Context<Self>) {
+        if self.block_menu.is_some() {
+            return self.close_block_menu_and_return(cx);
+        }
+        if self.shows_whiteboard() && !self.keys_go_to_page() {
+            return self.toggle_card_menu_from_keyboard(cx);
+        }
+        if self.has_focused_field() || self.sidebar_keyboard_target().is_some() {
+            return;
+        }
+        let return_to = if self.selected_group().is_some() {
+            None
+        } else {
+            let typing_place = TextPlace {
+                caret: self.caret,
+                selection_anchor: self.selection_anchor,
+            };
+            // The title can't be selected: nothing happens there.
+            self.select_caret_block(cx);
+            if self.selected_group().is_none() {
+                return;
+            }
+            self.mention_menu = None;
+            Some(typing_place)
+        };
+        self.open_block_menu_returning(BlockMenuAnchor::Keyboard, return_to, cx);
+    }
+
+    /// Where the middle of a block's ⋮⋮ handle is, in the window, from the
+    /// last frame: in the margin left of the block, level with its first
+    /// line. `None` when the block isn't drawn.
+    pub(super) fn block_handle_center(&self, block_index: usize) -> Option<Point<Pixels>> {
+        let row = self.block_list.bounds_for_item(block_index)?;
+        let block = self.page().blocks.get(block_index)?;
+        let column_width = px(theme::PAGE_WIDTH).min(row.size.width);
+        let column_left = row.left() + (row.size.width - column_width) / 2.;
+        let block_left =
+            column_left + px(theme::PAGE_SIDE_PADDING + theme::INDENT_WIDTH * block.depth as f32);
+        let metrics = theme::metrics(block.kind);
+        Some(point(
+            block_left - px(theme::DRAG_HANDLE_WIDTH / 2. + theme::DRAG_HANDLE_GAP),
+            row.top() + metrics.space_above + metrics.line_height / 2.,
+        ))
+    }
+
+    /// The menu's anchor, with the keyboard's turned into the position of
+    /// the first selected block's handle (left as it is when that block
+    /// isn't drawn).
+    fn resolved_block_menu_anchor(&self, anchor: BlockMenuAnchor) -> BlockMenuAnchor {
+        if anchor != BlockMenuAnchor::Keyboard {
+            return anchor;
+        }
+        self.selected_group()
+            .and_then(|group| self.block_handle_center(group.start))
+            .map_or(anchor, BlockMenuAnchor::Handle)
     }
 
     /// The sub-page the menu acts on, when the selection is exactly one
@@ -449,6 +552,37 @@ impl Editor {
         }
         cx.notify();
         true
+    }
+
+    /// Closes the block menu, and puts the text cursor back where it was
+    /// when Cmd+/ opened the menu while typing (the blocks otherwise stay
+    /// selected).
+    fn close_block_menu_and_return(&mut self, cx: &mut Context<Self>) {
+        let return_to = self.block_menu.as_ref().and_then(|menu| menu.return_to);
+        self.close_block_menu(cx);
+        if let Some(place) = return_to {
+            self.return_to_text(place, cx);
+        }
+    }
+
+    /// Puts the text cursor and the selected text back at `place`, which
+    /// leaves the block selection. Does nothing if the page changed so much
+    /// that `place` is no longer in it.
+    fn return_to_text(&mut self, place: TextPlace, cx: &mut Context<Self>) {
+        let still_fits = self
+            .page()
+            .blocks
+            .get(place.caret.block)
+            .is_some_and(|block| {
+                let text = &block.text;
+                text.is_char_boundary(place.caret.offset)
+                    && text.is_char_boundary(place.selection_anchor)
+            });
+        if !still_fits {
+            return;
+        }
+        self.set_caret(place.caret, cx);
+        self.selection_anchor = place.selection_anchor;
     }
 
     /// The search changed: the highlight goes back to the first line.
@@ -553,12 +687,13 @@ impl Editor {
         true
     }
 
-    /// Escape: closes the sub-menu the keyboard is in, or else the menu.
+    /// Escape: closes the sub-menu the keyboard is in, or else the menu
+    /// (putting the text cursor back when Cmd+/ opened it while typing).
     pub(super) fn escape_block_menu(&mut self, cx: &mut Context<Self>) {
         if self.switch_block_menu_page(false, cx) {
             return;
         }
-        self.close_block_menu(cx);
+        self.close_block_menu_and_return(cx);
     }
 
     // --- Mouse ----------------------------------------------------------------
@@ -586,8 +721,23 @@ impl Editor {
 
     // --- Actions --------------------------------------------------------------
 
-    /// Runs a line of the menu on the selected blocks.
+    /// Runs a line of the menu on the selected blocks. When Cmd+/ opened
+    /// the menu while typing, the actions that leave the block in place
+    /// ("Turn into", "Font", "Copy") put the text cursor back afterwards.
     fn run_block_menu_entry(&mut self, entry: BlockMenuEntry, cx: &mut Context<Self>) {
+        let return_to = self.block_menu.as_ref().and_then(|menu| menu.return_to);
+        self.run_block_menu_action(entry, cx);
+        let keeps_the_block = matches!(
+            entry,
+            BlockMenuEntry::Kind(_) | BlockMenuEntry::FontChoice(_) | BlockMenuEntry::Copy
+        );
+        if keeps_the_block && let Some(place) = return_to {
+            self.return_to_text(place, cx);
+        }
+    }
+
+    /// What a line of the menu does to the selected blocks.
+    fn run_block_menu_action(&mut self, entry: BlockMenuEntry, cx: &mut Context<Self>) {
         if let Some(submenu) = entry.submenu() {
             if let Some(menu) = &mut self.block_menu {
                 menu.submenu = Some(submenu);
@@ -598,9 +748,12 @@ impl Editor {
         match entry {
             BlockMenuEntry::ChangeIcon => {
                 let sub_page = self.selected_sub_page();
-                let position = self.block_menu.as_ref().map(|menu| match menu.anchor {
-                    BlockMenuAnchor::Handle(position) | BlockMenuAnchor::Pointer(position) => {
-                        position
+                let position = self.block_menu.as_ref().and_then(|menu| {
+                    match self.resolved_block_menu_anchor(menu.anchor) {
+                        BlockMenuAnchor::Handle(position) | BlockMenuAnchor::Pointer(position) => {
+                            Some(position)
+                        }
+                        BlockMenuAnchor::Keyboard => None,
                     }
                 });
                 self.close_block_menu(cx);
@@ -677,7 +830,8 @@ impl Editor {
             .selected_group()
             .and_then(|group| self.block_list.bounds_for_item(group.end - 1))
             .map(|bounds| bounds.bottom());
-        let origin = block_menu_origin(menu.anchor, block_bottom, window_width);
+        let anchor = self.resolved_block_menu_anchor(menu.anchor);
+        let origin = block_menu_origin(anchor, block_bottom, window_width);
         let query = self.block_menu_query();
         let entries = self.visible_block_menu_entries();
         let current_font = self.selection_font();
@@ -1503,6 +1657,176 @@ mod tests {
         assert_eq!(menu_state(&editor, cx), None);
         editor.read_with(cx, |editor, _| {
             assert_eq!(editor.selected_group(), Some(3..4))
+        });
+    }
+
+    // --- Cmd+/ (Cmd+: on a French keyboard) -------------------------------
+
+    /// T / "hello world" / b
+    const TYPING_PAGE: &[(BlockKind, &str, usize)] = &[
+        (BlockKind::Title, "T", 0),
+        (TEXT, "hello world", 0),
+        (TEXT, "b", 0),
+    ];
+
+    /// The text cursor and the other end of the selected text.
+    fn caret_and_anchor(
+        editor: &gpui::Entity<Editor>,
+        cx: &mut VisualTestContext,
+    ) -> (Caret, usize) {
+        editor.read_with(cx, |editor, _| (editor.caret, editor.selection_anchor))
+    }
+
+    #[gpui::test]
+    fn cmd_slash_while_typing_selects_the_block_and_opens_its_menu(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(3, 1));
+        cx.simulate_keystrokes("secondary-/");
+        assert_eq!(menu_state(&editor, cx), Some(None));
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.selected_group(), Some(3..4));
+        });
+    }
+
+    #[gpui::test]
+    fn the_keyboard_menu_opens_beside_its_block(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(3, 1));
+        let handle = handle_of_block(&editor, 3, cx);
+        cx.simulate_keystrokes("secondary-/");
+        cx.run_until_parked();
+        let menu = cx.debug_bounds("block-menu").expect("the menu is drawn");
+        let row = editor.read_with(cx, |editor, _| {
+            editor
+                .block_list
+                .bounds_for_item(3)
+                .expect("the row is drawn")
+        });
+        let window_width = cx.update(|window, _| window.viewport_size().width);
+        let from_the_handle = block_menu_origin(
+            BlockMenuAnchor::Handle(handle),
+            Some(row.bottom()),
+            window_width,
+        );
+        assert_eq!(
+            menu.left(),
+            from_the_handle.x,
+            "placed as from the handle, not in a corner"
+        );
+    }
+
+    #[gpui::test]
+    fn escape_puts_the_cursor_and_the_selected_text_back(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, TYPING_PAGE, Caret::new(1, 5));
+        cx.simulate_keystrokes("shift-left shift-left");
+        let before = caret_and_anchor(&editor, cx);
+        assert_eq!(before, (Caret::new(1, 3), 5), "\"lo\" is selected");
+        cx.simulate_keystrokes("secondary-/");
+        assert_eq!(menu_state(&editor, cx), Some(None));
+        cx.simulate_keystrokes("escape");
+        assert_eq!(menu_state(&editor, cx), None);
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.block_selection, None, "back to the text");
+        });
+        assert_eq!(caret_and_anchor(&editor, cx), before);
+    }
+
+    #[gpui::test]
+    fn escape_in_a_submenu_closes_only_the_submenu(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, TYPING_PAGE, Caret::new(1, 5));
+        cx.simulate_keystrokes("secondary-/ right");
+        assert_eq!(menu_state(&editor, cx), Some(Some(BlockSubmenu::TurnInto)));
+        cx.simulate_keystrokes("escape");
+        assert_eq!(menu_state(&editor, cx), Some(None));
+        cx.simulate_keystrokes("escape");
+        assert_eq!(menu_state(&editor, cx), None);
+        assert_eq!(caret_and_anchor(&editor, cx), (Caret::new(1, 5), 5));
+    }
+
+    #[gpui::test]
+    fn a_second_cmd_slash_closes_the_menu_and_puts_the_cursor_back(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, TYPING_PAGE, Caret::new(1, 5));
+        cx.simulate_keystrokes("secondary-/ secondary-/");
+        assert_eq!(menu_state(&editor, cx), None);
+        assert_eq!(caret_and_anchor(&editor, cx), (Caret::new(1, 5), 5));
+        cx.simulate_input("!");
+        assert_eq!(texts(&editor, cx)[1], "hello! world", "typing goes on");
+    }
+
+    #[gpui::test]
+    fn turn_into_from_the_keyboard_lets_typing_go_on(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, TYPING_PAGE, Caret::new(1, 11));
+        // "Turn into" is the first line: Enter opens it, Down then Enter
+        // picks the second type.
+        cx.simulate_keystrokes("secondary-/ enter down enter");
+        let second_kind = turn_into_kinds()[1];
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.page().blocks[1].kind, second_kind);
+            assert_eq!(editor.block_selection, None);
+        });
+        assert_eq!(menu_state(&editor, cx), None);
+        cx.simulate_input("!");
+        assert_eq!(texts(&editor, cx)[1], "hello world!");
+    }
+
+    #[gpui::test]
+    fn search_actions_works_from_the_keyboard(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, TYPING_PAGE, Caret::new(1, 0));
+        cx.simulate_keystrokes("secondary-/");
+        cx.simulate_input("heading 2");
+        cx.simulate_keystrokes("enter");
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.page().blocks[1].kind, BlockKind::Heading2);
+        });
+        assert_eq!(
+            texts(&editor, cx),
+            ["T", "hello world", "b"],
+            "the search typed nothing in the page"
+        );
+        assert_eq!(caret_and_anchor(&editor, cx), (Caret::new(1, 0), 0));
+    }
+
+    #[gpui::test]
+    fn delete_from_the_keyboard_deletes_the_cursor_block(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, TYPING_PAGE, Caret::new(1, 0));
+        cx.simulate_keystrokes("secondary-/");
+        cx.simulate_input("delete");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(texts(&editor, cx), ["T", "b"]);
+        assert_eq!(menu_state(&editor, cx), None);
+    }
+
+    #[gpui::test]
+    fn cmd_slash_on_selected_blocks_acts_on_all_of_them(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(3, 0));
+        cx.simulate_keystrokes("shift-down secondary-/");
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.selected_group(), Some(3..5), "the selection stays");
+        });
+        cx.simulate_input("heading 1");
+        cx.simulate_keystrokes("enter");
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.page().blocks[3].kind, BlockKind::Heading1);
+            assert_eq!(editor.page().blocks[4].kind, BlockKind::Heading1);
+        });
+    }
+
+    #[gpui::test]
+    fn escape_keeps_blocks_that_were_already_selected(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(3, 0));
+        cx.simulate_keystrokes("shift-down secondary-/ escape");
+        assert_eq!(menu_state(&editor, cx), None);
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.selected_group(), Some(3..5));
+        });
+    }
+
+    #[gpui::test]
+    fn cmd_slash_in_the_title_opens_nothing(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(0, 1));
+        cx.simulate_keystrokes("secondary-/");
+        assert_eq!(menu_state(&editor, cx), None);
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.block_selection, None);
+            assert_eq!(editor.caret, Caret::new(0, 1));
         });
     }
 }

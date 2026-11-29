@@ -17,7 +17,6 @@ use atelier_core::{
 use gpui::{Entity, Modifiers, Pixels, Point, TestAppContext, VisualTestContext, point, px};
 
 use super::Editor;
-use crate::theme;
 
 /// Opens an editor on a page made of `(type, text, depth)` blocks (the first
 /// one is the title), focused, with the app's shortcuts and the cursor at
@@ -118,20 +117,9 @@ pub(super) fn handle_of_block(
 ) -> Point<Pixels> {
     cx.run_until_parked();
     editor.read_with(cx, |editor, _| {
-        let row = editor
-            .block_list
-            .bounds_for_item(block_index)
-            .expect("the row is drawn in the test window");
-        let block = &editor.page().blocks[block_index];
-        let column_width = px(theme::PAGE_WIDTH).min(row.size.width);
-        let column_left = row.left() + (row.size.width - column_width) / 2.;
-        let block_left =
-            column_left + px(theme::PAGE_SIDE_PADDING + theme::INDENT_WIDTH * block.depth as f32);
-        let metrics = theme::metrics(block.kind);
-        point(
-            block_left - px(theme::DRAG_HANDLE_WIDTH / 2. + theme::DRAG_HANDLE_GAP),
-            row.top() + metrics.space_above + metrics.line_height / 2.,
-        )
+        editor
+            .block_handle_center(block_index)
+            .expect("the row is drawn in the test window")
     })
 }
 

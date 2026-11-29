@@ -25,6 +25,9 @@
 //!   right-click on a card selects it (or keeps the selection it belongs
 //!   to) and opens the cards' menu: "Collapse to page" (ADR 0028). Selecting
 //!   by dragging a rectangle comes later.
+//! - Cmd+/ (Cmd+: on a French keyboard) opens the cards' menu under the
+//!   last selected card, its line highlighted: Enter picks it, Escape
+//!   closes the menu and keeps the selection.
 //!
 //! The rules (where a card goes, what a move changes) are in the core; this
 //! file turns pixels into canvas points and back, and draws.
@@ -170,8 +173,19 @@ pub(super) struct WhiteboardView {
     pub(super) title_field: Option<TextField>,
     /// The selected cards' documents, in the order they were selected.
     pub(super) selected_cards: Vec<DocumentId>,
-    /// Where the cards' menu is open, in the window, if it is.
-    card_menu: Option<Point<Pixels>>,
+    /// The cards' menu, while it is open.
+    card_menu: Option<CardMenu>,
+}
+
+/// The menu of the selected cards, while it is open.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct CardMenu {
+    /// Where its top-left corner is, in the window.
+    position: Point<Pixels>,
+    /// Whether its line ("Collapse to page") is highlighted, so that Enter
+    /// picks it: from the start when the keyboard opened the menu, after
+    /// Up or Down when the mouse did.
+    is_highlighted: bool,
 }
 
 impl WhiteboardView {
@@ -448,7 +462,10 @@ impl Editor {
                 view.selected_cards = vec![document];
             }
             view.press = None;
-            view.card_menu = Some(event.position);
+            view.card_menu = Some(CardMenu {
+                position: event.position,
+                is_highlighted: false,
+            });
         }
         cx.notify();
     }
@@ -485,6 +502,86 @@ impl Editor {
         }
         view.selected_cards.clear();
         cx.notify();
+        true
+    }
+
+    /// Cmd+/ on a board: opens the selected cards' menu under the last
+    /// selected card, its line highlighted, or closes it when open. Does
+    /// nothing without a selected card.
+    pub(super) fn toggle_card_menu_from_keyboard(&mut self, cx: &mut Context<Self>) {
+        let Some(view) = &self.whiteboard else {
+            return;
+        };
+        if view.card_menu.is_some() {
+            if let Some(view) = &mut self.whiteboard {
+                view.card_menu = None;
+            }
+            return cx.notify();
+        }
+        let Some(position) = self.card_menu_position_under_selection() else {
+            return;
+        };
+        if let Some(view) = &mut self.whiteboard {
+            view.card_menu = Some(CardMenu {
+                position,
+                is_highlighted: true,
+            });
+        }
+        cx.notify();
+    }
+
+    /// Where the keyboard opens the cards' menu: under the last selected
+    /// card, at its left edge. `None` without a selected card on the board,
+    /// or before the canvas was drawn.
+    fn card_menu_position_under_selection(&self) -> Option<Point<Pixels>> {
+        let view = self.whiteboard.as_ref()?;
+        let last_selected = *view.selected_cards.last()?;
+        let board = self.workspace.whiteboard(view.id)?;
+        let card = board
+            .cards
+            .iter()
+            .find(|card| card.document() == Some(last_selected))?;
+        let canvas = view.canvas_bounds()?;
+        let corner = canvas.origin + view.camera.to_view(card.position);
+        let card_height = px(theme::WHITEBOARD_CARD_HEIGHT * view.camera.zoom);
+        Some(point(
+            corner.x,
+            corner.y + card_height + px(theme::SUBMENU_GAP),
+        ))
+    }
+
+    /// Up or Down while the cards' menu is open: highlights its line.
+    /// Returns `false` when the menu isn't open (or a field has the
+    /// keyboard).
+    pub(super) fn move_card_menu_highlight(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.has_focused_field() {
+            return false;
+        }
+        let Some(menu) = self
+            .whiteboard
+            .as_mut()
+            .and_then(|view| view.card_menu.as_mut())
+        else {
+            return false;
+        };
+        menu.is_highlighted = true;
+        cx.notify();
+        true
+    }
+
+    /// Enter while the cards' menu is open: picks its highlighted line.
+    /// Returns `false` when the menu isn't open (or a field has the
+    /// keyboard).
+    pub(super) fn pick_highlighted_card_menu_line(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.has_focused_field() {
+            return false;
+        }
+        let Some(menu) = self.whiteboard.as_ref().and_then(|view| view.card_menu) else {
+            return false;
+        };
+        if menu.is_highlighted {
+            self.collapse_selected_cards_to_page(cx);
+        }
         true
     }
 
@@ -781,7 +878,8 @@ impl Editor {
     /// The cards' menu, at the pointer, while it is open.
     pub(super) fn render_card_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let view = self.whiteboard.as_ref()?;
-        let position = view.card_menu?;
+        let card_menu = view.card_menu?;
+        let position = card_menu.position;
         let title = match view.selected_cards.len() {
             1 => "1 card".to_string(),
             count => format!("{count} cards"),
@@ -796,7 +894,8 @@ impl Editor {
         .on_click(cx.listener(|editor, _, window, cx| {
             window.focus(&editor.focus_handle, cx);
             editor.collapse_selected_cards_to_page(cx);
-        }));
+        }))
+        .when(card_menu.is_highlighted, |line| line.bg(theme::hover()));
         let collapse = self.with_menu_hover(collapse, ("card-menu", 0), cx);
         let panel = menu::panel("card-menu")
             .debug_selector(|| "card-menu".to_string())
@@ -1015,7 +1114,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::editor::test_support::{click, open_editor_on};
+    use crate::editor::test_support::{click, is_drawn, open_editor_on};
 
     fn view() -> Bounds<Pixels> {
         Bounds::new(point(px(100.), px(50.)), size(px(800.), px(600.)))
@@ -1511,6 +1610,76 @@ mod tests {
                 notes
             );
             assert!(editor.shows_whiteboard());
+        });
+    }
+
+    #[gpui::test]
+    fn cmd_slash_opens_the_cards_menu_and_enter_collapses_them(cx: &mut TestAppContext) {
+        let (editor, cx, [board, kyoto, osaka, nara]) = open_cities(cx);
+        shift_click_card(1, cx);
+        shift_click_card(2, cx);
+        cx.simulate_keystrokes("secondary-/");
+        cx.run_until_parked();
+        let menu = cx.debug_bounds("card-menu").expect("the cards' menu opens");
+        let nara_card = cx.debug_bounds("whiteboard-card-2").expect("drawn");
+        assert!(
+            menu.top() > nara_card.bottom(),
+            "under the last selected card"
+        );
+        cx.simulate_keystrokes("enter");
+        editor.read_with(cx, |editor, _| {
+            let new_page = editor.history.current_document();
+            assert_ne!(new_page, board, "the new page opens");
+            assert_eq!(
+                editor.workspace.info(new_page).unwrap().children,
+                [osaka, nara]
+            );
+            assert_eq!(
+                editor.workspace.info(board).unwrap().children,
+                [kyoto, new_page]
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn escape_closes_the_keyboard_cards_menu_and_keeps_the_selection(cx: &mut TestAppContext) {
+        let (editor, cx, [_, _, osaka, _]) = open_cities(cx);
+        shift_click_card(1, cx);
+        cx.simulate_keystrokes("secondary-/");
+        assert!(is_drawn("card-menu", cx));
+        cx.simulate_keystrokes("escape");
+        assert!(!is_drawn("card-menu", cx));
+        assert_eq!(selected_cards(&editor, cx), [osaka]);
+        cx.simulate_keystrokes("secondary-/ secondary-/");
+        assert!(!is_drawn("card-menu", cx), "a second Cmd+/ closes it");
+    }
+
+    #[gpui::test]
+    fn cmd_slash_without_selected_cards_opens_nothing(cx: &mut TestAppContext) {
+        let (editor, cx, [board, ..]) = open_cities(cx);
+        cx.simulate_keystrokes("secondary-/ enter");
+        assert!(!is_drawn("card-menu", cx));
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.history.current_document(), board);
+            assert!(editor.block_menu.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn enter_in_a_mouse_opened_cards_menu_waits_for_an_arrow(cx: &mut TestAppContext) {
+        let (editor, cx, [board, kyoto, ..]) = open_cities(cx);
+        let on_kyoto = center_of_card(0, cx);
+        cx.simulate_mouse_down(on_kyoto, MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(on_kyoto, MouseButton::Right, Modifiers::none());
+        cx.simulate_keystrokes("enter");
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.history.current_document(), board, "nothing picked");
+        });
+        cx.simulate_keystrokes("down enter");
+        editor.read_with(cx, |editor, _| {
+            let new_page = editor.history.current_document();
+            assert_ne!(new_page, board);
+            assert_eq!(editor.workspace.info(new_page).unwrap().children, [kyoto]);
         });
     }
 }
