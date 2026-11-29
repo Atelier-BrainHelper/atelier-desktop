@@ -269,6 +269,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_symbol_an_import_can_give_is_in_the_set() {
+        for name in atelier_core::IMPORT_SYMBOLS {
+            assert!(
+                PAGE_SYMBOLS.iter().any(|symbol| symbol.name == *name),
+                "the import gives “{name}”, which the app doesn't have"
+            );
+        }
+    }
+
+    #[test]
     fn symbols_have_unique_names_a_page_can_save() {
         let names: HashSet<&str> = PAGE_SYMBOLS.iter().map(|symbol| symbol.name).collect();
         assert_eq!(names.len(), PAGE_SYMBOLS.len());
