@@ -69,6 +69,9 @@ fn main() {
     // running; we will revisit this once there are several windows).
     gpui_platform::application()
         .with_assets(assets::Assets)
+        // Restoring a backup restarts the app (ADR 0032): on the same
+        // workspace, with the same options.
+        .with_restart_arguments(std::env::args_os().skip(1).collect())
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx: &mut App| {
             fonts::load_bundled_fonts(cx);
@@ -171,6 +174,7 @@ fn open_editor_window(workspace: Workspace, start_page: DocumentId, cx: &mut App
                     {
                         editor.use_preferences_file(preferences_file);
                     }
+                    editor.start_backups(cx);
                     if std::env::args().any(|arg| arg == "--typing-test") {
                         editor.start_typing_test(cx);
                     }

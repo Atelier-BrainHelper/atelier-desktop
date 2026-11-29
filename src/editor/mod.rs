@@ -65,6 +65,7 @@
 //! - `whiteboard_view`: a whiteboard shown in the window: its canvas, its
 //!   cards, its title and its toolbar (ADR 0025).
 
+mod backups;
 mod block_drag;
 mod block_flash;
 mod block_menu;
@@ -85,6 +86,7 @@ mod emoji_colors;
 mod equation_blocks;
 mod equation_editor;
 mod equation_render;
+mod export_screen;
 mod file_blocks;
 mod gallery;
 mod hover_trail;
@@ -673,6 +675,15 @@ pub struct Editor {
     confirmation: Option<Confirmation>,
     /// The import running, if any (see `import_screen`).
     import: Option<import_screen::ImportRun>,
+    /// The backups of the workspace, when it is saved in a file and the
+    /// app makes them (see `backups`).
+    backups: Option<backups::Backups>,
+    /// The window asking how to export, when open (see `export_screen`).
+    export_dialog: Option<export_screen::ExportDialog>,
+    /// The export running, if any.
+    export: Option<export_screen::ExportRun>,
+    /// What the last export wrote, until the user dismisses it.
+    export_report: Option<atelier_core::ExportReport>,
     /// The report of the last import, until the user dismisses it.
     import_report: Option<atelier_core::ImportReport>,
     /// Whether that report is open.
@@ -921,6 +932,10 @@ impl Editor {
             trash_panel_open: false,
             confirmation: None,
             import: None,
+            backups: None,
+            export_dialog: None,
+            export: None,
+            export_report: None,
             import_report: None,
             import_report_open: false,
             selected_blocks: 0..0,
@@ -1112,6 +1127,8 @@ impl Editor {
             }
             Err(error) => log::error!("closing: {error}"),
         }
+        // The workspace is closed: a confirmed restore can replace it.
+        self.restore_after_closing();
     }
 
     /// Saves every change now (after the timer, when changing page). If saving fails, the changes stay in memory and the next
@@ -4515,6 +4532,7 @@ impl Render for Editor {
             .children(self.render_row_drag_label())
             .children(self.render_card_drag_label())
             .children(self.render_import_report(cx))
+            .children(self.render_export_dialog(cx))
             .children(self.render_confirmation(window_corners, cx));
         window_frame::frame(content, window)
     }

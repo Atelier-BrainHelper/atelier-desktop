@@ -503,6 +503,7 @@ impl Editor {
             .flex_col()
             .gap(px(6.))
             .children(self.render_import_status(cx))
+            .children(self.render_export_status(cx))
             .child(
                 div()
                     .h(px(18.))

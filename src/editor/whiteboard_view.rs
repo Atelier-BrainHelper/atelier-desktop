@@ -238,12 +238,18 @@ struct CardMenu {
 enum CardMenuLine {
     CollapseToPage,
     MoveTo,
+    Export,
     MoveToBin,
 }
 
 impl CardMenuLine {
     /// Every line, from the top.
-    const ALL: [Self; 3] = [Self::CollapseToPage, Self::MoveTo, Self::MoveToBin];
+    const ALL: [Self; 4] = [
+        Self::CollapseToPage,
+        Self::MoveTo,
+        Self::Export,
+        Self::MoveToBin,
+    ];
 
     /// The line's place from the top, starting at 0.
     fn index(self) -> usize {
@@ -774,12 +780,26 @@ impl Editor {
         match menu.highlighted_line {
             Some(CardMenuLine::CollapseToPage) => self.collapse_selected_cards_to_page(cx),
             Some(CardMenuLine::MoveTo) => self.open_move_cards_palette(menu.position, cx),
+            Some(CardMenuLine::Export) => self.export_selected_cards(cx),
             Some(CardMenuLine::MoveToBin) => {
                 self.trash_selected_cards(cx);
             }
             None => {}
         }
         true
+    }
+
+    /// "Export…" on the selected cards (ADR 0032): their documents, with
+    /// what they hold.
+    fn export_selected_cards(&mut self, cx: &mut Context<Self>) {
+        let Some(view) = &mut self.whiteboard else {
+            return;
+        };
+        view.card_menu = None;
+        let documents = view.selected_cards.clone();
+        if !documents.is_empty() {
+            self.open_export_dialog_for_documents(documents, cx);
+        }
     }
 
     /// "Collapse to page" on the selected cards (ADR 0028): their documents
@@ -1237,6 +1257,18 @@ impl Editor {
         .when(is_highlighted(CardMenuLine::MoveTo), |line| {
             line.bg(theme::hover())
         });
+        let export = menu::button(
+            "card-menu-export",
+            "icons/folder-output.svg",
+            "Export…",
+            Shortcut::None,
+        )
+        .debug_selector(|| "card-menu-export".to_string())
+        .on_click(cx.listener(|editor, _, _, cx| editor.export_selected_cards(cx)))
+        .when(is_highlighted(CardMenuLine::Export), |line| {
+            line.bg(theme::hover())
+        });
+        let export = self.with_menu_hover(export, ("card-menu", CardMenuLine::Export.index()), cx);
         let bin_key = ("card-menu", CardMenuLine::MoveToBin.index());
         let move_to_bin = menu::destructive_button(
             "card-menu-move-to-bin",
@@ -1272,7 +1304,7 @@ impl Editor {
                 }
             }))
             .child(menu::title(title))
-            .child(menu::group().child(collapse).child(move_to))
+            .child(menu::group().child(collapse).child(move_to).child(export))
             .child(menu::separator())
             .child(menu::group().child(move_to_bin));
         Some(menu::at_position(position, menu::fade_in("card-menu-fade", panel)).into_any_element())

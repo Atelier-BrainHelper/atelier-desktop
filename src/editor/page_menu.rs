@@ -168,6 +168,18 @@ impl Editor {
             editor.close_page_menu(cx);
             editor.choose_import_files(ImportDestination::Under(page), cx);
         }));
+        let export = menu::button(
+            "page-menu-export",
+            "icons/folder-output.svg",
+            "Export…",
+            Shortcut::None,
+        )
+        .debug_selector(|| "page-menu-export".to_string())
+        .on_click(cx.listener(move |editor, _, _, cx| {
+            editor.close_page_menu(cx);
+            editor.open_export_dialog_for_document(page, cx);
+        }));
+        let export = self.with_menu_hover(export, ("page-menu", 6), cx);
         let copy = self.with_menu_hover(copy, ("page-menu", 0), cx);
         let import_here = self.with_menu_hover(import_here, ("page-menu", 5), cx);
         let duplicate = self.with_menu_hover(duplicate, ("page-menu", 1), cx);
@@ -188,7 +200,8 @@ impl Editor {
                     .child(duplicate)
                     .child(rename)
                     .child(move_to)
-                    .child(import_here),
+                    .child(import_here)
+                    .child(export),
             )
             .child(menu::separator())
             .child(menu::group().child(move_to_bin));

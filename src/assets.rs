@@ -128,6 +128,10 @@ const ICONS: &[(&str, &[u8])] = &[
         "icons/folder-input.svg",
         include_bytes!("../assets/icons/folder-input.svg"),
     ),
+    (
+        "icons/folder-output.svg",
+        include_bytes!("../assets/icons/folder-output.svg"),
+    ),
     ("icons/hash.svg", include_bytes!("../assets/icons/hash.svg")),
     (
         "icons/heading-1.svg",

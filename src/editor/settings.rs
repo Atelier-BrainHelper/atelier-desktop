@@ -221,7 +221,9 @@ impl Editor {
                         .text_color(theme::text_muted())
                         .child(hint),
                 )
-                .child(self.render_import_row(cx)),
+                .child(self.render_import_row(cx))
+                .child(self.render_export_row(cx))
+                .children(self.render_backups_rows(cx)),
         )
     }
 
@@ -261,6 +263,127 @@ impl Editor {
                         editor.choose_import_files(ImportDestination::TopLevel, cx);
                     })),
             )
+    }
+
+    /// The "Export" section: the whole workspace, as Markdown or HTML.
+    fn render_export_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .mt(px(12.))
+            .pt(px(12.))
+            .border_t_1()
+            .border_color(theme::border())
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .child(
+                div().child("Export").child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme::text_muted())
+                        .child("Every page as Markdown or HTML, readable without Atelier"),
+                ),
+            )
+            .child(
+                settings_button("settings-export-workspace", "Export workspace…").on_click(
+                    cx.listener(|editor, _, _, cx| {
+                        editor.close_settings(cx);
+                        editor.open_export_dialog_for_workspace(cx);
+                    }),
+                ),
+            )
+    }
+
+    /// The "Backups" section: when the last backup was made, "Back up
+    /// now", the latest backups with "Restore", a backup kept elsewhere,
+    /// and the folder. Nothing for a workspace that isn't saved in a file.
+    fn render_backups_rows(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let backups = self.backups.as_ref()?;
+        let summary = match backups.list.first() {
+            Some(newest) => format!(
+                "Encrypted, made every day and kept for 6 months. Latest: {}",
+                newest.made_at_text()
+            ),
+            None => "Encrypted, made every day and kept for 6 months. None yet".to_string(),
+        };
+        let latest = backups
+            .list
+            .iter()
+            .take(5)
+            .enumerate()
+            .map(|(index, backup)| {
+                let path = backup.path().to_path_buf();
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .text_size(px(12.))
+                    .child(
+                        div()
+                            .text_color(theme::text_muted())
+                            .child(super::backups::backup_label(backup)),
+                    )
+                    .child(
+                        settings_button(("settings-restore-backup", index), "Restore…").on_click(
+                            cx.listener(move |editor, _, _, cx| {
+                                editor.ask_to_restore(path.clone(), cx);
+                            }),
+                        ),
+                    )
+            });
+        let back_up_label = if self.is_backing_up() {
+            "Backing up…"
+        } else {
+            "Back up now"
+        };
+        Some(
+            div()
+                .mt(px(12.))
+                .pt(px(12.))
+                .border_t_1()
+                .border_color(theme::border())
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.))
+                        .child(
+                            div().child("Backups").child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(theme::text_muted())
+                                    .child(summary),
+                            ),
+                        )
+                        .child(
+                            settings_button("settings-back-up-now", back_up_label)
+                                .on_click(cx.listener(|editor, _, _, cx| editor.back_up_now(cx))),
+                        ),
+                )
+                .children(latest)
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(8.))
+                        .child(
+                            settings_button("settings-restore-file", "Restore from a file…")
+                                .on_click(cx.listener(|editor, _, _, cx| {
+                                    editor.choose_backup_file(cx);
+                                })),
+                        )
+                        .child(
+                            settings_button("settings-show-backups", "Show in Finder").on_click(
+                                cx.listener(|editor, _, _, cx| editor.show_backups_folder(cx)),
+                            ),
+                        ),
+                ),
+        )
     }
 
     /// The "Window buttons" setting (Linux): one choice per side.
@@ -347,6 +470,22 @@ impl Editor {
                     .children(swatches),
             )
     }
+}
+
+/// A small button of the Settings panel.
+fn settings_button(
+    id: impl Into<gpui::ElementId>,
+    label: &'static str,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .px(px(8.))
+        .py(px(4.))
+        .rounded(px(4.))
+        .bg(theme::hover())
+        .cursor(CursorStyle::PointingHand)
+        .hover(|style| style.bg(theme::border()))
+        .child(label)
 }
 
 #[cfg(test)]
