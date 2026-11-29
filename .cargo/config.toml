@@ -1,0 +1,12 @@
+# Cargo settings for this repository.
+
+[future-incompat-report]
+# GPUI pulls in two crates that a future Rust version will reject
+# (`proc-macro-error2`, through `stacksafe`, and `block`). We can't fix them
+# ourselves and they are already at their latest version, so Cargo's note
+# after every build is only noise. Our own code is still checked: the lints
+# of `scripts/check.sh` treat warnings as errors.
+#
+# Run `cargo report future-incompatibilities` to see the details, and remove
+# this setting when GPUI updates them.
+frequency = "never"

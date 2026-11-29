@@ -1,0 +1,267 @@
+//! Which workspace the app opens at launch, and where it lives on disk
+//! (ADR 0007 in the docs repository).
+//!
+//! - By default, the user's workspace, in the app's data folder:
+//!   `~/Library/Application Support/Atelier/workspaces/<id>/` on macOS. The
+//!   first launch creates it with the welcome pages; the next ones open it
+//!   again, with everything written since.
+//! - `--workspace <folder>`: the workspace in that folder (created if
+//!   needed). Useful to try things without touching one's real notes.
+//! - `--stress`, `--bench <n>` and `--stress-databases [n]` (see
+//!   `stress_databases`): generated workspaces, in memory only, so they
+//!   never mix with real notes.
+//!
+//! Workspaces on disk are encrypted. Their key is kept in the OS keychain,
+//! or, with `--insecure-dev-keys`, in a plain file of the workspace folder:
+//! **for scripts and automated tests only**, never for real notes.
+
+use std::path::{Path, PathBuf};
+
+use atelier_core::{
+    DocumentId, InsecureFileKeyVault, KeyVault, LockedFolder, MissingDatabase, OpenedFolder,
+    RecoveryPhrase, StoreError, SystemKeyVault, Workspace, open_workspace_folder,
+};
+
+use crate::sample;
+use crate::stress_databases::StressDatabases;
+
+/// What the app opens at launch.
+pub enum Startup {
+    /// A workspace, and the page to show first.
+    Ready(Box<Workspace>, DocumentId),
+    /// A new workspace: its recovery phrase must be shown once, then the
+    /// workspace.
+    ShowPhrase(Box<Workspace>, DocumentId, RecoveryPhrase),
+    /// The recovery phrase is needed: the key isn't on this computer, or
+    /// the keys file is missing.
+    AskPhrase(Box<LockedFolder>, Box<dyn KeyVault>),
+    /// The keys file is here but not the pages (`workspace.db`): put them
+    /// back, or start over.
+    DatabaseMissing(Box<MissingDatabase>, Box<dyn KeyVault>),
+    /// The folder holds another workspace's pages.
+    WrongDatabase(PathBuf),
+    /// The workspace is already open in another copy of the app.
+    AlreadyOpen,
+    /// The workspace could not be opened: what went wrong, for the user.
+    Failed(String),
+}
+
+/// Reads the command line and opens the workspace to show.
+pub fn open_from_args() -> Startup {
+    let all_args: Vec<String> = std::env::args().collect();
+    if let Some(stress) = StressDatabases::from_args(&all_args) {
+        let (workspace, start_page) = stress.build();
+        return Startup::Ready(Box::new(workspace), start_page);
+    }
+    let mut args = std::env::args().skip(1);
+    let mut workspace_folder = None;
+    let mut insecure_dev_keys = false;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--stress" => {
+                let (workspace, start_page) = sample::stress();
+                return Startup::Ready(Box::new(workspace), start_page);
+            }
+            "--bench" => {
+                let block_count = args
+                    .next()
+                    .and_then(|count| count.parse().ok())
+                    .unwrap_or(10_000);
+                let (workspace, start_page) = sample::bench(block_count);
+                return Startup::Ready(Box::new(workspace), start_page);
+            }
+            "--workspace" => workspace_folder = args.next().map(PathBuf::from),
+            "--insecure-dev-keys" => insecure_dev_keys = true,
+            _ => {}
+        }
+    }
+    let folder = match workspace_folder {
+        Some(folder) => folder,
+        None => match default_workspace_folder() {
+            Ok(folder) => folder,
+            Err(message) => return Startup::Failed(message),
+        },
+    };
+    let vault: Box<dyn KeyVault> = if insecure_dev_keys {
+        Box::new(InsecureFileKeyVault::new(folder.join("insecure-dev-keys")))
+    } else {
+        Box::new(SystemKeyVault)
+    };
+    open_folder(&folder, vault)
+}
+
+/// Opens the encrypted workspace in `folder` with the keys of `vault`.
+fn open_folder(folder: &Path, mut vault: Box<dyn KeyVault>) -> Startup {
+    let opened = match open_workspace_folder(folder, vault.as_mut()) {
+        Ok(opened) => opened,
+        Err(StoreError::AlreadyOpen(_)) => return Startup::AlreadyOpen,
+        Err(StoreError::WrongDatabase) => return Startup::WrongDatabase(folder.to_path_buf()),
+        Err(error) => return Startup::Failed(error.to_string()),
+    };
+    match opened {
+        OpenedFolder::Unlocked(workspace) => match ready_to_show(workspace) {
+            Ok((workspace, start_page)) => Startup::Ready(Box::new(workspace), start_page),
+            Err(message) => Startup::Failed(message),
+        },
+        OpenedFolder::Created { workspace, phrase } => match ready_to_show(workspace) {
+            Ok((workspace, start_page)) => {
+                Startup::ShowPhrase(Box::new(workspace), start_page, phrase)
+            }
+            Err(message) => Startup::Failed(message),
+        },
+        OpenedFolder::Locked(locked) => Startup::AskPhrase(Box::new(locked), vault),
+        OpenedFolder::DatabaseMissing(missing) => {
+            Startup::DatabaseMissing(Box::new(missing), vault)
+        }
+    }
+}
+
+/// Gets an opened workspace ready to show: a new, empty one receives the
+/// welcome pages (saved at once). Returns it with the page to show first,
+/// the first top-level page.
+pub fn ready_to_show(mut workspace: Workspace) -> Result<(Workspace, DocumentId), String> {
+    if workspace.document_count() == 0 {
+        sample::fill_welcome(&mut workspace);
+        workspace
+            .save_changes()
+            .map_err(|error| error.to_string())?;
+    }
+    // Nothing to tidy up here: images no page uses any more go when the app
+    // quits (`Workspace::close`, ADR 0022), so opening stays instant.
+    // The first top-level page that can be read: pages saved by an older
+    // prototype can't (ADR 0009), and the editor needs a page to show.
+    let top_level_pages = workspace.root_documents().to_vec();
+    if top_level_pages.is_empty() {
+        return Err("the workspace has no top-level page".to_string());
+    }
+    let start_page = top_level_pages
+        .into_iter()
+        .find(|&page_id| workspace.open_page(page_id).is_some());
+    match start_page {
+        Some(start_page) => Ok((workspace, start_page)),
+        None => {
+            let reason = workspace
+                .take_load_errors()
+                .first()
+                .map(|error| format!(": {error}"))
+                .unwrap_or_default();
+            Err(format!(
+                "none of the top-level pages of this workspace can be opened{reason}. \
+                 Pages saved by an older prototype of Atelier can't be read: create a new \
+                 workspace"
+            ))
+        }
+    }
+}
+
+/// The folder of the user's workspace: the one already in the app's data
+/// folder, or a new one (named after a fresh id) on first launch.
+fn default_workspace_folder() -> Result<PathBuf, String> {
+    let workspaces = app_data_folder()?.join("workspaces");
+    if let Ok(entries) = std::fs::read_dir(&workspaces) {
+        let mut existing: Vec<PathBuf> = entries
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .filter(|path| path.is_dir())
+            .collect();
+        // One workspace for now (choosing among several comes later): the
+        // oldest, as ids sort by creation time.
+        existing.sort();
+        if let Some(folder) = existing.into_iter().next() {
+            return Ok(folder);
+        }
+    }
+    Ok(workspaces.join(DocumentId::new().0.to_string()))
+}
+
+/// Where each OS expects an app to keep its data.
+pub(crate) fn app_data_folder() -> Result<PathBuf, String> {
+    let environment = |name: &str| std::env::var_os(name).map(PathBuf::from);
+    let folder = if cfg!(target_os = "macos") {
+        environment("HOME").map(|home| home.join("Library/Application Support/Atelier"))
+    } else if cfg!(target_os = "windows") {
+        environment("APPDATA").map(|app_data| app_data.join("Atelier"))
+    } else {
+        environment("XDG_DATA_HOME")
+            .or_else(|| environment("HOME").map(|home| home.join(".local/share")))
+            .map(|data| data.join("atelier"))
+    };
+    folder.ok_or_else(|| "the home folder could not be found".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_app_starts_on_the_first_page_that_can_be_read() {
+        let (workspace, pages) =
+            crate::editor::test_support::workspace_with_old_pages(&["Old", "Today"], &[0]);
+        let (_, start_page) = ready_to_show(workspace).expect("one page can be read");
+        assert_eq!(start_page, pages[1]);
+    }
+
+    #[test]
+    fn a_workspace_whose_pages_all_come_from_an_older_prototype_says_so() {
+        let (workspace, _) =
+            crate::editor::test_support::workspace_with_old_pages(&["Old", "Older"], &[0, 1]);
+        let Err(message) = ready_to_show(workspace) else {
+            panic!("no page can be read, so the workspace can't be shown");
+        };
+        assert!(message.contains("older prototype"), "{message}");
+    }
+
+    /// Keys kept in plain files of the test folder, so they survive between
+    /// two openings like the keychain would.
+    fn test_vault(root: &Path) -> Box<dyn KeyVault> {
+        Box::new(InsecureFileKeyVault::new(root.join("keys")))
+    }
+
+    #[test]
+    fn a_new_folder_shows_the_phrase_once_then_opens_directly() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("workspace");
+        let first_page = match open_folder(&folder, test_vault(root.path())) {
+            Startup::ShowPhrase(workspace, start_page, phrase) => {
+                assert!(workspace.document_count() > 1, "welcome pages");
+                assert!(!workspace.has_unsaved_changes(), "saved at once");
+                assert_eq!(phrase.words().len(), 24);
+                start_page
+            }
+            _ => panic!("a new workspace shows its phrase"),
+        };
+        match open_folder(&folder, test_vault(root.path())) {
+            Startup::Ready(workspace, start_page) => {
+                assert_eq!(start_page, first_page, "same pages, not new ones");
+                assert_eq!(workspace.validate(), Ok(()));
+            }
+            _ => panic!("this computer has the key now"),
+        }
+    }
+
+    #[test]
+    fn another_computer_asks_for_the_phrase() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("workspace");
+        assert!(matches!(
+            open_folder(&folder, test_vault(root.path())),
+            Startup::ShowPhrase(..)
+        ));
+        let other_computer = root.path().join("other computer");
+        assert!(matches!(
+            open_folder(&folder, test_vault(&other_computer)),
+            Startup::AskPhrase(..)
+        ));
+    }
+
+    #[test]
+    fn a_workspace_open_elsewhere_is_reported() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("workspace");
+        let first = open_folder(&folder, test_vault(root.path()));
+        assert!(matches!(first, Startup::ShowPhrase(..)));
+        assert!(matches!(
+            open_folder(&folder, test_vault(root.path())),
+            Startup::AlreadyOpen
+        ));
+    }
+}

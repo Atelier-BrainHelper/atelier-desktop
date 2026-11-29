@@ -1,0 +1,1337 @@
+//! The table of a database page (ADR 0008): the tabs of its views, a
+//! header with the properties, one line per row, and "+ New page" under
+//! them, drawn under the database's title.
+//!
+//! Each view shows the properties it doesn't hide. The editor remembers
+//! which view is shown for each database (`Editor::shown_views`); "+" after
+//! the tabs adds a view, "New" at the right adds a row.
+//!
+//! The view tabs, the header, each row and "+ New page" are items of the editor's
+//! scrolling list (see `ListItem`), right after the title block: only the
+//! rows on screen are built, so a database of thousands of rows scrolls as
+//! smoothly as a short one.
+//!
+//! Cells are edited in place (see `cell_editing`): click a text or number
+//! to type, a select to choose; a checkbox ticks at once. "+ New page" adds
+//! a row and edits its title right there; "New" at the top adds one and
+//! opens it. Left of each row, a ⋮⋮ handle drags it and a box selects it
+//! (see `row_selection`). The same cells are shown at the top of each row's page
+//! ([`Editor::render_page_properties`]). Clicking a column's header opens
+//! its menu, and "+" at the end of the header adds a column (see
+//! `property_menu`). The table scrolls sideways when it is wider than the
+//! window (`Editor::table_scroll_x`).
+//!
+//! Everything here is drawn for a given database (the open page, or later
+//! a database shown inside a page), never for "the open page" implicitly.
+
+use atelier_core::{
+    CalendarDate, Database, DocumentId, EditKind, OptionColor, Property, PropertyId, PropertyType,
+    PropertyValue, SelectOptionId, View, ViewId, ViewLayout, ViewsOwner,
+};
+use gpui::{
+    Anchor, AnyElement, Context, CursorStyle, Div, FontWeight, MouseButton, MouseDownEvent, Pixels,
+    SharedString, anchored, canvas, deferred, div, prelude::*, px, svg,
+};
+
+use super::icon_picker::chosen_icon;
+use super::{Editor, displayed_icon, displayed_title};
+use crate::theme;
+
+/// Height of the header and of each row.
+pub(super) const ROW_HEIGHT: f32 = 34.;
+
+/// Width of the gutter left of each row, holding its drag handle and its
+/// selection box.
+pub(super) const GUTTER_WIDTH: f32 = 48.;
+
+/// Side of the selection box left of a row, and of the header's.
+const ROW_BOX_SIZE: f32 = 16.;
+
+/// Used to give each cell its own element id (`row × MAX_COLUMNS + column`).
+const MAX_COLUMNS: usize = 1000;
+
+/// Element ids of the properties at the top of a row's page start here, far
+/// from the table's cells.
+const PAGE_PROPERTY_IDS: usize = usize::MAX / 2;
+
+/// Width of the property names at the top of a row's page.
+const PAGE_PROPERTY_NAME_WIDTH: f32 = 160.;
+
+/// The icon shown before a property's name, by type (a Lucide icon of
+/// `assets/icons/`). The `match` lists every type, with no `_`: a new type
+/// won't compile until it gets its icon.
+pub(super) fn property_icon_path(kind: &PropertyType) -> &'static str {
+    match kind {
+        PropertyType::Title => "icons/type.svg",
+        PropertyType::Text => "icons/align-left.svg",
+        PropertyType::Number { .. } => "icons/hash.svg",
+        PropertyType::Select { .. } => "icons/circle-chevron-down.svg",
+        PropertyType::MultiSelect { .. } => "icons/list.svg",
+        PropertyType::Status { .. } => "icons/circle-dot.svg",
+        PropertyType::Checkbox => "icons/square-check.svg",
+        PropertyType::Url => "icons/link.svg",
+        PropertyType::Email => "icons/at-sign.svg",
+        PropertyType::Phone => "icons/phone.svg",
+        PropertyType::CreatedTime => "icons/clock.svg",
+        PropertyType::LastEditedTime => "icons/history.svg",
+        PropertyType::Date => "icons/calendar.svg",
+    }
+}
+
+/// A property type's icon, in the muted color of the header.
+pub(super) fn property_icon(kind: &PropertyType) -> AnyElement {
+    ui_icon(property_icon_path(kind), PROPERTY_ICON_SIZE)
+        .text_color(theme::text_muted())
+        .into_any_element()
+}
+
+/// A property's icon: the one chosen for it, or else its type's icon.
+pub(super) fn property_icon_of(property: &Property, size: f32) -> AnyElement {
+    match property.icon.as_ref().and_then(chosen_icon) {
+        Some(icon) => div()
+            .flex_none()
+            .text_size(px(size))
+            .child(icon)
+            .into_any_element(),
+        None => ui_icon(property_icon_path(&property.kind), size)
+            .text_color(theme::text_muted())
+            .into_any_element(),
+    }
+}
+
+/// A view's icon: the one chosen for it, or else its layout's icon.
+pub(super) fn view_icon(view: &View, size: f32) -> AnyElement {
+    match view.icon.as_ref().and_then(chosen_icon) {
+        Some(icon) => div()
+            .flex_none()
+            .text_size(px(size))
+            .child(icon)
+            .into_any_element(),
+        None => ui_icon(layout_icon_path(view.layout), size)
+            .text_color(theme::text())
+            .into_any_element(),
+    }
+}
+
+/// Size of a property's icon, in the header and at the top of a row's page.
+const PROPERTY_ICON_SIZE: f32 = 15.;
+
+/// An icon of `assets/icons/`, at `size`, colored by `text_color` later.
+pub(super) fn ui_icon(icon_path: &'static str, size: f32) -> gpui::Svg {
+    svg().path(icon_path).size(px(size)).flex_none()
+}
+
+/// The icon of a view's tab, by layout.
+pub(super) fn layout_icon_path(layout: ViewLayout) -> &'static str {
+    match layout {
+        ViewLayout::Table => "icons/table.svg",
+        ViewLayout::Gallery => "icons/layout-grid.svg",
+        ViewLayout::Board { .. } => "icons/square-kanban.svg",
+    }
+}
+
+/// Height of the view tabs and of the buttons on their right.
+const VIEW_TAB_HEIGHT: f32 = 30.;
+
+/// Name of a view added with "+" after the tabs.
+const NEW_VIEW_NAME: &str = "Table";
+
+/// Width of the "+" column at the end of the header, which adds a property.
+const ADD_COLUMN_WIDTH: f32 = 40.;
+
+/// The full width of the table: its gutter, its shown columns and the "+"
+/// column. The editor uses it to stop the sideways scroll at the last
+/// column.
+pub(super) fn table_width(column_widths: impl IntoIterator<Item = Pixels>) -> Pixels {
+    column_widths
+        .into_iter()
+        .fold(px(GUTTER_WIDTH + ADD_COLUMN_WIDTH), |width, column| {
+            width + column
+        })
+}
+
+/// How wide a column is until it is resized, by type: short values get
+/// narrow columns.
+pub(super) fn default_column_width(kind: &PropertyType) -> Pixels {
+    match kind {
+        PropertyType::Title => px(280.),
+        PropertyType::Checkbox => px(100.),
+        PropertyType::Number { .. } => px(140.),
+        _ => px(200.),
+    }
+}
+
+/// The name and color of an option of a select, multi-select or status
+/// property, `None` if the property has no such option.
+pub(super) fn find_option(
+    kind: &PropertyType,
+    option_id: SelectOptionId,
+) -> Option<(&str, OptionColor)> {
+    match kind {
+        PropertyType::Select { options } | PropertyType::MultiSelect { options } => options
+            .iter()
+            .find(|option| option.id == option_id)
+            .map(|option| (option.name.as_str(), option.color)),
+        PropertyType::Status { options } => options
+            .iter()
+            .find(|status| status.option.id == option_id)
+            .map(|status| (status.option.name.as_str(), status.option.color)),
+        _ => None,
+    }
+}
+
+impl Editor {
+    /// The open database: the open page's id, if that page is a database.
+    pub(super) fn open_database_id(&self) -> Option<DocumentId> {
+        let page_id = self.shown_page;
+        self.workspace.database(page_id).map(|_| page_id)
+    }
+
+    /// The view shown for a database or a view block: the one chosen last,
+    /// or its first view if none was chosen or the chosen one was removed.
+    /// A view block shows its own views (ADR 0023); `database` is only used
+    /// if the block can't be found (its page isn't loaded).
+    pub(super) fn shown_view<'shown>(
+        &'shown self,
+        owner: ViewsOwner,
+        database: &'shown Database,
+    ) -> &'shown View {
+        let views = self.workspace.views(owner).unwrap_or(database.views());
+        self.shown_views
+            .get(&owner)
+            .and_then(|&view_id| views.iter().find(|view| view.id == view_id))
+            .or(views.first())
+            .unwrap_or(&database.views()[0])
+    }
+
+    /// A view of a database or of a view block, by its id.
+    pub(super) fn owner_view(&self, owner: ViewsOwner, view: ViewId) -> Option<&View> {
+        self.workspace
+            .views(owner)?
+            .iter()
+            .find(|candidate| candidate.id == view)
+    }
+
+    // --- Actions --------------------------------------------------------------
+
+    /// How far a database's table is scrolled sideways.
+    pub(super) fn table_scroll_x(&self, owner: ViewsOwner) -> Pixels {
+        self.table_scroll_x.get(&owner).copied().unwrap_or(px(0.))
+    }
+
+    /// Shows another view of a database, from its first column.
+    pub(super) fn show_view(&mut self, owner: ViewsOwner, view_id: ViewId, cx: &mut Context<Self>) {
+        self.close_fields(cx);
+        self.shown_views.insert(owner, view_id);
+        self.table_scroll_x.remove(&owner);
+        cx.notify();
+    }
+
+    /// "+" after the tabs: adds a table view showing every property, and
+    /// shows it.
+    fn add_view(&mut self, owner: ViewsOwner, cx: &mut Context<Self>) {
+        self.start_undo_step(EditKind::Other);
+        match self.workspace.edit_views(owner, |views| {
+            Ok(views.add_view(NEW_VIEW_NAME, ViewLayout::Table))
+        }) {
+            Ok(view_id) => self.show_view(owner, view_id, cx),
+            Err(error) => self.show_notice(error.to_string()),
+        }
+    }
+
+    /// "+ New page" under the rows: adds an empty row at the end and edits
+    /// its title right there, in the table (the page doesn't open).
+    fn add_table_row_in_place(&mut self, owner: ViewsOwner, cx: &mut Context<Self>) {
+        let database_id = owner.database();
+        self.close_fields(cx);
+        self.start_undo_step(EditKind::Other);
+        let Ok(row_id) = self.workspace.add_database_row(database_id, "") else {
+            return;
+        };
+        self.give_new_row_its_filter_values(owner, row_id);
+        let title = self
+            .workspace
+            .database(database_id)
+            .map(|database| database.source().title_property().id);
+        if let Some(title) = title {
+            self.start_cell_edit(row_id, title, cx);
+        }
+        cx.notify();
+    }
+
+    /// "New" right of the view tabs: adds an empty row at the end and opens
+    /// it, ready for its title.
+    pub(super) fn add_table_row(&mut self, owner: ViewsOwner, cx: &mut Context<Self>) {
+        let database_id = owner.database();
+        self.start_undo_step(EditKind::Other);
+        if let Ok(row_id) = self.workspace.add_database_row(database_id, "") {
+            self.give_new_row_its_filter_values(owner, row_id);
+            self.open_document(row_id, cx);
+        }
+    }
+
+    /// Gives a row just added the values the shown view's filters ask for
+    /// (see `Database::values_for_new_row`), so the view doesn't hide it
+    /// right away. Part of the row's undo step.
+    pub(super) fn give_new_row_its_filter_values(&mut self, owner: ViewsOwner, row_id: DocumentId) {
+        let database_id = owner.database();
+        let Some(database) = self.workspace.database(database_id) else {
+            return;
+        };
+        let values = database
+            .source()
+            .values_for_new_row(self.shown_view(owner, database), CalendarDate::today());
+        for (property, value) in values {
+            if let Err(error) = self.workspace.set_property_value(row_id, property, value) {
+                self.show_notice(error.to_string());
+            }
+        }
+    }
+
+    /// Ticks or unticks a checkbox cell.
+    fn toggle_checkbox_cell(
+        &mut self,
+        row_id: DocumentId,
+        property: &Property,
+        cx: &mut Context<Self>,
+    ) {
+        let is_checked = self
+            .workspace
+            .property_values(row_id)
+            .and_then(|values| values.entry(property.id))
+            .is_some_and(|entry| entry.value == PropertyValue::Checkbox(true));
+        self.start_undo_step(EditKind::Other);
+        if let Err(error) = self.workspace.set_property_value(
+            row_id,
+            property.id,
+            PropertyValue::Checkbox(!is_checked),
+        ) {
+            self.show_notice(error.to_string());
+        }
+        cx.notify();
+    }
+
+    // --- Drawing --------------------------------------------------------------
+
+    /// The tabs of a database's views (the shown one highlighted), "+" to
+    /// add a view, then, at the right, the settings button and "New", which
+    /// adds a row.
+    pub(super) fn render_view_tabs(&self, owner: ViewsOwner, cx: &mut Context<Self>) -> AnyElement {
+        let database_id = owner.database();
+        let Some(database) = self.workspace.database(database_id) else {
+            return div().into_any_element();
+        };
+        let shown_view = self.shown_view(owner, database);
+        let shown_view_id = shown_view.id;
+        // The view's filters and sorts, as chips under the tabs.
+        let mut setting_chips = self.render_filter_chips(owner, database, shown_view, cx);
+        setting_chips.extend(self.render_sort_chips(owner, database, shown_view, cx));
+        let tabs: Vec<AnyElement> = self
+            .workspace
+            .views(owner)
+            .unwrap_or(database.views())
+            .iter()
+            .enumerate()
+            .map(|(tab_index, view)| {
+                let view_id = view.id;
+                let is_shown = view_id == shown_view_id;
+                div()
+                    .id(("view-tab", tab_index))
+                    .debug_selector(move || format!("view-tab-{tab_index}"))
+                    .h(px(VIEW_TAB_HEIGHT))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(10.))
+                    .rounded(px(8.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme::text())
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(|style| style.bg(theme::hover()))
+                    .when(is_shown, |tab| tab.bg(theme::hover()))
+                    .child(view_icon(view, 16.))
+                    .child(
+                        div()
+                            .whitespace_nowrap()
+                            .child(SharedString::from(view.name.clone())),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |editor, event: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            window.focus(&editor.focus_handle, cx);
+                            editor.open_view_tab_menu(owner, view_id, event.position, cx);
+                        }),
+                    )
+                    .on_click(cx.listener(move |editor, _, window, cx| {
+                        window.focus(&editor.focus_handle, cx);
+                        editor.show_view(owner, view_id, cx);
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+        let add_view_button = square_button("add-view", "icons/plus.svg", 16.)
+            .debug_selector(|| "add-view".into())
+            .on_click(cx.listener(move |editor, _, window, cx| {
+                window.focus(&editor.focus_handle, cx);
+                editor.add_view(owner, cx);
+            }));
+        // Opens the view menu. The property menu opened from its "Edit
+        // properties" is drawn here too, in its place.
+        let property_menu_here = self
+            .property_menu
+            .as_ref()
+            .is_some_and(|menu| menu.owner == owner && menu.opened_from_view_menu);
+        let view_menu_here = self
+            .view_menu
+            .as_ref()
+            .is_some_and(|menu| menu.owner == owner);
+        let floating_menu = if property_menu_here {
+            Some(self.render_property_menu(cx))
+        } else if view_menu_here {
+            self.render_view_menu(cx)
+        } else {
+            None
+        };
+        let settings_button = square_button("view-settings", "icons/sliders-horizontal.svg", 18.)
+            .debug_selector(|| "view-settings".into())
+            .relative()
+            .when(floating_menu.is_some(), |button| button.bg(theme::hover()))
+            .on_click(cx.listener(move |editor, _, window, cx| {
+                window.focus(&editor.focus_handle, cx);
+                editor.toggle_view_menu(owner, cx);
+            }))
+            .children(floating_menu.map(|floating_menu| {
+                // The menu's right edge lines up with the button's.
+                div().absolute().top(px(VIEW_TAB_HEIGHT)).right_0().child(
+                    deferred(
+                        anchored()
+                            .anchor(Anchor::TopRight)
+                            .snap_to_window_with_margin(px(8.))
+                            .child(floating_menu),
+                    )
+                    .with_priority(1),
+                )
+            }));
+        let new_row_button = div()
+            .id("new-row-button")
+            .debug_selector(|| "new-row-button".into())
+            .h(px(VIEW_TAB_HEIGHT))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .pl(px(10.))
+            .pr(px(12.))
+            .rounded(px(8.))
+            .bg(theme::new_row_button())
+            .text_color(theme::new_row_button_text())
+            .font_weight(FontWeight::SEMIBOLD)
+            .cursor(CursorStyle::PointingHand)
+            .hover(|style| style.opacity(0.9))
+            .child(ui_icon("icons/plus.svg", 16.).text_color(theme::new_row_button_text()))
+            .child("New")
+            .on_click(cx.listener(move |editor, _, window, cx| {
+                window.focus(&editor.focus_handle, cx);
+                editor.add_table_row(owner, cx);
+            }));
+        let selected_count = self.selected_rows_in(database_id).len();
+        let bar = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.))
+            .text_size(px(14.))
+            .when(selected_count == 0, |bar| {
+                bar.children(tabs)
+                    .children(self.render_view_tab_menu(cx))
+                    .child(add_view_button)
+            })
+            .when(selected_count > 0, |bar| {
+                bar.child(self.render_selection_actions(selected_count, cx))
+            })
+            .child(div().flex_1())
+            .child(settings_button)
+            .child(div().w(px(8.)))
+            .child(new_row_button);
+        let chips_row = (!setting_chips.is_empty()).then(|| {
+            div()
+                .mt(px(8.))
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(6.))
+                .children(setting_chips)
+        });
+        div()
+            .mt(px(24.))
+            .flex()
+            .flex_col()
+            .child(bar)
+            .children(chips_row)
+            .into_any_element()
+    }
+
+    /// The header: one cell per shown property, its icon and its name (a
+    /// click opens the property's menu), then "+" to add a property.
+    pub(super) fn render_table_header(
+        &self,
+        owner: ViewsOwner,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let database_id = owner.database();
+        let Some(database) = self.workspace.database(database_id) else {
+            return div().into_any_element();
+        };
+        let menu = self.property_menu.as_ref();
+        let menu_on = |property: Option<PropertyId>| {
+            menu.is_some_and(|menu| {
+                menu.owner == owner && menu.property == property && !menu.opened_from_view_menu
+            })
+        };
+        let shown_view = self.shown_view(owner, database);
+        let view_id = shown_view.id;
+        let cells: Vec<AnyElement> = database
+            .source()
+            .shown_properties(shown_view)
+            .enumerate()
+            .map(|(column_index, property)| {
+                let property_id = property.id;
+                let has_menu = menu_on(Some(property_id));
+                let is_resized = self
+                    .column_resize
+                    .as_ref()
+                    .is_some_and(|resize| resize.is_on(property_id));
+                // The right edge: dragging it resizes the column.
+                let resize_edge = div()
+                    .id(("column-resize", column_index))
+                    .debug_selector(move || format!("column-resize-{column_index}"))
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right_0()
+                    .w(px(6.))
+                    .cursor(CursorStyle::ResizeLeftRight)
+                    .child(
+                        div()
+                            .ml_auto()
+                            .w(px(2.))
+                            .h_full()
+                            .when(is_resized, |line| line.bg(theme::accent()))
+                            .hover(|line| line.bg(theme::accent())),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |editor, event: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            window.focus(&editor.focus_handle, cx);
+                            editor.start_column_resize(owner, view_id, property_id, event, cx);
+                        }),
+                    );
+                table_cell(self.column_width_in(shown_view, property))
+                    .id(("header-cell", column_index))
+                    .relative()
+                    .debug_selector(move || format!("header-cell-{column_index}"))
+                    .gap(px(6.))
+                    .text_color(theme::text_muted())
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(|style| style.bg(theme::hover()))
+                    .when(has_menu, |cell| cell.bg(theme::hover()))
+                    .child(property_icon_of(property, PROPERTY_ICON_SIZE))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(property.name.clone()),
+                    )
+                    .on_click(cx.listener(move |editor, _, window, cx| {
+                        window.focus(&editor.focus_handle, cx);
+                        editor.open_property_menu(owner, property_id, cx);
+                    }))
+                    .when(has_menu, |cell| cell.child(self.render_menu_below(cx)))
+                    .child(resize_edge)
+                    .into_any_element()
+            })
+            .collect();
+        let has_new_property_menu = menu_on(None);
+        let add_column = div()
+            .id("add-property")
+            .relative()
+            .w(px(ADD_COLUMN_WIDTH))
+            .h(px(ROW_HEIGHT))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor(CursorStyle::PointingHand)
+            .hover(|style| style.bg(theme::hover()))
+            .child(ui_icon("icons/plus.svg", 18.).text_color(theme::text_muted()))
+            .on_click(cx.listener(move |editor, _, window, cx| {
+                window.focus(&editor.focus_handle, cx);
+                editor.open_new_property_menu(owner, cx);
+            }))
+            .when(has_new_property_menu, |cell| {
+                cell.child(self.render_menu_below(cx))
+            });
+        div()
+            .mt(px(8.))
+            .ml(px(-GUTTER_WIDTH))
+            .flex()
+            .flex_row()
+            .text_size(px(14.))
+            .font_weight(theme::UI_MEDIUM_WEIGHT)
+            .group("table-header")
+            .child(
+                div()
+                    .w(px(GUTTER_WIDTH))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .child(self.render_select_all_box(owner, cx)),
+            )
+            .child(
+                // Grows to the window's right edge, so its line runs under
+                // the whole width, as the rows' do.
+                div()
+                    .flex_1()
+                    .flex()
+                    .flex_row()
+                    .border_b_1()
+                    .border_color(theme::border())
+                    .children(cells)
+                    .child(add_column),
+            )
+            .into_any_element()
+    }
+
+    /// The property menu, floating under the header cell it belongs to.
+    fn render_menu_below(&self, cx: &mut Context<Self>) -> AnyElement {
+        // An absolute box at the cell's bottom-left: the anchor then sits
+        // there, wherever the cell's own layout would have put it (its
+        // content is centered vertically).
+        div()
+            .absolute()
+            .top(px(ROW_HEIGHT))
+            .left_0()
+            .child(
+                deferred(
+                    anchored()
+                        .snap_to_window_with_margin(px(8.))
+                        .child(self.render_property_menu(cx)),
+                )
+                .with_priority(1),
+            )
+            .into_any_element()
+    }
+
+    /// One row: a delete button in the gutter (shown on hover), then one
+    /// cell per property.
+    pub(super) fn render_table_row(
+        &self,
+        owner: ViewsOwner,
+        row_index: usize,
+        row_id: DocumentId,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let database_id = owner.database();
+        let Some(database) = self.workspace.database(database_id) else {
+            return div().into_any_element();
+        };
+        let row_values = self.workspace.property_values(row_id);
+        let shown_view = self.shown_view(owner, database);
+        let cells: Vec<AnyElement> = database
+            .source()
+            .shown_properties(shown_view)
+            .enumerate()
+            .map(|(column_index, property)| {
+                let value = row_values
+                    .and_then(|values| database.source().visible_value(values, property.id));
+                let cell_number = row_index * MAX_COLUMNS + column_index;
+                self.render_cell(
+                    table_cell(self.column_width_in(shown_view, property)),
+                    cell_number,
+                    row_id,
+                    property,
+                    value,
+                    cx,
+                )
+            })
+            .collect();
+
+        let is_selected = self.is_row_selected(row_id);
+        let any_selected = !self.selected_rows.is_empty();
+        // A sorted view decides the order: no handle to drag the rows.
+        let handle_slot = div().w(px(18.)).h(px(24.)).flex_none();
+        let handle = if !shown_view.sorts.is_empty() {
+            handle_slot.into_any_element()
+        } else {
+            div()
+                .id(("row-handle", row_index))
+                .debug_selector(move || format!("row-handle-{row_index}"))
+                .w(px(18.))
+                .h(px(24.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.))
+                .opacity(0.)
+                .group_hover("table-row", |style| style.opacity(1.))
+                .hover(|style| style.bg(theme::hover()))
+                .cursor(CursorStyle::OpenHand)
+                .child(
+                    svg()
+                        .path("icons/drag-handle.svg")
+                        .w(px(theme::DRAG_HANDLE_DOTS_WIDTH))
+                        .h(px(theme::DRAG_HANDLE_DOTS_HEIGHT))
+                        .text_color(theme::drag_handle_dots()),
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |editor, event: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        window.focus(&editor.focus_handle, cx);
+                        editor.start_row_drag(owner, row_id, event, cx);
+                    }),
+                )
+                .into_any_element()
+        };
+        let selection_box = div()
+            .id(("row-box", row_index))
+            .debug_selector(move || format!("row-box-{row_index}"))
+            .size(px(ROW_BOX_SIZE + 6.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor(CursorStyle::PointingHand)
+            .when(!is_selected && !any_selected, |selection_box| {
+                selection_box
+                    .opacity(0.)
+                    .group_hover("table-row", |style| style.opacity(1.))
+            })
+            .child(checkbox(is_selected))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |editor, _, window, cx| {
+                window.focus(&editor.focus_handle, cx);
+                editor.toggle_row_selection(row_id, cx);
+            }));
+
+        // The line showing where dragged rows would land: above this row,
+        // or below it when it is the last one.
+        let drop_gap = self.row_drop_gap(owner);
+        let row_count = database.source().rows().len();
+        let drop_line_above = drop_gap == Some(row_index);
+        let drop_line_below = drop_gap == Some(row_count) && row_index + 1 == row_count;
+        let drop_line = |at_top: bool| {
+            div()
+                .absolute()
+                .when(at_top, |line| line.top(px(-1.5)))
+                .when(!at_top, |line| line.bottom(px(-1.5)))
+                .left(px(GUTTER_WIDTH))
+                .right_0()
+                .h(px(3.))
+                .rounded(px(2.))
+                .bg(theme::accent())
+        };
+        let row_bounds = self.table_row_bounds.clone();
+
+        div()
+            .id(("table-row", row_index))
+            .group("table-row")
+            .relative()
+            .ml(px(-GUTTER_WIDTH))
+            .flex()
+            .flex_row()
+            .text_size(px(14.))
+            .when(self.is_row_dragged(row_id), |row| row.opacity(0.4))
+            .child(
+                div()
+                    .w(px(GUTTER_WIDTH))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .child(handle)
+                    .child(selection_box),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .flex_row()
+                    .border_b_1()
+                    .border_color(theme::border())
+                    .when(is_selected, |cells| cells.bg(theme::selected_row()))
+                    .children(cells)
+                    .child(div().w(px(ADD_COLUMN_WIDTH)).flex_none()),
+            )
+            .when(drop_line_above, |row| row.child(drop_line(true)))
+            .when(drop_line_below, |row| row.child(drop_line(false)))
+            .child(
+                canvas(
+                    move |bounds, _, _| row_bounds.borrow_mut().push((row_id, bounds)),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+            .into_any_element()
+    }
+
+    /// One cell of a row, drawn inside `cell` (a table cell, or the value
+    /// area of a row page's property) according to its property's type.
+    /// Clicking it starts editing it; the edited cell shows a text field or
+    /// its options menu.
+    fn render_cell(
+        &self,
+        cell: Div,
+        cell_number: usize,
+        row_id: DocumentId,
+        property: &Property,
+        value: Option<&PropertyValue>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let property_id = property.id;
+        let is_edited = self.is_editing(row_id, property_id);
+        if is_edited && (property.is_edited_as_text() || property.kind == PropertyType::Title) {
+            return self.render_cell_text_field(cell, cx);
+        }
+        let cell = cell
+            .id(("cell", cell_number))
+            .debug_selector(move || format!("cell-{cell_number}"));
+        let cell = match (&property.kind, value) {
+            (PropertyType::Title, _) => {
+                let row_info = self.workspace.info(row_id);
+                let title =
+                    displayed_title(row_info.map_or("", |info| info.title.as_str())).to_string();
+                return cell
+                    .gap(px(6.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(|style| style.bg(theme::hover()))
+                    .child(div().flex_none().child(displayed_icon(row_info)))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(title),
+                    )
+                    .on_click(cx.listener(move |editor, _, window, cx| {
+                        window.focus(&editor.focus_handle, cx);
+                        editor.close_fields(cx);
+                        editor.open_document(row_id, cx);
+                    }))
+                    .into_any_element();
+            }
+            (PropertyType::Checkbox, value) => {
+                let is_checked = value == Some(&PropertyValue::Checkbox(true));
+                let checkbox_property = property.clone();
+                return cell
+                    .cursor(CursorStyle::PointingHand)
+                    .child(checkbox(is_checked))
+                    .on_click(cx.listener(move |editor, _, window, cx| {
+                        window.focus(&editor.focus_handle, cx);
+                        editor.close_fields(cx);
+                        editor.toggle_checkbox_cell(row_id, &checkbox_property, cx);
+                    }))
+                    .into_any_element();
+            }
+            // Computed from the page's dates, which aren't kept yet.
+            (PropertyType::CreatedTime | PropertyType::LastEditedTime, _) => {
+                return cell.into_any_element();
+            }
+            (PropertyType::Number { format }, Some(PropertyValue::Number(number))) => {
+                cell.justify_end().child(format.display(*number))
+            }
+            (kind, Some(PropertyValue::Select(option_id) | PropertyValue::Status(option_id))) => {
+                let is_status = matches!(kind, PropertyType::Status { .. });
+                cell.children(
+                    find_option(kind, *option_id)
+                        .map(|(name, color)| option_pill(name, color, is_status)),
+                )
+            }
+            (kind, Some(PropertyValue::MultiSelect(option_ids))) => {
+                cell.gap(px(4.))
+                    .children(option_ids.iter().filter_map(|&option_id| {
+                        find_option(kind, option_id)
+                            .map(|(name, color)| option_pill(name, color, false))
+                    }))
+            }
+            (_, Some(PropertyValue::Url(address))) => cell.child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .underline()
+                    .child(address.clone()),
+            ),
+            (
+                _,
+                Some(
+                    PropertyValue::Text(text)
+                    | PropertyValue::Email(text)
+                    | PropertyValue::Phone(text),
+                ),
+            ) => cell.child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(text.clone()),
+            ),
+            (_, Some(date @ PropertyValue::Date { .. })) => cell.child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(date.date_label(CalendarDate::today()).unwrap_or_default()),
+            ),
+            // An empty cell, or a value its column doesn't show.
+            _ => cell,
+        };
+        cell.cursor(CursorStyle::PointingHand)
+            .hover(|style| style.bg(theme::hover()))
+            .on_click(cx.listener(move |editor, _, window, cx| {
+                window.focus(&editor.focus_handle, cx);
+                editor.start_cell_edit(row_id, property_id, cx);
+            }))
+            .when(is_edited, |cell| {
+                // Anchored at the cell's bottom-left through an absolute
+                // box: the cell centers its content vertically, and the
+                // anchor would follow (see `render_menu_below`).
+                cell.relative().bg(theme::hover()).child(
+                    div().absolute().top(px(ROW_HEIGHT)).left_0().child(
+                        deferred(
+                            anchored()
+                                .snap_to_window_with_margin(px(8.))
+                                .child(self.render_options_menu(cx)),
+                        )
+                        .with_priority(1),
+                    ),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// The properties of a row, at the top of its page under the title: one
+    /// line per property (its icon and name, then its value), edited like
+    /// the table's cells. Empty for a page that isn't a row.
+    pub(super) fn render_page_properties(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let row_id = self.shown_page;
+        let database_id = self.workspace.info(row_id)?.parent?;
+        let database = self.workspace.database(database_id)?;
+        let row_values = self.workspace.property_values(row_id);
+        let lines: Vec<AnyElement> = database
+            .source()
+            .properties()
+            .iter()
+            .enumerate()
+            // The title is the page's own title, just above.
+            .filter(|(_, property)| property.kind != PropertyType::Title)
+            .map(|(column_index, property)| {
+                let value = row_values
+                    .and_then(|values| database.source().visible_value(values, property.id));
+                let value_area = div()
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(ROW_HEIGHT))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .px(px(8.))
+                    .rounded(px(4.))
+                    .overflow_hidden();
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .text_size(px(14.))
+                    .child(
+                        div()
+                            .w(px(PAGE_PROPERTY_NAME_WIDTH))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .text_color(theme::text_muted())
+                            .child(property_icon_of(property, PROPERTY_ICON_SIZE))
+                            .child(
+                                div()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .child(property.name.clone()),
+                            ),
+                    )
+                    .child(self.render_cell(
+                        value_area,
+                        PAGE_PROPERTY_IDS + column_index,
+                        row_id,
+                        property,
+                        value,
+                        cx,
+                    ))
+                    .into_any_element()
+            })
+            .collect();
+        if lines.is_empty() {
+            return None;
+        }
+        Some(
+            div()
+                .pt(px(8.))
+                .pb(px(12.))
+                .mb(px(8.))
+                .border_b_1()
+                .border_color(theme::border())
+                .children(lines)
+                .into_any_element(),
+        )
+    }
+
+    /// "+ New page", under the last row.
+    pub(super) fn render_new_table_row(
+        &self,
+        owner: ViewsOwner,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div()
+            .id("table-new-row")
+            .debug_selector(|| "table-new-row".into())
+            .h(px(ROW_HEIGHT))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(8.))
+            .border_b_1()
+            .border_color(theme::border())
+            .text_size(px(14.))
+            .text_color(theme::text_muted())
+            .cursor(CursorStyle::PointingHand)
+            .hover(|style| style.bg(theme::hover()))
+            .child(ui_icon("icons/plus.svg", 16.).text_color(theme::text_muted()))
+            .child("New page")
+            .on_click(cx.listener(move |editor, _, window, cx| {
+                window.focus(&editor.focus_handle, cx);
+                editor.add_table_row_in_place(owner, cx);
+            }))
+            .into_any_element()
+    }
+}
+
+/// An empty cell of the width of its column, with a border on its right.
+fn table_cell(width: Pixels) -> gpui::Div {
+    div()
+        .w(width)
+        .h(px(ROW_HEIGHT))
+        .flex_none()
+        .flex()
+        .flex_row()
+        .items_center()
+        .px(px(8.))
+        .overflow_hidden()
+        .border_r_1()
+        .border_color(theme::border())
+}
+
+/// A select or multi-select option, as a colored pill. A status shows a
+/// dot before its name.
+pub(super) fn option_pill(name: &str, color: OptionColor, is_status: bool) -> AnyElement {
+    let (background, text_color) = theme::option_colors(color);
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(5.))
+        .px(px(8.))
+        .rounded(px(6.))
+        .bg(background)
+        .text_color(text_color)
+        .text_size(px(14.))
+        .line_height(px(24.))
+        .whitespace_nowrap()
+        .when(is_status, |pill| {
+            pill.child(
+                div()
+                    .size(px(7.))
+                    .rounded_full()
+                    .bg(text_color.opacity(0.7)),
+            )
+        })
+        .child(name.to_string())
+        .into_any_element()
+}
+
+/// A checkbox cell's box, ticked or not.
+pub(super) fn checkbox(is_checked: bool) -> AnyElement {
+    div()
+        .size(px(16.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(3.))
+        .text_size(px(12.))
+        .when(is_checked, |checkbox| {
+            checkbox
+                .bg(theme::accent())
+                .text_color(theme::background())
+                .child("✓")
+        })
+        .when(!is_checked, |checkbox| {
+            checkbox.border_1().border_color(theme::text_muted())
+        })
+        .into_any_element()
+}
+
+impl Editor {
+    /// The header's box: selects every row, or none. Shown when the mouse
+    /// is over the header, and while rows are selected.
+    fn render_select_all_box(&self, owner: ViewsOwner, cx: &mut Context<Self>) -> AnyElement {
+        let database_id = owner.database();
+        let selected_count = self.selected_rows_in(database_id).len();
+        let row_count = self
+            .workspace
+            .database(database_id)
+            .map_or(0, |database| database.source().rows().len());
+        let all_selected = row_count > 0 && selected_count == row_count;
+        div()
+            .id("select-all-rows")
+            .debug_selector(|| "select-all-rows".into())
+            .size(px(ROW_BOX_SIZE + 6.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor(CursorStyle::PointingHand)
+            .when(selected_count == 0, |selection_box| {
+                selection_box
+                    .opacity(0.)
+                    .group_hover("table-header", |style| style.opacity(1.))
+            })
+            .child(checkbox(all_selected))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |editor, _, window, cx| {
+                window.focus(&editor.focus_handle, cx);
+                editor.toggle_all_rows(database_id, cx);
+            }))
+            .into_any_element()
+    }
+
+    /// In place of the view tabs while rows are selected: how many, and
+    /// "Delete".
+    fn render_selection_actions(
+        &self,
+        selected_count: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let label = format!("{selected_count} selected");
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .h(px(VIEW_TAB_HEIGHT))
+            .child(
+                div()
+                    .px(px(10.))
+                    .text_color(theme::accent())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(label),
+            )
+            .child(
+                div()
+                    .id("delete-selected-rows")
+                    .debug_selector(|| "delete-selected-rows".into())
+                    .h(px(VIEW_TAB_HEIGHT))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(10.))
+                    .rounded(px(8.))
+                    .text_color(theme::danger())
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(|style| style.bg(theme::hover()))
+                    .child(ui_icon("icons/trash-2.svg", 16.).text_color(theme::danger()))
+                    .child("Delete")
+                    .on_click(cx.listener(|editor, _, window, cx| {
+                        window.focus(&editor.focus_handle, cx);
+                        editor.delete_selected_rows(cx);
+                    })),
+            )
+            .into_any_element()
+    }
+}
+
+/// A square button holding an icon, muted until hovered: "+" after the view
+/// tabs, the view settings.
+fn square_button(
+    element_id: &'static str,
+    icon_path: &'static str,
+    icon_size: f32,
+) -> gpui::Stateful<Div> {
+    div()
+        .id(element_id)
+        .size(px(VIEW_TAB_HEIGHT))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded(px(8.))
+        .cursor(CursorStyle::PointingHand)
+        .hover(|style| style.bg(theme::hover()))
+        .child(ui_icon(icon_path, icon_size).text_color(theme::text_muted()))
+}
+
+#[cfg(test)]
+mod tests {
+    use atelier_core::{Caret, PropertyType, ViewLayout, Workspace};
+    use gpui::TestAppContext;
+
+    use super::*;
+    use crate::editor::test_support::{click, is_drawn, open_editor_on};
+
+    /// A "Books" database with an "Author" column and one row, and a second
+    /// view, "Short", that hides "Author".
+    fn books() -> (Workspace, DocumentId, ViewId, ViewId) {
+        let mut workspace = Workspace::new();
+        let books = workspace.create_database("Books");
+        let author = workspace
+            .add_property(books, "Author", PropertyType::Text)
+            .unwrap();
+        workspace.add_database_row(books, "Dune").unwrap();
+        let first_view = workspace.database(books).unwrap().views()[0].id;
+        let short_view = workspace
+            .edit_views(ViewsOwner::Database(books), |views| {
+                let short_view = views.add_view("Short", ViewLayout::Table);
+                views.set_property_hidden(short_view, author, true)?;
+                Ok(short_view)
+            })
+            .unwrap();
+        (workspace, books, first_view, short_view)
+    }
+
+    #[gpui::test]
+    fn a_database_shows_its_first_view_with_every_column(cx: &mut TestAppContext) {
+        let (workspace, books, first_view, _) = books();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        assert!(is_drawn("view-tab-0", cx) && is_drawn("view-tab-1", cx));
+        assert!(is_drawn("header-cell-1", cx), "the author column");
+        editor.read_with(cx, |editor, _| {
+            let database = editor.workspace.database(books).unwrap();
+            assert_eq!(
+                editor.shown_view(ViewsOwner::Database(books), database).id,
+                first_view
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn clicking_a_tab_shows_that_view_without_its_hidden_columns(cx: &mut TestAppContext) {
+        let (workspace, books, _, short_view) = books();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        click("view-tab-1", cx);
+        editor.read_with(cx, |editor, _| {
+            let database = editor.workspace.database(books).unwrap();
+            assert_eq!(
+                editor.shown_view(ViewsOwner::Database(books), database).id,
+                short_view
+            );
+        });
+        assert!(is_drawn("header-cell-0", cx), "the title column");
+        assert!(
+            !is_drawn("header-cell-1", cx),
+            "author is hidden in this view"
+        );
+    }
+
+    #[gpui::test]
+    fn plus_after_the_tabs_adds_a_view_and_undo_removes_it(cx: &mut TestAppContext) {
+        let (workspace, books, first_view, _) = books();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        click("add-view", cx);
+        editor.read_with(cx, |editor, _| {
+            let database = editor.workspace.database(books).unwrap();
+            assert_eq!(database.views().len(), 3);
+            assert_eq!(
+                editor.shown_view(ViewsOwner::Database(books), database).id,
+                database.views()[2].id
+            );
+        });
+        cx.simulate_keystrokes("secondary-z");
+        editor.read_with(cx, |editor, _| {
+            let database = editor.workspace.database(books).unwrap();
+            assert_eq!(database.views().len(), 2);
+            assert_eq!(
+                editor.shown_view(ViewsOwner::Database(books), database).id,
+                first_view,
+                "the removed view falls back to the first one"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn the_new_button_adds_a_row_and_opens_it(cx: &mut TestAppContext) {
+        let (workspace, books, _, _) = books();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        click("new-row-button", cx);
+        editor.read_with(cx, |editor, _| {
+            let rows = editor
+                .workspace
+                .database(books)
+                .unwrap()
+                .source()
+                .rows()
+                .to_vec();
+            assert_eq!(rows.len(), 2);
+            assert_eq!(editor.history.current_document(), rows[1]);
+        });
+    }
+
+    #[gpui::test]
+    fn the_options_menu_opens_under_its_cell(cx: &mut TestAppContext) {
+        let mut workspace = Workspace::new();
+        let books = workspace.create_database("Books");
+        workspace
+            .add_property(books, "Status", PropertyType::status_with_default_options())
+            .unwrap();
+        workspace.add_database_row(books, "Dune").unwrap();
+        let (_, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        cx.simulate_resize(gpui::size(px(1200.), px(900.)));
+        // Row 0, column 1: the status cell of "Dune".
+        click("cell-1", cx);
+        cx.run_until_parked();
+        let cell = cx.debug_bounds("cell-1").unwrap();
+        let menu = cx.debug_bounds("options-menu").unwrap();
+        assert!(menu.top() >= cell.bottom(), "{menu:?} is under {cell:?}");
+    }
+
+    #[gpui::test]
+    fn new_page_under_the_rows_edits_the_title_in_the_table(cx: &mut TestAppContext) {
+        let (workspace, books, _, _) = books();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        click("table-new-row", cx);
+        cx.simulate_input("Foundation");
+        cx.simulate_keystrokes("enter");
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(
+                editor.history.current_document(),
+                books,
+                "the page doesn't open"
+            );
+            let rows = editor
+                .workspace
+                .database(books)
+                .unwrap()
+                .source()
+                .rows()
+                .to_vec();
+            assert_eq!(rows.len(), 2);
+            assert_eq!(editor.workspace.info(rows[1]).unwrap().title, "Foundation");
+            assert!(editor.cell_editor.is_none());
+        });
+    }
+}

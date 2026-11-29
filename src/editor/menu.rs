@@ -1,0 +1,527 @@
+//! The look shared by the app's menus (Figma "Menu"): a light panel with
+//! an optional grey title, then groups of buttons between thin separators.
+//! Each button has an icon, a label and, on the right, its shortcut.
+//!
+//! Only the look lives here. Each menu (the page menu for now, then the
+//! block and text menus) decides which buttons it shows and what they do.
+//! A menu always stays inside the window: [`at_position`] slides it back
+//! in when it would overflow, keeping a small margin from the edges. It
+//! fades in when it opens ([`fade_in`]), and its buttons light up under the
+//! mouse like the sidebar's pages: at once, then fading out after the mouse
+//! leaves ([`Editor::with_menu_hover`], the editor's `menu_hover_trail`).
+
+use std::time::{Duration, Instant};
+
+use gpui::{
+    Animation, AnimationElement, AnimationExt, AnyElement, BoxShadow, Context, CursorStyle,
+    Deferred, Div, ElementId, MouseButton, Pixels, Point, SharedString, Stateful, Styled, anchored,
+    deferred, div, ease_out_quint, point, prelude::*, px, svg,
+};
+
+use super::Editor;
+use super::material::{self, PaperCorners};
+use crate::theme;
+
+/// A keyboard shortcut, as a menu shows it next to a button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Shortcut {
+    /// No shortcut.
+    None,
+    /// The command key (Ctrl outside macOS) with this key: `⌘C`.
+    Command(&'static str),
+    /// The key that deletes: `⌫` on macOS, `Delete` elsewhere.
+    Delete,
+    /// A click while holding the command key: `⌘` and a hand.
+    CommandClick,
+    /// Any other hint: the Markdown that types a block (`#`), or a tick.
+    Hint(&'static str),
+    /// The button opens a sub-menu: a chevron pointing right.
+    Submenu,
+}
+
+impl Shortcut {
+    /// The text shown for the shortcut, before any hand icon.
+    pub(super) fn label(self) -> String {
+        let command = if cfg!(target_os = "macos") {
+            "⌘"
+        } else {
+            "Ctrl+"
+        };
+        match self {
+            Shortcut::None => String::new(),
+            Shortcut::Command(key) => format!("{command}{key}"),
+            Shortcut::Delete if cfg!(target_os = "macos") => "⌫".to_string(),
+            Shortcut::Delete => "Delete".to_string(),
+            Shortcut::CommandClick => command.to_string(),
+            Shortcut::Hint(hint) => hint.to_string(),
+            Shortcut::Submenu => String::new(),
+        }
+    }
+}
+
+/// The panel of a menu. Its first child is its material
+/// ([`Editor::popover_layers`]), then a [`title`], [`group`]s and
+/// [`separator`]s.
+pub(super) fn panel(id: impl Into<ElementId>) -> Stateful<Div> {
+    div()
+        .id(id)
+        .occlude()
+        .w(px(theme::MENU_WIDTH))
+        .px(px(theme::MENU_PADDING_X))
+        .py(px(theme::MENU_PADDING_Y))
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(theme::MENU_SECTION_GAP))
+        .rounded(px(theme::MENU_RADIUS))
+        .shadow(vec![BoxShadow {
+            color: theme::menu_shadow(),
+            offset: point(px(0.), px(theme::MENU_SHADOW_OFFSET)),
+            blur_radius: px(theme::MENU_SHADOW_BLUR),
+            spread_radius: px(0.),
+            inset: false,
+        }])
+        .font_family(theme::UI_FONT_FAMILY)
+        .font_weight(theme::UI_MEDIUM_WEIGHT)
+        .text_size(px(theme::MENU_TEXT_SIZE))
+        .line_height(px(theme::MENU_LINE_HEIGHT))
+        .text_color(theme::text())
+}
+
+/// What a menu button is known by in the hover trail: its menu, and its
+/// line there.
+pub(super) type MenuButtonKey = (&'static str, usize);
+
+/// Makes a menu (or a sub-menu) fade in when it appears. `id` must stay the
+/// same while it is open, and differ between menus shown together.
+pub(super) fn fade_in<Panel: IntoElement + Styled + 'static>(
+    id: impl Into<ElementId>,
+    panel: Panel,
+) -> AnimationElement<Panel> {
+    let fade =
+        Animation::new(Duration::from_millis(theme::MENU_FADE_IN_MS)).with_easing(ease_out_quint());
+    panel.with_animation(id, fade, |panel, shown| panel.opacity(shown))
+}
+
+/// Opens `menu` at `position` (in the window), above everything else.
+pub(super) fn at_position(position: Point<Pixels>, menu: impl IntoElement) -> Deferred {
+    deferred(
+        anchored()
+            .position(position)
+            .snap_to_window_with_margin(px(theme::MENU_WINDOW_MARGIN))
+            .child(menu),
+    )
+    .with_priority(1)
+}
+
+/// The grey line at the top of a menu, saying what it acts on ("Page").
+pub(super) fn title(text: impl Into<SharedString>) -> Div {
+    div()
+        .w_full()
+        .px(px(theme::MENU_BUTTON_PADDING_X))
+        .py(px(theme::MENU_TITLE_PADDING_Y))
+        .text_color(theme::menu_text_secondary())
+        .child(text.into())
+}
+
+/// The search field at the top of a menu: the caller draws its text in it
+/// (`TextField::render`).
+pub(super) fn search_box() -> Div {
+    div()
+        .w_full()
+        .h(px(theme::MENU_SEARCH_HEIGHT))
+        .flex_none()
+        .px(px(theme::MENU_SEARCH_PADDING_X))
+        .flex()
+        .items_center()
+        .rounded(px(theme::MENU_SEARCH_RADIUS))
+        .bg(theme::menu_search_background())
+        .overflow_hidden()
+        .font_weight(gpui::FontWeight::NORMAL)
+        .text_size(px(theme::MENU_SEARCH_TEXT_SIZE))
+        .line_height(px(theme::MENU_SEARCH_LINE_HEIGHT))
+}
+
+/// The first line of a menu that renames what it acts on (a property, a
+/// view): its icon in a small framed square (an [`icon_square`]), then the
+/// name field. The caller draws the field's text in [`name_box`] with
+/// `TextField::render`.
+pub(super) fn name_header(icon_square: impl IntoElement, name_field: AnyElement) -> Div {
+    div()
+        .w_full()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(theme::MENU_SEARCH_GAP))
+        .pb(px(theme::MENU_SECTION_GAP * 2.))
+        .child(icon_square)
+        .child(name_field)
+}
+
+/// The framed square of a [`name_header`], holding `icon`. A click on it
+/// changes the icon: the caller adds what it does with `on_click`.
+pub(super) fn icon_square(id: impl Into<ElementId>, icon: impl IntoElement) -> Stateful<Div> {
+    div()
+        .id(id)
+        .size(px(theme::MENU_SEARCH_HEIGHT))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(theme::MENU_BUTTON_RADIUS))
+        .border_1()
+        .border_color(theme::menu_separator())
+        .text_size(px(theme::MENU_ICON_SIZE))
+        .cursor(CursorStyle::PointingHand)
+        .hover(|style| style.bg(theme::hover()))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(icon)
+}
+
+/// The box of the name field of a [`name_header`].
+pub(super) fn name_box() -> Div {
+    search_box()
+        .w_auto()
+        .flex_1()
+        .min_w_0()
+        .rounded(px(theme::MENU_BUTTON_RADIUS))
+}
+
+/// Buttons that belong together, between two [`separator`]s.
+pub(super) fn group() -> Div {
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(theme::MENU_BUTTON_GAP))
+}
+
+/// The thin line between two groups.
+pub(super) fn separator() -> Div {
+    let width = theme::MENU_WIDTH - 2. * (theme::MENU_PADDING_X + theme::MENU_BUTTON_PADDING_X);
+    div()
+        .w(px(width))
+        .h(px(1.))
+        .flex_none()
+        .bg(theme::menu_separator())
+}
+
+/// A button the user can click: the caller adds what it does with
+/// `on_click`, and its hover with [`Editor::with_menu_hover`]. A press on it
+/// never reaches what is under the menu.
+pub(super) fn button(
+    id: impl Into<ElementId>,
+    icon_path: &'static str,
+    label: impl Into<SharedString>,
+    shortcut: Shortcut,
+) -> Stateful<Div> {
+    button_content(icon_path, label, shortcut)
+        .id(id)
+        .cursor(CursorStyle::PointingHand)
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
+/// A button whose action removes something ("Delete", "Move to Bin"):
+/// like [`button`], but its label and icon turn red while it is lit (under
+/// the mouse, or highlighted by the keyboard), to warn before the click.
+///
+/// The caller says when it is lit: GPUI's own hover style only reaches the
+/// icon, not text already laid out, so the color is chosen while drawing.
+pub(super) fn destructive_button(
+    id: impl Into<ElementId>,
+    icon_path: &'static str,
+    label: impl Into<SharedString>,
+    shortcut: Shortcut,
+    is_lit: bool,
+) -> Stateful<Div> {
+    let content_color = if is_lit {
+        theme::danger()
+    } else {
+        theme::text()
+    };
+    button_content_colored(icon_path, label, shortcut, content_color)
+        .id(id)
+        .cursor(CursorStyle::PointingHand)
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
+/// A button shown faded, for an action that doesn't work yet.
+pub(super) fn disabled_button(
+    icon_path: &'static str,
+    label: impl Into<SharedString>,
+    shortcut: Shortcut,
+) -> Div {
+    button_content(icon_path, label, shortcut).opacity(theme::MENU_DISABLED_OPACITY)
+}
+
+/// What every button shows: its icon and label on the left, its shortcut
+/// on the right.
+fn button_content(
+    icon_path: &'static str,
+    label: impl Into<SharedString>,
+    shortcut: Shortcut,
+) -> Div {
+    button_content_colored(icon_path, label, shortcut, theme::text())
+}
+
+/// [`button_content`], its icon and label in `content_color`.
+fn button_content_colored(
+    icon_path: &'static str,
+    label: impl Into<SharedString>,
+    shortcut: Shortcut,
+    content_color: gpui::Hsla,
+) -> Div {
+    let icon = icon(icon_path, theme::MENU_ICON_SIZE).text_color(content_color);
+    button_row(icon, label, shortcut, content_color)
+}
+
+/// A button like [`button`] showing any icon: an emoji or a symbol chosen
+/// by the user, not only an icon of `assets/icons/`.
+pub(super) fn button_with_icon(
+    id: impl Into<ElementId>,
+    icon: impl IntoElement,
+    label: impl Into<SharedString>,
+    shortcut: Shortcut,
+) -> Stateful<Div> {
+    button_row(icon, label, shortcut, theme::text())
+        .id(id)
+        .cursor(CursorStyle::PointingHand)
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
+/// The small "×" at the end of a menu line that removes what the line
+/// stands for (a view's sort, a filter). Its id is `(name, index)`, and
+/// tests find it as `"{name}-{index}"`. A press on it doesn't reach the
+/// line under it; the caller adds the click, which should stop there too
+/// (`cx.stop_propagation()`) so the line's own click doesn't run.
+pub(super) fn remove_button(name: &'static str, index: usize) -> Stateful<Div> {
+    div()
+        .id((name, index))
+        .debug_selector(move || format!("{name}-{index}"))
+        .ml(px(4.))
+        .size(px(20.))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .hover(|style| style.bg(theme::hover()))
+        .child(icon("icons/x.svg", 14.).text_color(theme::menu_text_secondary()))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
+/// A button showing any content on the left instead of an icon and a
+/// label (an option's pill), and its shortcut or tick on the right.
+pub(super) fn button_with_content(
+    id: impl Into<ElementId>,
+    content: impl IntoElement,
+    shortcut: Shortcut,
+) -> Stateful<Div> {
+    div()
+        .w_full()
+        .h(px(theme::MENU_BUTTON_HEIGHT))
+        .flex_none()
+        .px(px(theme::MENU_BUTTON_PADDING_X))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(theme::MENU_SHORTCUT_GAP))
+        .rounded(px(theme::MENU_BUTTON_RADIUS))
+        .child(div().flex().items_center().min_w_0().child(content))
+        .child(shortcut_element(shortcut))
+        .id(id)
+        .cursor(CursorStyle::PointingHand)
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
+/// What every button is: its icon and label on the left, its shortcut on
+/// the right.
+fn button_row(
+    icon: impl IntoElement,
+    label: impl Into<SharedString>,
+    shortcut: Shortcut,
+    content_color: gpui::Hsla,
+) -> Div {
+    div()
+        .w_full()
+        .h(px(theme::MENU_BUTTON_HEIGHT))
+        .flex_none()
+        .px(px(theme::MENU_BUTTON_PADDING_X))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(theme::MENU_SHORTCUT_GAP))
+        .rounded(px(theme::MENU_BUTTON_RADIUS))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(theme::MENU_ICON_GAP))
+                .text_color(content_color)
+                .child(
+                    div()
+                        .size(px(theme::MENU_ICON_SIZE))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(theme::MENU_ICON_SIZE - 2.))
+                        .child(icon),
+                )
+                .child(label.into()),
+        )
+        .child(shortcut_element(shortcut))
+}
+
+fn shortcut_element(shortcut: Shortcut) -> AnyElement {
+    if shortcut == Shortcut::None {
+        return div().into_any_element();
+    }
+    div()
+        .flex()
+        .items_center()
+        .text_color(theme::menu_text_secondary())
+        .child(shortcut.label())
+        .when(shortcut == Shortcut::Submenu, |shortcut| {
+            shortcut.child(
+                icon("icons/chevron-right.svg", theme::MENU_SHORTCUT_ICON_SIZE)
+                    .text_color(theme::menu_text_secondary()),
+            )
+        })
+        .when(shortcut == Shortcut::CommandClick, |shortcut| {
+            shortcut.child(
+                icon("icons/pointer.svg", theme::MENU_SHORTCUT_ICON_SIZE)
+                    .text_color(theme::menu_text_secondary()),
+            )
+        })
+        .into_any_element()
+}
+
+fn icon(icon_path: &'static str, size: f32) -> gpui::Svg {
+    svg()
+        .path(icon_path)
+        .size(px(size))
+        .flex_none()
+        .text_color(theme::text())
+}
+
+/// Height of `line_count` lines of a menu group.
+pub(super) fn lines_height(line_count: usize) -> f32 {
+    match line_count {
+        0 => 0.,
+        _ => {
+            line_count as f32 * theme::MENU_BUTTON_HEIGHT
+                + (line_count - 1) as f32 * theme::MENU_BUTTON_GAP
+        }
+    }
+}
+
+/// Keeps a panel `height` tall, wanted at `top`, inside the window: moved
+/// up when it would pass the bottom, never above the top margin. A panel
+/// taller than the window is cut to its height (the second value) and
+/// scrolls. Menus that open beside or under another one are placed with
+/// this rather than left to `anchored`, which would move them together:
+/// the first menu then slid under the mouse, which hovered another line
+/// and closed the second one.
+pub(super) fn fit_in_window_height(
+    top: Pixels,
+    height: Pixels,
+    window_height: Pixels,
+) -> (Pixels, Option<Pixels>) {
+    let margin = px(theme::MENU_WINDOW_MARGIN);
+    let available = window_height - margin * 2.;
+    if height > available {
+        return (margin, Some(available));
+    }
+    (top.min(window_height - margin - height).max(margin), None)
+}
+
+impl Editor {
+    /// How lit a menu button is by the mouse: 1 under it, then fading.
+    pub(super) fn menu_hover_amount(&self, key: MenuButtonKey) -> f32 {
+        self.menu_hover_trail.amount(key, Instant::now())
+    }
+
+    /// The mouse entered or left a menu button.
+    pub(super) fn hover_menu_button(
+        &mut self,
+        key: MenuButtonKey,
+        is_hovered: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.menu_hover_trail.hover(key, is_hovered, Instant::now());
+        cx.notify();
+    }
+
+    /// Gives a menu button the hover of the sidebar's pages. For a button
+    /// that needs its own `on_hover`, call [`Self::hover_menu_button`] from
+    /// it and draw [`Self::menu_hover_amount`] instead.
+    pub(super) fn with_menu_hover(
+        &self,
+        button: Stateful<Div>,
+        key: MenuButtonKey,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let hover_amount = self.menu_hover_amount(key);
+        button
+            .when(hover_amount > 0., |button| {
+                button.bg(theme::hover().opacity(hover_amount))
+            })
+            .on_hover(cx.listener(move |editor, is_hovered: &bool, _, cx| {
+                editor.hover_menu_button(key, *is_hovered, cx);
+            }))
+    }
+
+    /// The material of a menu (Figma "Material/Light/Popover"), filling its
+    /// parent, under its content: what is under the menu, blurred by 20 px,
+    /// behind white at 80 %. GPUI can't blur what is drawn under an element,
+    /// so the page is drawn again, softened, the way the floating sidebar
+    /// does it; unlike the sidebar, a menu has no tint, sheen or grain.
+    pub(super) fn popover_layers(&self) -> Div {
+        let corners = PaperCorners::Rounded(theme::MENU_RADIUS);
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .overflow_hidden()
+            .rounded(px(theme::MENU_RADIUS))
+            .bg(theme::background())
+            .when_some(self.cover_under_paper(), |popover, cover| {
+                popover.child(material::blurred_cover(cover, corners))
+            })
+            .child(material::blurred_page_content(
+                self.block_layouts.clone(),
+                self.page_link_smudges.clone(),
+                corners,
+            ))
+            .child(
+                div()
+                    .absolute()
+                    .size_full()
+                    .rounded(px(theme::MENU_RADIUS))
+                    .bg(theme::menu_popover_tint()),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn shortcuts_use_the_command_symbol_on_macos() {
+        assert_eq!(Shortcut::Command("C").label(), "⌘C");
+        assert_eq!(Shortcut::Delete.label(), "⌫");
+        assert_eq!(Shortcut::CommandClick.label(), "⌘");
+        assert_eq!(Shortcut::None.label(), "");
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn shortcuts_spell_ctrl_outside_macos() {
+        assert_eq!(Shortcut::Command("C").label(), "Ctrl+C");
+        assert_eq!(Shortcut::Delete.label(), "Delete");
+    }
+}

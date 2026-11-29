@@ -1,0 +1,77 @@
+# Continuous integration: runs the same checks as `scripts/check.sh`, for the
+# core and the desktop app, on macOS and Linux, at every push and pull request.
+#
+# The repositories are private, so the core is cloned with a read-only deploy
+# key stored in the secret `CORE_DEPLOY_KEY` (see docs: "Making a release").
+name: CI
+
+on:
+  push:
+    branches: [proto, main]
+  pull_request:
+    branches: [proto, main]
+
+# A new push on the same branch cancels the run still in progress.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# The workflow can only read the repository.
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  checks:
+    name: Checks (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      # Let the other system finish if one fails: both results are useful.
+      fail-fast: false
+      matrix:
+        # Ubuntu 22.04 is also the system the Linux release is built on.
+        os: [macos-latest, ubuntu-22.04]
+    steps:
+      # The two repositories must sit side by side, like on a developer's
+      # machine, because the desktop app uses `path = "../atelier-core"`.
+      - name: Clone the desktop app
+        uses: actions/checkout@v4
+        with:
+          path: atelier-desktop
+
+      - name: Clone the core
+        uses: actions/checkout@v4
+        with:
+          repository: Atelier-BrainHelper/atelier-core
+          ssh-key: ${{ secrets.CORE_DEPLOY_KEY }}
+          # The core branch matching the desktop one: `main` for `main`,
+          # `proto` for everything else (proto and pull requests).
+          ref: ${{ github.ref_name == 'main' && 'main' || 'proto' }}
+          path: atelier-core
+
+      - name: Install the Linux build libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake clang pkg-config \
+            libssl-dev libfontconfig-dev libwayland-dev libxkbcommon-x11-dev \
+            libx11-xcb-dev libglib2.0-dev libvulkan1 mesa-vulkan-drivers
+
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+
+      # Keeps compiled dependencies between runs: GPUI is slow to build.
+      - name: Cache compiled dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            atelier-core
+            atelier-desktop
+
+      - name: Core checks
+        run: atelier-core/scripts/check.sh
+
+      - name: Desktop checks
+        run: atelier-desktop/scripts/check.sh

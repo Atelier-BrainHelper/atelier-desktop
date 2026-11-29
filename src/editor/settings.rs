@@ -1,0 +1,459 @@
+//! The Settings panel (ADR 0014): the workspace's settings, opened by the
+//! "Settings" entry of the sidebar or Cmd+, (Ctrl+, outside macOS).
+//!
+//! The settings belong to the workspace (the core's `WorkspaceSettings`),
+//! saved with its pages. For now there is one: the default reminder time,
+//! when a reminder on a date without a time rings. Its field takes the
+//! keyboard like the other fields: anything that reads as a time (`8am`,
+//! `7:30 pm`, `17:45`), Enter to apply, Escape to close without changing
+//! it.
+
+use atelier_core::{ImportDestination, TimeOfDay, WorkspaceSettings};
+use gpui::{
+    Context, CursorStyle, FontWeight, IntoElement, MouseButton, anchored, deferred, div,
+    prelude::*, px,
+};
+
+use super::Editor;
+use super::sidebar::sidebar_icon;
+use super::text_field::TextField;
+use crate::preferences::{DevicePreferences, PreferencesFile};
+use crate::theme::{self, PaperColor};
+use crate::window_frame::WindowButtonsSide;
+
+/// The Settings panel, while open.
+pub(super) struct SettingsPanel {
+    /// The default reminder time, as typed.
+    pub(super) reminder_time_field: TextField,
+}
+
+impl Editor {
+    /// The "Settings" entry or Cmd+,: opens the panel, or closes it.
+    pub(super) fn toggle_settings(&mut self, cx: &mut Context<Self>) {
+        if self.close_settings(cx) {
+            return;
+        }
+        // Leaves any other field first.
+        self.close_fields(cx);
+        let reminder_time = self.workspace.settings().default_reminder_time;
+        self.settings_panel = Some(SettingsPanel {
+            reminder_time_field: TextField::all_selected(reminder_time.label()),
+        });
+        cx.notify();
+    }
+
+    /// The time typed in the default reminder time field, `None` when it
+    /// isn't one.
+    fn typed_reminder_time(&self) -> Option<TimeOfDay> {
+        let panel = self.settings_panel.as_ref()?;
+        TimeOfDay::parse(panel.reminder_time_field.text())
+    }
+
+    /// Applies this device's saved preferences, and saves the next changes
+    /// to `preferences_file`.
+    pub fn use_preferences_file(&mut self, preferences_file: PreferencesFile) {
+        self.paper_color = preferences_file.load().paper_color;
+        self.preferences_file = Some(preferences_file);
+    }
+
+    /// A paper color swatch: tints the app at once, panel still open, so
+    /// that colors can be compared, and remembers it on this device.
+    pub(super) fn select_paper_color(&mut self, paper_color: PaperColor, cx: &mut Context<Self>) {
+        self.paper_color = paper_color;
+        self.save_preferences(cx);
+        cx.notify();
+    }
+
+    /// A "Window buttons" choice (Linux): moves the buttons of every window
+    /// at once, panel still open, and remembers it on this device.
+    pub(super) fn select_window_buttons_side(
+        &mut self,
+        window_buttons_side: WindowButtonsSide,
+        cx: &mut Context<Self>,
+    ) {
+        cx.set_global(window_buttons_side);
+        self.save_preferences(cx);
+        // The small windows draw their buttons too.
+        cx.refresh_windows();
+    }
+
+    /// Saves this device's preferences, when there is a file for them. A
+    /// failed save is only logged: the choice still applies until the app
+    /// closes.
+    fn save_preferences(&self, cx: &Context<Self>) {
+        let Some(preferences_file) = &self.preferences_file else {
+            return;
+        };
+        let preferences = DevicePreferences {
+            paper_color: self.paper_color,
+            window_buttons_side: WindowButtonsSide::current(cx),
+        };
+        if let Err(error) = preferences_file.save(preferences) {
+            log::warn!("the device's preferences weren't saved: {error}");
+        }
+    }
+
+    /// Enter in the settings: applies the typed time and closes the panel.
+    /// Text that isn't a time keeps the panel open.
+    pub(super) fn apply_settings(&mut self, cx: &mut Context<Self>) {
+        let Some(default_reminder_time) = self.typed_reminder_time() else {
+            return;
+        };
+        self.workspace.set_settings(WorkspaceSettings {
+            default_reminder_time,
+        });
+        self.close_settings(cx);
+    }
+
+    /// Escape, a click outside, or the entry again: the panel closes,
+    /// keeping what was applied. Returns `false` when it wasn't open.
+    pub(super) fn close_settings(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.settings_panel.take().is_none() {
+            return false;
+        }
+        cx.notify();
+        true
+    }
+
+    // --- Drawing ------------------------------------------------------------
+
+    /// The "Settings" entry at the bottom of the sidebar, with the panel
+    /// next to it when open.
+    pub(super) fn render_settings_entry(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let is_open = self.settings_panel.is_some();
+        div()
+            .id("settings-entry")
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(18.))
+            .rounded(px(4.))
+            .cursor(CursorStyle::PointingHand)
+            .hover(|style| style.bg(theme::hover()))
+            .when(is_open, |entry| entry.bg(theme::sidebar_selected()))
+            .child(sidebar_icon(
+                "icons/sliders-horizontal.svg",
+                15.,
+                theme::sidebar_icon(),
+            ))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|editor, _, window, cx| {
+                window.focus(&editor.focus_handle, cx);
+                editor.toggle_settings(cx);
+            }))
+            .when_some(self.render_settings_panel(cx), |entry, panel| {
+                entry.child(
+                    deferred(anchored().snap_to_window_with_margin(px(8.)).child(panel))
+                        .with_priority(1),
+                )
+            })
+    }
+
+    /// The panel: one row per setting.
+    fn render_settings_panel(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let panel = self.settings_panel.as_ref()?;
+        let field = panel.reminder_time_field.render(
+            div()
+                .flex()
+                .items_center()
+                .w(px(120.))
+                .h(px(30.))
+                .px(px(8.))
+                .rounded(px(4.))
+                .bg(theme::hover())
+                .overflow_hidden(),
+            "8:00 AM",
+        );
+        let hint = match self.typed_reminder_time() {
+            Some(_) => "Enter to apply · Esc to close",
+            None => "Not a time: try 8am or 7:30 pm",
+        };
+        Some(
+            div()
+                .id("settings-panel")
+                .occlude()
+                .ml(px(theme::SIDEBAR_WIDTH - 72.))
+                .mt(px(-224.))
+                .w(px(360.))
+                .p(px(12.))
+                .bg(theme::surface())
+                .rounded(px(8.))
+                .border_1()
+                .border_color(theme::border())
+                .shadow_lg()
+                .text_size(px(14.))
+                .text_color(theme::text())
+                .font_weight(FontWeight::NORMAL)
+                .on_mouse_down_out(cx.listener(|editor, _, _, cx| {
+                    editor.close_settings(cx);
+                }))
+                .child(
+                    div()
+                        .pb(px(8.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Settings"),
+                )
+                .child(self.render_paper_color_row(cx))
+                // Elsewhere, the system draws the window buttons.
+                .when(cfg!(target_os = "linux"), |panel| {
+                    panel.child(self.render_window_buttons_row(cx))
+                })
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.))
+                        .child(
+                            div().child("Default reminder time").child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(theme::text_muted())
+                                    .child("For reminders on a date without a time"),
+                            ),
+                        )
+                        .child(field),
+                )
+                .child(
+                    div()
+                        .pt(px(8.))
+                        .text_size(px(12.))
+                        .text_color(theme::text_muted())
+                        .child(hint),
+                )
+                .child(self.render_import_row(cx)),
+        )
+    }
+
+    /// The "Import" section: a whole workspace exported from another app,
+    /// imported to the top level.
+    fn render_import_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .mt(px(12.))
+            .pt(px(12.))
+            .border_t_1()
+            .border_color(theme::border())
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .child(
+                div().child("Import").child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme::text_muted())
+                        .child("A workspace exported from Notion as HTML (.zip)"),
+                ),
+            )
+            .child(
+                div()
+                    .id("settings-import-workspace")
+                    .debug_selector(|| "settings-import-workspace".to_string())
+                    .px(px(8.))
+                    .py(px(4.))
+                    .rounded(px(4.))
+                    .bg(theme::hover())
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(|style| style.bg(theme::border()))
+                    .child("Import a Notion workspace…")
+                    .on_click(cx.listener(|editor, _, _, cx| {
+                        editor.close_settings(cx);
+                        editor.choose_import_files(ImportDestination::TopLevel, cx);
+                    })),
+            )
+    }
+
+    /// The "Window buttons" setting (Linux): one choice per side.
+    fn render_window_buttons_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let current_side = WindowButtonsSide::current(cx);
+        let choices = WindowButtonsSide::ALL
+            .iter()
+            .enumerate()
+            .map(|(index, &side)| {
+                div()
+                    .id(("window-buttons-side", index))
+                    .px(px(8.))
+                    .py(px(2.))
+                    .rounded(px(4.))
+                    .cursor(CursorStyle::PointingHand)
+                    .map(|choice| {
+                        if side == current_side {
+                            choice.bg(theme::sidebar_selected())
+                        } else {
+                            choice.hover(|style| style.bg(theme::hover()))
+                        }
+                    })
+                    .child(side.name())
+                    .on_click(cx.listener(move |editor, _, _, cx| {
+                        editor.select_window_buttons_side(side, cx);
+                    }))
+            });
+        div()
+            .pb(px(12.))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .child(
+                div().child("Window buttons").child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme::text_muted())
+                        .child("Minimise, maximise and close"),
+                ),
+            )
+            .child(div().flex().items_center().gap(px(2.)).children(choices))
+    }
+
+    /// The "Paper colour" setting: its current name and one swatch per color.
+    fn render_paper_color_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let swatches = PaperColor::ALL.iter().enumerate().map(|(index, &color)| {
+            let is_selected = color == self.paper_color;
+            div()
+                .id(("paper-color", index))
+                .size(px(theme::PAPER_SWATCH_SIZE))
+                .rounded_full()
+                .bg(color.swatch())
+                .border_2()
+                .border_color(if is_selected {
+                    theme::text()
+                } else {
+                    theme::border()
+                })
+                .cursor(CursorStyle::PointingHand)
+                .on_click(cx.listener(move |editor, _, _, cx| {
+                    editor.select_paper_color(color, cx);
+                }))
+        });
+        div()
+            .pb(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .pb(px(6.))
+                    .child("Paper colour")
+                    .child(
+                        div()
+                            .text_color(theme::text_muted())
+                            .child(self.paper_color.name()),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(theme::PAPER_SWATCH_GAP))
+                    .children(swatches),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use atelier_core::{BlockKind, Caret};
+    use gpui::{Entity, TestAppContext, VisualTestContext};
+
+    use crate::editor::test_support::open_editor;
+
+    const PAGE: &[(BlockKind, &str, usize)] = &[
+        (BlockKind::Title, "T", 0),
+        (BlockKind::Paragraph, "text", 0),
+    ];
+
+    fn reminder_time(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> TimeOfDay {
+        editor.read_with(cx, |editor, _| {
+            editor.workspace.settings().default_reminder_time
+        })
+    }
+
+    #[gpui::test]
+    fn the_settings_open_on_the_current_reminder_time(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
+        cx.simulate_keystrokes("secondary-,");
+        editor.read_with(cx, |editor, _| {
+            let panel = editor.settings_panel.as_ref().unwrap();
+            assert_eq!(panel.reminder_time_field.text(), "8:00 AM");
+        });
+        cx.simulate_keystrokes("secondary-,");
+        editor.read_with(cx, |editor, _| assert!(editor.settings_panel.is_none()));
+    }
+
+    #[gpui::test]
+    fn choosing_a_paper_color_keeps_the_settings_open(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
+        cx.simulate_keystrokes("secondary-,");
+        editor.update(cx, |editor, cx| {
+            assert_eq!(editor.paper_color, PaperColor::Ice);
+            editor.select_paper_color(PaperColor::Sage, cx);
+        });
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.paper_color, PaperColor::Sage);
+            assert!(editor.settings_panel.is_some());
+        });
+    }
+
+    #[gpui::test]
+    fn a_chosen_paper_color_is_back_at_the_next_launch(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let preferences_path = folder.path().join("preferences.txt");
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
+        editor.update(cx, |editor, cx| {
+            editor.use_preferences_file(PreferencesFile::at(&preferences_path));
+            editor.select_paper_color(PaperColor::Lilac, cx);
+            editor.paper_color = PaperColor::default();
+            editor.use_preferences_file(PreferencesFile::at(&preferences_path));
+            assert_eq!(editor.paper_color, PaperColor::Lilac);
+        });
+    }
+
+    #[gpui::test]
+    fn a_chosen_window_buttons_side_applies_and_is_saved(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let preferences_path = folder.path().join("preferences.txt");
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
+        cx.simulate_keystrokes("secondary-,");
+        editor.update(cx, |editor, cx| {
+            assert_eq!(WindowButtonsSide::current(cx), WindowButtonsSide::Left);
+            editor.use_preferences_file(PreferencesFile::at(&preferences_path));
+            editor.select_paper_color(PaperColor::Lilac, cx);
+            editor.select_window_buttons_side(WindowButtonsSide::System, cx);
+            assert_eq!(WindowButtonsSide::current(cx), WindowButtonsSide::System);
+            assert!(editor.settings_panel.is_some());
+        });
+        let saved = PreferencesFile::at(&preferences_path).load();
+        assert_eq!(saved.window_buttons_side, WindowButtonsSide::System);
+        // Choosing a side keeps the paper color chosen before.
+        assert_eq!(saved.paper_color, PaperColor::Lilac);
+    }
+
+    #[gpui::test]
+    fn typing_a_time_then_enter_changes_the_default_reminder_time(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
+        cx.simulate_keystrokes("secondary-,");
+        cx.simulate_input("7:30 pm");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(reminder_time(&editor, cx), TimeOfDay::new(19, 30).unwrap());
+        editor.read_with(cx, |editor, _| {
+            assert!(editor.settings_panel.is_none());
+            assert_eq!(
+                editor.page().blocks[1].text,
+                "text",
+                "the page is untouched"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn text_that_is_not_a_time_changes_nothing(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
+        cx.simulate_keystrokes("secondary-,");
+        cx.simulate_input("early");
+        cx.simulate_keystrokes("enter");
+        editor.read_with(cx, |editor, _| assert!(editor.settings_panel.is_some()));
+        cx.simulate_keystrokes("escape");
+        editor.read_with(cx, |editor, _| assert!(editor.settings_panel.is_none()));
+        assert_eq!(reminder_time(&editor, cx), TimeOfDay::new(8, 0).unwrap());
+    }
+}

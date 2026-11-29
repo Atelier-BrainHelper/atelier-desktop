@@ -1,0 +1,330 @@
+//! The files GPUI loads by path, read into the program when it is compiled:
+//! the interface's icons (`assets/icons/`) and the symbols a page can use
+//! as its icon (`assets/page-icons/`, see `page_icons`).
+
+use std::borrow::Cow;
+
+use gpui::{AssetSource, Result, SharedString};
+
+use crate::page_icons::PAGE_SYMBOLS;
+
+/// Every icon, with the path the interface asks for.
+const ICONS: &[(&str, &[u8])] = &[
+    (
+        "icons/align-left.svg",
+        include_bytes!("../assets/icons/align-left.svg"),
+    ),
+    (
+        "icons/app-window.svg",
+        include_bytes!("../assets/icons/app-window.svg"),
+    ),
+    (
+        "icons/arrow-down.svg",
+        include_bytes!("../assets/icons/arrow-down.svg"),
+    ),
+    (
+        "icons/arrow-up.svg",
+        include_bytes!("../assets/icons/arrow-up.svg"),
+    ),
+    (
+        "icons/arrow-up-down.svg",
+        include_bytes!("../assets/icons/arrow-up-down.svg"),
+    ),
+    (
+        "icons/at-sign.svg",
+        include_bytes!("../assets/icons/at-sign.svg"),
+    ),
+    (
+        "icons/baseline.svg",
+        include_bytes!("../assets/icons/baseline.svg"),
+    ),
+    ("icons/bell.svg", include_bytes!("../assets/icons/bell.svg")),
+    ("icons/bold.svg", include_bytes!("../assets/icons/bold.svg")),
+    (
+        "icons/calendar.svg",
+        include_bytes!("../assets/icons/calendar.svg"),
+    ),
+    (
+        "icons/toggle-heading-1.svg",
+        include_bytes!("../assets/icons/toggle-heading-1.svg"),
+    ),
+    (
+        "icons/toggle-heading-2.svg",
+        include_bytes!("../assets/icons/toggle-heading-2.svg"),
+    ),
+    (
+        "icons/toggle-heading-3.svg",
+        include_bytes!("../assets/icons/toggle-heading-3.svg"),
+    ),
+    (
+        "icons/toggle-heading-4.svg",
+        include_bytes!("../assets/icons/toggle-heading-4.svg"),
+    ),
+    (
+        "icons/chevron-down.svg",
+        include_bytes!("../assets/icons/chevron-down.svg"),
+    ),
+    (
+        "icons/chevron-left.svg",
+        include_bytes!("../assets/icons/chevron-left.svg"),
+    ),
+    (
+        "icons/chevron-right.svg",
+        include_bytes!("../assets/icons/chevron-right.svg"),
+    ),
+    (
+        "icons/check.svg",
+        include_bytes!("../assets/icons/check.svg"),
+    ),
+    (
+        "icons/circle-chevron-down.svg",
+        include_bytes!("../assets/icons/circle-chevron-down.svg"),
+    ),
+    (
+        "icons/circle-dot.svg",
+        include_bytes!("../assets/icons/circle-dot.svg"),
+    ),
+    (
+        "icons/clipboard-paste.svg",
+        include_bytes!("../assets/icons/clipboard-paste.svg"),
+    ),
+    (
+        "icons/clock.svg",
+        include_bytes!("../assets/icons/clock.svg"),
+    ),
+    ("icons/code.svg", include_bytes!("../assets/icons/code.svg")),
+    (
+        "icons/copy-plus.svg",
+        include_bytes!("../assets/icons/copy-plus.svg"),
+    ),
+    ("icons/copy.svg", include_bytes!("../assets/icons/copy.svg")),
+    (
+        "icons/database.svg",
+        include_bytes!("../assets/icons/database.svg"),
+    ),
+    (
+        "icons/drag-handle.svg",
+        include_bytes!("../assets/icons/drag-handle.svg"),
+    ),
+    (
+        "icons/ellipsis.svg",
+        include_bytes!("../assets/icons/ellipsis.svg"),
+    ),
+    ("icons/eye.svg", include_bytes!("../assets/icons/eye.svg")),
+    (
+        "icons/eye-off.svg",
+        include_bytes!("../assets/icons/eye-off.svg"),
+    ),
+    ("icons/file.svg", include_bytes!("../assets/icons/file.svg")),
+    (
+        "icons/file-text.svg",
+        include_bytes!("../assets/icons/file-text.svg"),
+    ),
+    (
+        "icons/filter.svg",
+        include_bytes!("../assets/icons/filter.svg"),
+    ),
+    (
+        "icons/folder-input.svg",
+        include_bytes!("../assets/icons/folder-input.svg"),
+    ),
+    ("icons/hash.svg", include_bytes!("../assets/icons/hash.svg")),
+    (
+        "icons/heading-1.svg",
+        include_bytes!("../assets/icons/heading-1.svg"),
+    ),
+    (
+        "icons/heading-2.svg",
+        include_bytes!("../assets/icons/heading-2.svg"),
+    ),
+    (
+        "icons/heading-3.svg",
+        include_bytes!("../assets/icons/heading-3.svg"),
+    ),
+    (
+        "icons/heading-4.svg",
+        include_bytes!("../assets/icons/heading-4.svg"),
+    ),
+    (
+        "icons/history.svg",
+        include_bytes!("../assets/icons/history.svg"),
+    ),
+    (
+        "icons/italic.svg",
+        include_bytes!("../assets/icons/italic.svg"),
+    ),
+    (
+        "icons/layout-grid.svg",
+        include_bytes!("../assets/icons/layout-grid.svg"),
+    ),
+    ("icons/link.svg", include_bytes!("../assets/icons/link.svg")),
+    (
+        "icons/list-collapse.svg",
+        include_bytes!("../assets/icons/list-collapse.svg"),
+    ),
+    (
+        "icons/list-ordered.svg",
+        include_bytes!("../assets/icons/list-ordered.svg"),
+    ),
+    (
+        "icons/list-todo.svg",
+        include_bytes!("../assets/icons/list-todo.svg"),
+    ),
+    ("icons/list.svg", include_bytes!("../assets/icons/list.svg")),
+    ("icons/lock.svg", include_bytes!("../assets/icons/lock.svg")),
+    (
+        "icons/message-square-text.svg",
+        include_bytes!("../assets/icons/message-square-text.svg"),
+    ),
+    (
+        "icons/minus.svg",
+        include_bytes!("../assets/icons/minus.svg"),
+    ),
+    (
+        "icons/palette.svg",
+        include_bytes!("../assets/icons/palette.svg"),
+    ),
+    (
+        "icons/panel-left-close.svg",
+        include_bytes!("../assets/icons/panel-left-close.svg"),
+    ),
+    (
+        "icons/paperclip.svg",
+        include_bytes!("../assets/icons/paperclip.svg"),
+    ),
+    (
+        "icons/pencil-line.svg",
+        include_bytes!("../assets/icons/pencil-line.svg"),
+    ),
+    (
+        "icons/phone.svg",
+        include_bytes!("../assets/icons/phone.svg"),
+    ),
+    ("icons/plus.svg", include_bytes!("../assets/icons/plus.svg")),
+    (
+        "icons/presentation.svg",
+        include_bytes!("../assets/icons/presentation.svg"),
+    ),
+    (
+        "icons/pointer.svg",
+        include_bytes!("../assets/icons/pointer.svg"),
+    ),
+    (
+        "icons/quote.svg",
+        include_bytes!("../assets/icons/quote.svg"),
+    ),
+    (
+        "icons/radical.svg",
+        include_bytes!("../assets/icons/radical.svg"),
+    ),
+    (
+        "icons/remove-formatting.svg",
+        include_bytes!("../assets/icons/remove-formatting.svg"),
+    ),
+    (
+        "icons/repeat-2.svg",
+        include_bytes!("../assets/icons/repeat-2.svg"),
+    ),
+    (
+        "icons/sliders-horizontal.svg",
+        include_bytes!("../assets/icons/sliders-horizontal.svg"),
+    ),
+    (
+        "icons/square-arrow-out-up-right.svg",
+        include_bytes!("../assets/icons/square-arrow-out-up-right.svg"),
+    ),
+    (
+        "icons/square-check.svg",
+        include_bytes!("../assets/icons/square-check.svg"),
+    ),
+    (
+        "icons/square-kanban.svg",
+        include_bytes!("../assets/icons/square-kanban.svg"),
+    ),
+    (
+        "icons/square-pen.svg",
+        include_bytes!("../assets/icons/square-pen.svg"),
+    ),
+    ("icons/star.svg", include_bytes!("../assets/icons/star.svg")),
+    (
+        "icons/strikethrough.svg",
+        include_bytes!("../assets/icons/strikethrough.svg"),
+    ),
+    (
+        "icons/table.svg",
+        include_bytes!("../assets/icons/table.svg"),
+    ),
+    (
+        "icons/trash-2.svg",
+        include_bytes!("../assets/icons/trash-2.svg"),
+    ),
+    (
+        "icons/trash.svg",
+        include_bytes!("../assets/icons/trash.svg"),
+    ),
+    ("icons/type.svg", include_bytes!("../assets/icons/type.svg")),
+    (
+        "icons/underline.svg",
+        include_bytes!("../assets/icons/underline.svg"),
+    ),
+    ("icons/x.svg", include_bytes!("../assets/icons/x.svg")),
+];
+
+/// Every file shipped inside the app, with its path.
+fn all_assets() -> impl Iterator<Item = (&'static str, &'static [u8])> {
+    ICONS.iter().copied().chain(
+        PAGE_SYMBOLS
+            .iter()
+            .map(|symbol| (symbol.path, symbol.bytes)),
+    )
+}
+
+/// The files shipped inside the app.
+pub struct Assets;
+
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        Ok(all_assets()
+            .find(|(asset_path, _)| *asset_path == path)
+            .map(|(_, bytes)| Cow::Borrowed(bytes)))
+    }
+
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        Ok(all_assets()
+            .filter(|(asset_path, _)| asset_path.starts_with(path))
+            .map(|(asset_path, _)| SharedString::from(asset_path))
+            .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_icon_is_an_svg_found_by_its_path() {
+        for (icon_path, bytes) in all_assets() {
+            let loaded = Assets.load(icon_path).unwrap().unwrap();
+            assert_eq!(loaded.as_ref(), bytes);
+            assert!(loaded.starts_with(b"<svg"), "{icon_path}");
+        }
+        assert!(Assets.load("icons/missing.svg").unwrap().is_none());
+    }
+
+    #[test]
+    fn every_icon_file_is_shipped_with_the_app() {
+        // An icon added to the folder but not to `ICONS` would draw as
+        // nothing, without any error.
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/icons");
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let file_name = entry.unwrap().file_name().into_string().unwrap();
+            if file_name.ends_with(".svg") {
+                let icon_path = format!("icons/{file_name}");
+                assert!(
+                    Assets.load(&icon_path).unwrap().is_some(),
+                    "{icon_path} is missing from ICONS"
+                );
+            }
+        }
+    }
+}

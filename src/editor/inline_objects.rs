@@ -1,0 +1,370 @@
+//! Inline objects in the text (ADR 0013, ADR 0014): page mentions
+//! (`@Page`), equations and dates, each stored by the core as one
+//! `INLINE_OBJECT_CHARACTER` with a mark saying what it is.
+//!
+//! The editor draws a mention as `@` and the page's current title, an
+//! equation as the room of its formula (see `equation_render`; its LaTeX
+//! source when it can't be drawn), and a date as `@` and its label seen
+//! from today (`@Tomorrow`). The drawn text is
+//! then longer than the stored one: [`DisplayedText`] converts offsets
+//! between the two, for the cursor, clicks, the selection and the IME. A
+//! click on an object opens it: the page of a mention, the source field of
+//! an equation (`equation_editor`), the date panel (`date_editor`).
+
+use std::ops::Range;
+
+use atelier_core::{Block, CalendarDate, DocumentId, TextMark, TextStyle};
+use gpui::{Pixels, Point};
+
+use super::Editor;
+
+/// What an inline object is, for what a click on it does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum InlineObject {
+    /// A mention of this page: a click opens it.
+    Mention(DocumentId),
+    /// An equation: a click opens its source.
+    Equation,
+    /// A date: a click opens the date panel.
+    Date,
+}
+
+/// The text of a block as drawn: every object replaced by its label.
+pub(super) struct DisplayedText {
+    /// What is drawn.
+    pub(super) text: String,
+    /// The objects, in text order.
+    objects: Vec<DisplayedObject>,
+}
+
+/// Where one object is, in the stored text and in the drawn text.
+struct DisplayedObject {
+    stored: Range<usize>,
+    displayed: Range<usize>,
+    object: InlineObject,
+    /// For an equation drawn as a formula, its source: the drawn text is
+    /// only its room.
+    drawn_equation: Option<String>,
+}
+
+impl DisplayedText {
+    /// The drawn text of `block`: each mention replaced by
+    /// `mention_label` of its page, each equation by `equation_room` of its
+    /// source (its source when that gives `None`: it can't be drawn), each
+    /// date by `@` and its label seen from `today`.
+    pub(super) fn new(
+        block: &Block,
+        mention_label: impl Fn(DocumentId) -> String,
+        equation_room: impl Fn(&str) -> Option<String>,
+        today: CalendarDate,
+    ) -> Self {
+        let mut text = String::with_capacity(block.text.len());
+        let mut objects = Vec::new();
+        let mut copied_up_to = 0;
+        // Marks are sorted by start, and objects never overlap.
+        for mark in &block.marks {
+            let mut drawn_equation = None;
+            let (label, object) = match &mark.style {
+                TextStyle::Mention { page } => (mention_label(*page), InlineObject::Mention(*page)),
+                TextStyle::Equation { latex } => match equation_room(latex) {
+                    Some(room) => {
+                        drawn_equation = Some(latex.clone());
+                        (room, InlineObject::Equation)
+                    }
+                    None => (latex.clone(), InlineObject::Equation),
+                },
+                TextStyle::Date { date } => (format!("@{}", date.label(today)), InlineObject::Date),
+                _ => continue,
+            };
+            text.push_str(&block.text[copied_up_to..mark.range.start]);
+            let label_start = text.len();
+            text.push_str(&label);
+            objects.push(DisplayedObject {
+                stored: mark.range.clone(),
+                displayed: label_start..text.len(),
+                object,
+                drawn_equation,
+            });
+            copied_up_to = mark.range.end;
+        }
+        text.push_str(&block.text[copied_up_to..]);
+        DisplayedText { text, objects }
+    }
+
+    /// The drawn offset of a stored offset.
+    pub(super) fn displayed_offset(&self, stored_offset: usize) -> usize {
+        let mut displayed_offset = stored_offset;
+        for object in &self.objects {
+            if stored_offset <= object.stored.start {
+                break;
+            }
+            if stored_offset < object.stored.end {
+                return object.displayed.start;
+            }
+            displayed_offset = object.displayed.end + (stored_offset - object.stored.end);
+        }
+        displayed_offset
+    }
+
+    /// The stored offset of a drawn offset. Inside an object's label, the
+    /// nearer end of the object: the cursor never goes into one.
+    pub(super) fn stored_offset(&self, displayed_offset: usize) -> usize {
+        let mut stored_offset = displayed_offset;
+        for object in &self.objects {
+            if displayed_offset <= object.displayed.start {
+                break;
+            }
+            if displayed_offset < object.displayed.end {
+                let nearer_start = displayed_offset - object.displayed.start
+                    <= object.displayed.end - displayed_offset;
+                return if nearer_start {
+                    object.stored.start
+                } else {
+                    object.stored.end
+                };
+            }
+            stored_offset = object.stored.end + (displayed_offset - object.displayed.end);
+        }
+        stored_offset
+    }
+
+    /// The drawn range of a stored range.
+    pub(super) fn displayed_range(&self, stored_range: &Range<usize>) -> Range<usize> {
+        self.displayed_offset(stored_range.start)..self.displayed_offset(stored_range.end)
+    }
+
+    /// The block's styles, moved onto the drawn text.
+    pub(super) fn displayed_marks(&self, marks: &[TextMark]) -> Vec<TextMark> {
+        marks
+            .iter()
+            .map(|mark| TextMark::new(self.displayed_range(&mark.range), mark.style.clone()))
+            .collect()
+    }
+
+    /// The equations drawn as formulas: the room of each in the drawn text,
+    /// and its source.
+    pub(super) fn drawn_equations(&self) -> Vec<(Range<usize>, String)> {
+        self.objects
+            .iter()
+            .filter_map(|object| {
+                let latex = object.drawn_equation.clone()?;
+                Some((object.displayed.clone(), latex))
+            })
+            .collect()
+    }
+
+    /// The objects: where each is drawn, where its character is stored,
+    /// and what it is.
+    fn objects(&self) -> impl Iterator<Item = (Range<usize>, usize, InlineObject)> + '_ {
+        self.objects
+            .iter()
+            .map(|object| (object.displayed.clone(), object.stored.start, object.object))
+    }
+}
+
+impl Editor {
+    /// The drawn text of a block of the open page.
+    pub(super) fn displayed_text(&self, block_index: usize) -> DisplayedText {
+        let block = &self.page().blocks[block_index];
+        let family = crate::theme::block_font_family(block.kind, block.font);
+        let spaces = self
+            .room_spaces
+            .borrow()
+            .get(family)
+            .copied()
+            .unwrap_or_default();
+        DisplayedText::new(
+            block,
+            |page| self.mention_label(page),
+            |latex| {
+                self.equation_renderer
+                    .render(latex)
+                    .map(|equation| super::equation_render::room(equation.width_em, spaces))
+            },
+            self.today,
+        )
+    }
+
+    /// Where a stored offset of a block is on screen, from the last frame's
+    /// layout: the top of the cursor there.
+    pub(super) fn position_of_offset(
+        &self,
+        block_index: usize,
+        offset: usize,
+    ) -> Option<Point<Pixels>> {
+        let displayed_offset = self.displayed_text(block_index).displayed_offset(offset);
+        self.block_layout(block_index)?
+            .position_for_index(displayed_offset)
+    }
+
+    /// The selected text with each object written as its label, for the
+    /// clipboard.
+    pub(super) fn selected_text_with_labels(&self) -> String {
+        let displayed_text = self.displayed_text(self.caret.block);
+        let selected_range = displayed_text.displayed_range(&self.selected_range());
+        displayed_text.text[selected_range].to_string()
+    }
+
+    /// The object under a point of a block, if any, with the offset of its
+    /// character: what a click opens.
+    pub(super) fn object_at_point(
+        &self,
+        block_index: usize,
+        position: Point<Pixels>,
+    ) -> Option<(usize, InlineObject)> {
+        let layout = self.block_layout(block_index)?;
+        let line_height = layout.line_height();
+        self.displayed_text(block_index)
+            .objects()
+            .find(|(displayed, _, _)| {
+                let (Some(start), Some(end)) = (
+                    layout.position_for_index(displayed.start),
+                    layout.position_for_index(displayed.end),
+                ) else {
+                    return false;
+                };
+                // A label on one line: between its two ends. One wrapped
+                // over two lines: on the first line after its start, or on
+                // the second before its end.
+                let on_line = |line_top: Pixels| {
+                    position.y >= line_top && position.y < line_top + line_height
+                };
+                if start.y == end.y {
+                    on_line(start.y) && position.x >= start.x && position.x < end.x
+                } else {
+                    (on_line(start.y) && position.x >= start.x)
+                        || (on_line(end.y) && position.x < end.x)
+                }
+            })
+            .map(|(_, stored_start, object)| (stored_start, object))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use atelier_core::{BlockKind, INLINE_OBJECT_CHARACTER, TextStyle};
+
+    /// A block "a" + mention + "bc" + mention, the mentions drawn as
+    /// "@Kyoto" and "@Osaka".
+    fn block_with_two_mentions() -> (Block, DocumentId, DocumentId) {
+        let (kyoto, osaka) = (DocumentId::new(), DocumentId::new());
+        let mention_length = INLINE_OBJECT_CHARACTER.len_utf8();
+        let text = format!("a{INLINE_OBJECT_CHARACTER}bc{INLINE_OBJECT_CHARACTER}");
+        let first = 1..1 + mention_length;
+        let second = first.end + 2..first.end + 2 + mention_length;
+        let block = Block::new(BlockKind::Paragraph, text).with_marks(vec![
+            TextMark::new(first, TextStyle::Mention { page: kyoto }),
+            TextMark::new(second, TextStyle::Mention { page: osaka }),
+        ]);
+        (block, kyoto, osaka)
+    }
+
+    /// A Wednesday.
+    fn today() -> CalendarDate {
+        CalendarDate::new(2026, 11, 18).unwrap()
+    }
+
+    fn displayed(block: &Block, kyoto: DocumentId) -> DisplayedText {
+        DisplayedText::new(
+            block,
+            |page| if page == kyoto { "@Kyoto" } else { "@Osaka" }.to_string(),
+            |_| None,
+            today(),
+        )
+    }
+
+    #[test]
+    fn mentions_are_drawn_as_their_labels() {
+        let (block, kyoto, _) = block_with_two_mentions();
+        assert_eq!(displayed(&block, kyoto).text, "a@Kyotobc@Osaka");
+    }
+
+    #[test]
+    fn offsets_after_a_mention_move_by_its_label() {
+        let (block, kyoto, _) = block_with_two_mentions();
+        let displayed_text = displayed(&block, kyoto);
+        // Stored: "a" (0) mention (1..4) "bc" (4..6) mention (6..9).
+        assert_eq!(displayed_text.displayed_offset(0), 0);
+        assert_eq!(displayed_text.displayed_offset(1), 1);
+        assert_eq!(displayed_text.displayed_offset(4), 7);
+        assert_eq!(displayed_text.displayed_offset(6), 9);
+        assert_eq!(displayed_text.displayed_offset(9), 15);
+        for stored_offset in [0, 1, 4, 5, 6, 9] {
+            let displayed_offset = displayed_text.displayed_offset(stored_offset);
+            assert_eq!(
+                displayed_text.stored_offset(displayed_offset),
+                stored_offset
+            );
+        }
+    }
+
+    #[test]
+    fn a_point_inside_a_label_goes_to_the_nearer_end_of_the_mention() {
+        let (block, kyoto, _) = block_with_two_mentions();
+        let displayed_text = displayed(&block, kyoto);
+        // "@Kyoto" is drawn at 1..7.
+        assert_eq!(displayed_text.stored_offset(2), 1);
+        assert_eq!(displayed_text.stored_offset(4), 1);
+        assert_eq!(displayed_text.stored_offset(5), 4);
+        assert_eq!(displayed_text.stored_offset(13), 9);
+    }
+
+    #[test]
+    fn styles_move_onto_the_drawn_text() {
+        let (block, kyoto, osaka) = block_with_two_mentions();
+        let displayed_text = displayed(&block, kyoto);
+        assert_eq!(
+            displayed_text.displayed_marks(&block.marks),
+            [
+                TextMark::new(1..7, TextStyle::Mention { page: kyoto }),
+                TextMark::new(9..15, TextStyle::Mention { page: osaka }),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_equation_is_drawn_as_its_source() {
+        let latex = TextStyle::Equation {
+            latex: "x^2".to_string(),
+        };
+        let block = Block::new(BlockKind::Paragraph, format!("a{INLINE_OBJECT_CHARACTER}b"))
+            .with_marks(vec![TextMark::new(1..4, latex)]);
+        let displayed_text = DisplayedText::new(&block, |_| unreachable!(), |_| None, today());
+        assert_eq!(displayed_text.text, "ax^2b");
+        assert_eq!(displayed_text.displayed_offset(4), 4);
+        assert_eq!(
+            displayed_text.objects().collect::<Vec<_>>(),
+            [(1..4, 1, InlineObject::Equation)]
+        );
+    }
+
+    #[test]
+    fn a_date_is_drawn_as_its_label_seen_from_today() {
+        let tomorrow = CalendarDate::new(2026, 11, 19).unwrap();
+        let block = Block::new(
+            BlockKind::Paragraph,
+            format!("on {INLINE_OBJECT_CHARACTER}"),
+        )
+        .with_marks(vec![TextMark::new(
+            3..6,
+            TextStyle::Date { date: tomorrow },
+        )]);
+        let displayed_text = DisplayedText::new(&block, |_| unreachable!(), |_| None, today());
+        assert_eq!(displayed_text.text, "on @Tomorrow");
+        assert_eq!(
+            displayed_text.objects().collect::<Vec<_>>(),
+            [(3..12, 3, InlineObject::Date)]
+        );
+        let a_day_later = DisplayedText::new(&block, |_| unreachable!(), |_| None, tomorrow);
+        assert_eq!(a_day_later.text, "on @Today", "the label follows the days");
+    }
+
+    #[test]
+    fn a_text_without_objects_is_drawn_as_it_is() {
+        let block = Block::new(BlockKind::Paragraph, "plain");
+        let displayed_text = DisplayedText::new(&block, |_| unreachable!(), |_| None, today());
+        assert_eq!(displayed_text.text, "plain");
+        assert_eq!(displayed_text.stored_offset(3), 3);
+    }
+}

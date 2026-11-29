@@ -6,7 +6,7 @@
 #   2. lints        (cargo clippy, warnings are errors)
 #   3. tests        (cargo test)
 #
-# The core has its own checks in its repository (`../core/scripts/check.sh`).
+# The core has its own checks in its repository (`../atelier-core/scripts/check.sh`).
 #
 # Usage, from anywhere in the repository:
 #
@@ -21,8 +21,8 @@ cd "$(dirname "$0")/.."
 
 step() { printf '\n\033[1m==> %s\033[0m\n' "$1"; }
 
-if [ ! -d ../core ]; then
-    echo "error: ../core not found. Clone atelier-core next to this repository (see README)."
+if [ ! -d ../atelier-core ]; then
+    echo "error: ../atelier-core not found. Clone atelier-core next to this repository (see README)."
     exit 1
 fi
 

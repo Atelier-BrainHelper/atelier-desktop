@@ -1,0 +1,155 @@
+# Release: when a tag `vX.Y.Z` (or `vX.Y.Z-alpha`…) is pushed, builds the macOS
+# disk image and the Linux AppImage, then publishes them in a GitHub Release.
+#
+# The tag must exist in BOTH repositories (desktop and core, same name): the
+# core is cloned at that same tag, so the release is always built from the
+# exact core version it was made with. `scripts/release.sh` does this.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # appimagetool, pinned to one version and checked against its published
+  # checksum: the workflow runs the exact file we reviewed.
+  APPIMAGETOOL_URL: https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+  APPIMAGETOOL_SHA256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+
+jobs:
+  build:
+    name: Build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: true
+      matrix:
+        # Ubuntu 22.04: an old system, so the AppImage runs on most distributions.
+        os: [macos-latest, ubuntu-22.04]
+    steps:
+      - name: Clone the desktop app
+        uses: actions/checkout@v4
+        with:
+          path: atelier-desktop
+
+      - name: Clone the core at the same tag
+        uses: actions/checkout@v4
+        with:
+          repository: Atelier-BrainHelper/atelier-core
+          ssh-key: ${{ secrets.CORE_DEPLOY_KEY }}
+          ref: ${{ github.ref_name }}
+          path: atelier-core
+
+      # Catches a tag typed by mistake: `v0.0.2` on code still at 0.0.1.
+      - name: Check that the tag matches the version in Cargo.toml
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          label="${TAG#v}"
+          tag_version="${label%%-*}"
+          for repo in atelier-desktop atelier-core; do
+            cargo_version="$(sed -n 's/^version = "\(.*\)"/\1/p' "${repo}/Cargo.toml" | head -n 1)"
+            if [ "${cargo_version}" != "${tag_version}" ]; then
+              echo "error: tag ${TAG} but ${repo}/Cargo.toml says ${cargo_version}" >&2
+              exit 1
+            fi
+          done
+
+      - name: Install the Linux build libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake clang pkg-config \
+            libssl-dev libfontconfig-dev libwayland-dev libxkbcommon-x11-dev \
+            libx11-xcb-dev libglib2.0-dev libvulkan1 mesa-vulkan-drivers
+
+      - name: Install appimagetool
+        if: runner.os == 'Linux'
+        run: |
+          curl -fsSL -o "${RUNNER_TEMP}/appimagetool" "${APPIMAGETOOL_URL}"
+          echo "${APPIMAGETOOL_SHA256}  ${RUNNER_TEMP}/appimagetool" | sha256sum --check
+          chmod +x "${RUNNER_TEMP}/appimagetool"
+          echo "APPIMAGETOOL=${RUNNER_TEMP}/appimagetool" >> "${GITHUB_ENV}"
+
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal
+
+      - name: Cache compiled dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            atelier-core
+            atelier-desktop
+
+      - name: Build the macOS disk image
+        if: runner.os == 'macOS'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: atelier-desktop/scripts/bundle-macos.sh "${TAG#v}"
+
+      - name: Build the Linux AppImage
+        if: runner.os == 'Linux'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: atelier-desktop/scripts/bundle-linux.sh "${TAG#v}"
+
+      - name: Keep the result
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ runner.os }}
+          path: |
+            atelier-desktop/target/bundle/*.dmg
+            atelier-desktop/target/bundle/*.AppImage
+          if-no-files-found: error
+
+  publish:
+    name: Publish the GitHub Release
+    needs: build
+    runs-on: ubuntu-22.04
+    # The only job allowed to write: it creates the release.
+    permissions:
+      contents: write
+    steps:
+      - name: Download the builds
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cd dist
+          chmod +x ./*.AppImage
+          sha256sum ./* | sed 's|\./||' > SHA256SUMS.txt
+
+          # A version with a dash (0.0.1-alpha) is a pre-release.
+          prerelease=""
+          if [[ "${TAG}" == *-* ]]; then prerelease="--prerelease"; fi
+
+          cat > ../notes.md << 'NOTES'
+          Early test version of Atelier. Expect rough edges.
+
+          **macOS (Apple Silicon)**: open the `.dmg` and drag Atelier to Applications.
+          The app is not notarized by Apple yet, so macOS refuses to open it the first
+          time: right-click Atelier, choose Open, then confirm. If macOS still refuses:
+          `xattr -d com.apple.quarantine /Applications/Atelier.app`.
+
+          **Linux (x86_64)**: make the `.AppImage` executable and run it
+          (`chmod +x Atelier-*.AppImage && ./Atelier-*.AppImage`). It needs a graphics
+          driver with Vulkan, and a Secret Service (GNOME Keyring or KWallet) to keep
+          the workspace key. On recent Ubuntu, `libfuse2` may be needed.
+
+          `SHA256SUMS.txt` lists the checksum of each file.
+          NOTES
+
+          gh release create "${TAG}" ./* \
+            --repo "${GITHUB_REPOSITORY}" \
+            --title "Atelier ${TAG#v}" \
+            --notes-file ../notes.md \
+            ${prerelease}

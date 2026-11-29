@@ -1,0 +1,987 @@
+//! The menu of a database view, opened by the settings button right of the
+//! view tabs: the view's name, then its settings and the database's.
+//!
+//! - **View settings**: "Layout type" (a table for now; gallery and board
+//!   come later), "Property visibility" (which columns this view shows),
+//!   "Filter" (see `view_filters`), "Sort" (see `view_sorts`), then
+//!   "Conditional Colour", which doesn't work yet.
+//! - **Data source**: "Data Source" (not yet), "Edit properties" (the list
+//!   of properties; one opens its property menu), then "Lock Database"
+//!   (not yet).
+//!
+//! At the bottom, "Delete view" removes the view, unless it is the
+//! database's last one. A right click on a view's tab opens a small menu
+//! with the same "Delete view" ([`ViewTabMenu`]). A click on the icon left
+//! of the name opens the icon picker for the view.
+//!
+//! Every change goes through `Workspace::edit_database` and is one undo
+//! step. The name is saved when the menu closes (Enter, Escape, a click
+//! outside), like the property menu's.
+
+use atelier_core::{EditKind, PropertyId, PropertyType, ViewId, ViewLayout, ViewsOwner};
+use gpui::{AnyElement, Context, Pixels, Point, div, prelude::*, px, svg};
+
+use super::Editor;
+use super::icon_picker::IconTarget;
+use super::menu::{self, Shortcut};
+use super::table::{property_icon_of, view_icon};
+use super::text_field::TextField;
+use crate::theme;
+
+/// The open view menu.
+pub(super) struct ViewMenu {
+    /// Whose view this is: a database's, or a view block's.
+    pub(super) owner: ViewsOwner,
+    /// The view the menu changes: the one shown when it opened.
+    pub(super) view: ViewId,
+    /// The name being typed.
+    name: TextField,
+    /// What the menu shows.
+    pub(super) page: ViewMenuPage,
+    /// On a filter's page, the text or number being typed for it, when its
+    /// condition takes one. Saved when the page is left.
+    pub(super) filter_field: Option<TextField>,
+}
+
+/// The menu of a right click on a view's tab.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct ViewTabMenu {
+    owner: ViewsOwner,
+    view: ViewId,
+    /// Where it opens, in the window.
+    position: Point<Pixels>,
+}
+
+/// The pages of the view menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ViewMenuPage {
+    /// The name and the settings.
+    Main,
+    /// The layouts to choose from.
+    LayoutType,
+    /// Every property, with whether this view shows it.
+    PropertyVisibility,
+    /// Every property, each opening its property menu.
+    EditProperties,
+    /// The view's sorts, and the properties it could also sort by.
+    Sort,
+    /// The view's filters, and the properties it could also filter.
+    Filters,
+    /// One filter, by its position: its condition and what it looks for.
+    FilterEdit(usize),
+    /// A board's select and status properties, one of which makes its
+    /// columns.
+    GroupBy,
+}
+
+impl ViewMenu {
+    /// The field that takes typing: the name on the menu's first page, the
+    /// filter's text or number on a filter's page.
+    pub(super) fn name_field(&self) -> Option<&TextField> {
+        match self.page {
+            ViewMenuPage::Main => Some(&self.name),
+            ViewMenuPage::FilterEdit(_) => self.filter_field.as_ref(),
+            _ => None,
+        }
+    }
+
+    pub(super) fn name_field_mut(&mut self) -> Option<&mut TextField> {
+        match self.page {
+            ViewMenuPage::Main => Some(&mut self.name),
+            ViewMenuPage::FilterEdit(_) => self.filter_field.as_mut(),
+            _ => None,
+        }
+    }
+}
+
+/// The layouts offered by "Layout type", and whether each works yet.
+const LAYOUTS: [(&str, &str, Option<ViewLayout>); 3] = [
+    ("Table", "icons/table.svg", Some(ViewLayout::Table)),
+    (
+        "Gallery",
+        "icons/layout-grid.svg",
+        Some(ViewLayout::Gallery),
+    ),
+    (
+        "Board",
+        "icons/square-kanban.svg",
+        Some(ViewLayout::Board { group_by: None }),
+    ),
+];
+
+impl Editor {
+    // --- Opening and closing ----------------------------------------------------
+
+    /// The settings button: opens the menu of the shown view, or closes it
+    /// if it is open.
+    pub(super) fn toggle_view_menu(&mut self, owner: ViewsOwner, cx: &mut Context<Self>) {
+        let database_id = owner.database();
+        if self.view_menu.is_some() {
+            return self.close_view_menu(cx);
+        }
+        self.close_fields(cx);
+        let Some(database) = self.workspace.database(database_id) else {
+            return;
+        };
+        let view = self.shown_view(owner, database);
+        self.view_menu = Some(ViewMenu {
+            owner,
+            view: view.id,
+            name: TextField::new(view.name.clone()),
+            page: ViewMenuPage::Main,
+            filter_field: None,
+        });
+        cx.notify();
+    }
+
+    /// A click on a sort chip: opens the menu of the shown view on its
+    /// "Sort" page (or keeps it open there).
+    pub(super) fn open_view_sort_menu(&mut self, owner: ViewsOwner, cx: &mut Context<Self>) {
+        let _database_id = owner.database();
+        if self.view_menu.is_none() {
+            self.toggle_view_menu(owner, cx);
+        }
+        self.show_view_menu_page(ViewMenuPage::Sort, cx);
+    }
+
+    /// The button of a board grouping by nothing: opens the shown view's
+    /// menu on its "Group by" page.
+    pub(super) fn open_view_group_by_menu(&mut self, owner: ViewsOwner, cx: &mut Context<Self>) {
+        let _database_id = owner.database();
+        if self.view_menu.is_none() {
+            self.toggle_view_menu(owner, cx);
+        }
+        self.show_view_menu_page(ViewMenuPage::GroupBy, cx);
+    }
+
+    /// "Group by": makes a board's columns from another property, as one
+    /// undo step, then shows the menu's first page.
+    fn set_board_group_by(
+        &mut self,
+        owner: ViewsOwner,
+        view_id: ViewId,
+        property: PropertyId,
+        cx: &mut Context<Self>,
+    ) {
+        let _database_id = owner.database();
+        self.start_undo_step(EditKind::Other);
+        if let Err(error) = self.workspace.edit_views(owner, |views| {
+            views.set_board_group_by(view_id, Some(property))
+        }) {
+            self.show_notice(error.to_string());
+        }
+        self.table_scroll_x.remove(&owner);
+        self.show_view_menu_page(ViewMenuPage::Main, cx);
+    }
+
+    /// A right click on a view's tab: opens its small menu there.
+    pub(super) fn open_view_tab_menu(
+        &mut self,
+        owner: ViewsOwner,
+        view: ViewId,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_fields(cx);
+        self.view_tab_menu = Some(ViewTabMenu {
+            owner,
+            view,
+            position,
+        });
+        cx.notify();
+    }
+
+    /// Closes the menu of a view's tab. Returns `false` when it wasn't
+    /// open.
+    pub(super) fn close_view_tab_menu(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.view_tab_menu.take().is_none() {
+            return false;
+        }
+        cx.notify();
+        true
+    }
+
+    /// Closes the view menu, saving its name if it changed (and isn't
+    /// blank), and the filter being typed.
+    pub(super) fn close_view_menu(&mut self, cx: &mut Context<Self>) {
+        self.commit_filter_value();
+        let Some(menu) = self.view_menu.take() else {
+            return;
+        };
+        cx.notify();
+        let new_name = menu.name.text().trim().to_string();
+        let current_name = self
+            .owner_view(menu.owner, menu.view)
+            .map(|view| view.name.clone());
+        if new_name.is_empty() || current_name.as_deref() == Some(new_name.as_str()) {
+            return;
+        }
+        self.start_undo_step(EditKind::Other);
+        if let Err(error) = self
+            .workspace
+            .edit_views(menu.owner, |views| views.rename_view(menu.view, new_name))
+        {
+            self.show_notice(error.to_string());
+        }
+    }
+
+    /// Shows another page of the view menu, saving the filter being typed
+    /// on the page it leaves.
+    pub(super) fn show_view_menu_page(&mut self, page: ViewMenuPage, cx: &mut Context<Self>) {
+        self.commit_filter_value();
+        if let Some(menu) = &mut self.view_menu {
+            menu.page = page;
+            menu.filter_field = None;
+        }
+        cx.notify();
+    }
+
+    // --- Actions ----------------------------------------------------------------
+
+    /// "Delete view": removes a view of a database, as one undo step. The
+    /// core refuses to remove the last one; the menus show the button
+    /// faded then. If it was shown, the first view is shown instead.
+    pub(super) fn delete_view(
+        &mut self,
+        owner: ViewsOwner,
+        view_id: ViewId,
+        cx: &mut Context<Self>,
+    ) {
+        let _database_id = owner.database();
+        self.close_view_tab_menu(cx);
+        self.close_view_menu(cx);
+        self.start_undo_step(EditKind::Other);
+        if let Err(error) = self
+            .workspace
+            .edit_views(owner, |views| views.remove_view(view_id))
+        {
+            self.show_notice(error.to_string());
+        }
+        self.table_scroll_x.remove(&owner);
+        cx.notify();
+    }
+
+    /// The icon square of the view menu: the icon picker for the view.
+    fn change_view_icon(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(menu) = &self.view_menu else {
+            return;
+        };
+        let target = IconTarget::View(menu.owner, menu.view);
+        self.open_icon_picker_for(target, position, cx);
+    }
+
+    /// Hides a property in a view, or shows it again: one undo step. Used by
+    /// "Property visibility" and by the property menu's "Hide".
+    pub(super) fn set_property_hidden(
+        &mut self,
+        owner: ViewsOwner,
+        view: ViewId,
+        property: PropertyId,
+        hidden: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let _database_id = owner.database();
+        self.start_undo_step(EditKind::Other);
+        if let Err(error) = self.workspace.edit_views(owner, |views| {
+            views.set_property_hidden(view, property, hidden)
+        }) {
+            self.show_notice(error.to_string());
+        }
+        cx.notify();
+    }
+
+    /// "Property visibility": shows a hidden property, hides a shown one.
+    fn toggle_property_visibility(&mut self, property: PropertyId, cx: &mut Context<Self>) {
+        let Some(menu) = &self.view_menu else {
+            return;
+        };
+        let (owner, view_id) = (menu.owner, menu.view);
+        let is_shown = self
+            .owner_view(owner, view_id)
+            .is_some_and(|view| view.shows(property));
+        self.set_property_hidden(owner, view_id, property, is_shown, cx);
+    }
+
+    /// "Layout type": lays the view out another way.
+    fn set_view_layout(&mut self, layout: ViewLayout, cx: &mut Context<Self>) {
+        let Some(menu) = &self.view_menu else {
+            return;
+        };
+        let (owner, view_id) = (menu.owner, menu.view);
+        let current_layout = self.owner_view(owner, view_id).map(|view| view.layout);
+        // The same layout keeps its settings (a board keeps its grouping).
+        let is_same_layout = current_layout.is_some_and(|current| {
+            std::mem::discriminant(&current) == std::mem::discriminant(&layout)
+        });
+        if !is_same_layout {
+            self.start_undo_step(EditKind::Other);
+            if let Err(error) = self
+                .workspace
+                .edit_views(owner, |views| views.set_view_layout(view_id, layout))
+            {
+                self.show_notice(error.to_string());
+            }
+        }
+        self.show_view_menu_page(ViewMenuPage::Main, cx);
+    }
+
+    /// "Edit properties": closes the view menu and opens the property's
+    /// menu in its place.
+    fn edit_property_from_view_menu(&mut self, property: PropertyId, cx: &mut Context<Self>) {
+        let Some(database_id) = self.view_menu.as_ref().map(|menu| menu.owner) else {
+            return;
+        };
+        self.close_view_menu(cx);
+        self.open_property_menu(database_id, property, cx);
+        if let Some(property_menu) = &mut self.property_menu {
+            property_menu.opened_from_view_menu = true;
+        }
+    }
+
+    // --- Drawing ------------------------------------------------------------------
+
+    /// The open view menu, `None` when it is closed or its view was removed
+    /// meanwhile (undo).
+    pub(super) fn render_view_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let menu = self.view_menu.as_ref()?;
+        let owner = menu.owner;
+        let database = self.workspace.database(owner.database())?;
+        let view = self.owner_view(owner, menu.view)?;
+        let panel = menu::panel("view-menu")
+            .debug_selector(|| "view-menu".to_string())
+            .child(self.popover_layers())
+            .on_mouse_down_out(cx.listener(|editor, _, _, cx| editor.close_view_menu(cx)));
+        let hover_key = |line: usize| ("view-menu", line);
+
+        let panel =
+            match menu.page {
+                ViewMenuPage::Main => {
+                    let layout_type = menu::button(
+                        "view-layout-type",
+                        "icons/table.svg",
+                        "Layout type",
+                        Shortcut::Submenu,
+                    )
+                    .debug_selector(|| "view-layout-type".to_string())
+                    .on_click(cx.listener(|editor, _, _, cx| {
+                        editor.show_view_menu_page(ViewMenuPage::LayoutType, cx)
+                    }));
+                    // A board's grouping, right under its layout.
+                    let group_by_name = match view.layout {
+                        ViewLayout::Board { group_by } => Some(
+                            group_by
+                                .and_then(|property| database.source().property(property))
+                                .map_or("None".to_string(), |property| property.name.clone()),
+                        ),
+                        _ => None,
+                    };
+                    let group_by_line = group_by_name.map(|name| {
+                        let line = menu::button(
+                            "view-group-by",
+                            "icons/square-kanban.svg",
+                            format!("Group by: {name}"),
+                            Shortcut::Submenu,
+                        )
+                        .debug_selector(|| "view-group-by".to_string())
+                        .on_click(cx.listener(|editor, _, _, cx| {
+                            editor.show_view_menu_page(ViewMenuPage::GroupBy, cx)
+                        }));
+                        self.with_menu_hover(line, hover_key(6), cx)
+                    });
+                    let property_visibility = menu::button(
+                        "view-property-visibility",
+                        "icons/eye.svg",
+                        "Property visibility",
+                        Shortcut::Submenu,
+                    )
+                    .debug_selector(|| "view-property-visibility".to_string())
+                    .on_click(cx.listener(|editor, _, _, cx| {
+                        editor.show_view_menu_page(ViewMenuPage::PropertyVisibility, cx)
+                    }));
+                    let edit_properties = menu::button(
+                        "view-edit-properties",
+                        "icons/square-pen.svg",
+                        "Edit properties",
+                        Shortcut::Submenu,
+                    )
+                    .debug_selector(|| "view-edit-properties".to_string())
+                    .on_click(cx.listener(|editor, _, _, cx| {
+                        editor.show_view_menu_page(ViewMenuPage::EditProperties, cx)
+                    }));
+                    let filter = menu::button(
+                        "view-filters-page",
+                        "icons/filter.svg",
+                        "Filter",
+                        Shortcut::Submenu,
+                    )
+                    .debug_selector(|| "view-filters-page".to_string())
+                    .on_click(cx.listener(|editor, _, _, cx| {
+                        editor.show_view_menu_page(ViewMenuPage::Filters, cx)
+                    }));
+                    let sort = menu::button(
+                        "view-sort-page",
+                        "icons/arrow-up-down.svg",
+                        "Sort",
+                        Shortcut::Submenu,
+                    )
+                    .debug_selector(|| "view-sort-page".to_string())
+                    .on_click(cx.listener(|editor, _, _, cx| {
+                        editor.show_view_menu_page(ViewMenuPage::Sort, cx)
+                    }));
+                    let name_field = menu.name.render(menu::name_box(), "View name");
+                    let icon_square =
+                        menu::icon_square("view-icon", view_icon(view, theme::MENU_ICON_SIZE))
+                            .debug_selector(|| "view-icon".to_string())
+                            .on_click(cx.listener(|editor, _, window, cx| {
+                                editor.change_view_icon(window.mouse_position(), cx)
+                            }));
+                    let can_delete = self
+                        .workspace
+                        .views(owner)
+                        .is_some_and(|views| views.len() > 1);
+                    let view_id = view.id;
+                    let delete_view = if can_delete {
+                        let button = menu::destructive_button(
+                            "delete-view",
+                            "icons/trash-2.svg",
+                            "Delete view",
+                            Shortcut::None,
+                            self.menu_hover_amount(hover_key(3)) >= 1.,
+                        )
+                        .debug_selector(|| "delete-view".to_string())
+                        .on_click(cx.listener(move |editor, _, _, cx| {
+                            editor.delete_view(owner, view_id, cx)
+                        }));
+                        self.with_menu_hover(button, hover_key(3), cx)
+                            .into_any_element()
+                    } else {
+                        // The last view of a database can't be removed.
+                        menu::disabled_button("icons/trash-2.svg", "Delete view", Shortcut::None)
+                            .debug_selector(|| "delete-view-disabled".to_string())
+                            .into_any_element()
+                    };
+                    panel
+                        .child(menu::name_header(icon_square, name_field))
+                        .child(menu::title("View settings"))
+                        .child(
+                            menu::group()
+                                .child(self.with_menu_hover(layout_type, hover_key(0), cx))
+                                .children(group_by_line)
+                                .child(self.with_menu_hover(property_visibility, hover_key(1), cx))
+                                .child(self.with_menu_hover(filter, hover_key(5), cx))
+                                .child(self.with_menu_hover(sort, hover_key(4), cx))
+                                .child(menu::disabled_button(
+                                    "icons/palette.svg",
+                                    "Conditional Colour",
+                                    Shortcut::Submenu,
+                                )),
+                        )
+                        .child(menu::separator())
+                        .child(menu::title("Data source"))
+                        .child(
+                            menu::group()
+                                .child(menu::disabled_button(
+                                    "icons/database.svg",
+                                    "Data Source",
+                                    Shortcut::Submenu,
+                                ))
+                                .child(self.with_menu_hover(edit_properties, hover_key(2), cx)),
+                        )
+                        .child(menu::separator())
+                        .child(
+                            menu::group()
+                                .child(menu::disabled_button(
+                                    "icons/lock.svg",
+                                    "Lock Database",
+                                    Shortcut::None,
+                                ))
+                                .child(delete_view),
+                        )
+                }
+                ViewMenuPage::LayoutType => {
+                    let back_line = self.view_menu_back_line("Layout type", cx);
+                    let layouts =
+                        LAYOUTS
+                            .iter()
+                            .enumerate()
+                            .map(|(index, &(label, icon, layout))| match layout {
+                                Some(layout) => {
+                                    let is_shown_layout = std::mem::discriminant(&layout)
+                                        == std::mem::discriminant(&view.layout);
+                                    let tick = if is_shown_layout {
+                                        Shortcut::Hint("✓")
+                                    } else {
+                                        Shortcut::None
+                                    };
+                                    let line =
+                                        menu::button(("view-layout", index), icon, label, tick)
+                                            .debug_selector(move || {
+                                                format!("view-layout-{}", label.to_lowercase())
+                                            })
+                                            .on_click(cx.listener(move |editor, _, _, cx| {
+                                                editor.set_view_layout(layout, cx)
+                                            }));
+                                    self.with_menu_hover(line, hover_key(10 + index), cx)
+                                        .into_any_element()
+                                }
+                                None => menu::disabled_button(icon, label, Shortcut::Hint("Soon"))
+                                    .into_any_element(),
+                            });
+                    panel
+                        .child(back_line)
+                        .child(menu::group().children(layouts))
+                }
+                ViewMenuPage::PropertyVisibility => {
+                    let back_line = self.view_menu_back_line("Property visibility", cx);
+                    let lines = database.source().properties().iter().enumerate().map(
+                        |(index, property)| {
+                            let property_id = property.id;
+                            let is_shown = view.shows(property_id);
+                            let eye = svg()
+                                .path(if is_shown {
+                                    "icons/eye.svg"
+                                } else {
+                                    "icons/eye-off.svg"
+                                })
+                                .size(px(theme::MENU_ICON_SIZE))
+                                .flex_none()
+                                .text_color(theme::menu_text_secondary());
+                            if property.kind == PropertyType::Title {
+                                // Every view shows the title.
+                                return menu::button_with_icon(
+                                    ("view-visibility", index),
+                                    property_icon_of(property, theme::MENU_ICON_SIZE),
+                                    property.name.clone(),
+                                    Shortcut::None,
+                                )
+                                .opacity(theme::MENU_DISABLED_OPACITY)
+                                .child(eye)
+                                .into_any_element();
+                            }
+                            let line = menu::button_with_icon(
+                                ("view-visibility", index),
+                                property_icon_of(property, theme::MENU_ICON_SIZE),
+                                property.name.clone(),
+                                Shortcut::None,
+                            )
+                            .debug_selector(move || format!("view-visibility-{index}"))
+                            .child(eye)
+                            .on_click(cx.listener(
+                                move |editor, _, _, cx| {
+                                    editor.toggle_property_visibility(property_id, cx)
+                                },
+                            ));
+                            self.with_menu_hover(line, hover_key(100 + index), cx)
+                                .into_any_element()
+                        },
+                    );
+                    panel.child(back_line).child(menu::group().children(lines))
+                }
+                ViewMenuPage::EditProperties => {
+                    let back_line = self.view_menu_back_line("Edit properties", cx);
+                    let lines = database.source().properties().iter().enumerate().map(
+                        |(index, property)| {
+                            let property_id = property.id;
+                            let line = menu::button_with_icon(
+                                ("view-edit-property", index),
+                                property_icon_of(property, theme::MENU_ICON_SIZE),
+                                property.name.clone(),
+                                Shortcut::Submenu,
+                            )
+                            .debug_selector(move || format!("view-edit-property-{index}"))
+                            .on_click(cx.listener(
+                                move |editor, _, _, cx| {
+                                    editor.edit_property_from_view_menu(property_id, cx)
+                                },
+                            ));
+                            self.with_menu_hover(line, hover_key(100 + index), cx)
+                                .into_any_element()
+                        },
+                    );
+                    panel.child(back_line).child(menu::group().children(lines))
+                }
+                ViewMenuPage::Sort => {
+                    let back_line = self.view_menu_back_line("Sort", cx);
+                    let sections = self.render_sort_page(menu.owner, database, view, cx);
+                    panel.child(back_line).children(sections)
+                }
+                ViewMenuPage::GroupBy => {
+                    let back_line = self.view_menu_back_line("Group by", cx);
+                    let current = match view.layout {
+                        ViewLayout::Board { group_by } => group_by,
+                        _ => None,
+                    };
+                    let _database_id = menu.owner;
+                    let view_id = view.id;
+                    let lines = database
+                        .source()
+                        .properties()
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, property)| atelier_core::can_group_by(&property.kind))
+                        .map(|(index, property)| {
+                            let property_id = property.id;
+                            let tick = if current == Some(property_id) {
+                                Shortcut::Hint("✓")
+                            } else {
+                                Shortcut::None
+                            };
+                            let line = menu::button_with_icon(
+                                ("view-group-by-property", index),
+                                property_icon_of(property, theme::MENU_ICON_SIZE),
+                                property.name.clone(),
+                                tick,
+                            )
+                            .debug_selector(move || format!("view-group-by-{index}"))
+                            .on_click(cx.listener(
+                                move |editor, _, _, cx| {
+                                    editor.set_board_group_by(owner, view_id, property_id, cx)
+                                },
+                            ));
+                            self.with_menu_hover(line, hover_key(100 + index), cx)
+                                .into_any_element()
+                        });
+                    panel.child(back_line).child(menu::group().children(lines))
+                }
+                ViewMenuPage::Filters => {
+                    let back_line = self.view_menu_back_line("Filter", cx);
+                    let sections = self.render_filters_page(menu.owner, database, view, cx);
+                    panel.child(back_line).children(sections)
+                }
+                ViewMenuPage::FilterEdit(position) => {
+                    let sections = self.render_filter_edit_page(menu, database, view, position, cx);
+                    panel.children(sections)
+                }
+            };
+        Some(menu::fade_in("view-menu-fade", panel).into_any_element())
+    }
+
+    /// The menu of a right click on a view's tab: "Delete view", faded for
+    /// the database's last view.
+    pub(super) fn render_view_tab_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let ViewTabMenu {
+            owner,
+            view: view_id,
+            position,
+        } = self.view_tab_menu?;
+        self.owner_view(owner, view_id)?;
+        let delete_view = if self.workspace.views(owner)?.len() > 1 {
+            let button = menu::destructive_button(
+                "view-tab-delete",
+                "icons/trash-2.svg",
+                "Delete view",
+                Shortcut::None,
+                self.menu_hover_amount(("view-tab-menu", 0)) >= 1.,
+            )
+            .debug_selector(|| "view-tab-delete".to_string())
+            .on_click(cx.listener(move |editor, _, _, cx| editor.delete_view(owner, view_id, cx)));
+            self.with_menu_hover(button, ("view-tab-menu", 0), cx)
+                .into_any_element()
+        } else {
+            menu::disabled_button("icons/trash-2.svg", "Delete view", Shortcut::None)
+                .debug_selector(|| "view-tab-delete-disabled".to_string())
+                .into_any_element()
+        };
+        // A view block's view can be added to its database (ADR 0023).
+        let push_view = matches!(owner, ViewsOwner::Block { .. }).then(|| {
+            let button = menu::button(
+                "view-tab-push",
+                "icons/arrow-up.svg",
+                "Push to data source",
+                Shortcut::None,
+            )
+            .debug_selector(|| "view-tab-push".to_string())
+            .on_click(cx.listener(move |editor, _, _, cx| {
+                editor.push_view_to_data_source(owner, view_id, cx);
+            }));
+            self.with_menu_hover(button, ("view-tab-menu", 1), cx)
+                .into_any_element()
+        });
+        let panel = menu::panel("view-tab-menu")
+            .debug_selector(|| "view-tab-menu".to_string())
+            .child(self.popover_layers())
+            .on_mouse_down_out(cx.listener(|editor, _, _, cx| {
+                editor.close_view_tab_menu(cx);
+            }))
+            .child(menu::title("View"))
+            .children(push_view.map(|push_view| menu::group().child(push_view)))
+            .children(push_view_separator(owner))
+            .child(menu::group().child(delete_view));
+        Some(
+            menu::at_position(position, menu::fade_in("view-tab-menu-fade", panel))
+                .into_any_element(),
+        )
+    }
+
+    /// "Push to data source" (a right click on a view block's tab): adds a
+    /// copy of the view to the database's own views, as one undo step.
+    /// The block keeps its view.
+    fn push_view_to_data_source(
+        &mut self,
+        owner: ViewsOwner,
+        view_id: ViewId,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_view_tab_menu(cx);
+        self.start_undo_step(EditKind::Other);
+        if let Err(error) = self.workspace.push_view_to_data_source(owner, view_id) {
+            self.show_notice(error.to_string());
+        }
+        cx.notify();
+    }
+
+    /// The first line of a sub-page: back to the menu's first page.
+    fn view_menu_back_line(&self, title: &'static str, cx: &mut Context<Self>) -> AnyElement {
+        let line = menu::button(
+            "view-menu-back",
+            "icons/chevron-left.svg",
+            title,
+            Shortcut::None,
+        )
+        .debug_selector(|| "view-menu-back".to_string())
+        .on_click(
+            cx.listener(|editor, _, _, cx| editor.show_view_menu_page(ViewMenuPage::Main, cx)),
+        );
+        div()
+            .w_full()
+            .child(self.with_menu_hover(line, ("view-menu", 99), cx))
+            .into_any_element()
+    }
+}
+
+/// The line between "Push to data source" and "Delete view", for a view
+/// block's tab only.
+fn push_view_separator(owner: ViewsOwner) -> Option<gpui::Div> {
+    matches!(owner, ViewsOwner::Block { .. }).then(menu::separator)
+}
+
+#[cfg(test)]
+mod tests {
+    use atelier_core::{Caret, PropertyType, ViewLayout, Workspace};
+    use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
+
+    use super::*;
+    use crate::editor::test_support::{click, is_drawn, open_editor_on};
+    use atelier_core::DocumentId;
+
+    /// A "Books" database with an "Author" column and one row.
+    fn books() -> (Workspace, DocumentId, PropertyId) {
+        let mut workspace = Workspace::new();
+        let books = workspace.create_database("Books");
+        let author = workspace
+            .add_property(books, "Author", PropertyType::Text)
+            .unwrap();
+        workspace.add_database_row(books, "Dune").unwrap();
+        (workspace, books, author)
+    }
+
+    fn first_view_shows(
+        editor: &gpui::Entity<Editor>,
+        books: DocumentId,
+        property: PropertyId,
+        cx: &mut VisualTestContext,
+    ) -> bool {
+        editor.read_with(cx, |editor, _| {
+            editor.workspace.database(books).unwrap().views()[0].shows(property)
+        })
+    }
+
+    #[gpui::test]
+    fn the_settings_button_opens_the_view_menu_and_renames_the_view(cx: &mut TestAppContext) {
+        let (workspace, books, _) = books();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        click("view-settings", cx);
+        assert!(is_drawn("view-menu", cx));
+        cx.simulate_keystrokes("secondary-a backspace");
+        cx.simulate_input("My view");
+        cx.simulate_keystrokes("enter");
+        assert!(!is_drawn("view-menu", cx), "Enter closes the menu");
+        editor.read_with(cx, |editor, _| {
+            let database = editor.workspace.database(books).unwrap();
+            assert_eq!(database.views()[0].name, "My view");
+        });
+    }
+
+    #[gpui::test]
+    fn property_visibility_hides_and_shows_a_column(cx: &mut TestAppContext) {
+        let (workspace, books, author) = books();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        click("view-settings", cx);
+        click("view-property-visibility", cx);
+        click("view-visibility-1", cx);
+        assert!(!first_view_shows(&editor, books, author, cx));
+        assert!(!is_drawn("header-cell-1", cx), "the author column is gone");
+        click("view-visibility-1", cx);
+        assert!(first_view_shows(&editor, books, author, cx));
+    }
+
+    #[gpui::test]
+    fn hide_in_the_property_menu_hides_the_column_and_undo_brings_it_back(cx: &mut TestAppContext) {
+        let (workspace, books, author) = books();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        click("header-cell-1", cx);
+        click("hide-property", cx);
+        assert!(!first_view_shows(&editor, books, author, cx));
+        assert!(!is_drawn("property-menu", cx), "the menu closes");
+        cx.simulate_keystrokes("secondary-z");
+        assert!(first_view_shows(&editor, books, author, cx));
+    }
+
+    #[gpui::test]
+    fn the_title_menu_offers_neither_hide_nor_delete(cx: &mut TestAppContext) {
+        let (workspace, books, _) = books();
+        let (_, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        click("header-cell-0", cx);
+        assert!(is_drawn("copy-property", cx));
+        assert!(!is_drawn("hide-property", cx));
+        assert!(!is_drawn("delete-property", cx));
+    }
+
+    #[gpui::test]
+    fn the_property_menu_opens_under_its_header_cell(cx: &mut TestAppContext) {
+        let (workspace, books, _) = books();
+        let (_, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(900.)));
+        click("header-cell-1", cx);
+        cx.run_until_parked();
+        let cell = cx.debug_bounds("header-cell-1").unwrap();
+        let menu = cx.debug_bounds("property-menu").unwrap();
+        assert!(menu.top() >= cell.bottom(), "{menu:?} is under {cell:?}");
+        assert!((menu.left() - cell.left()).abs() < gpui::px(1.));
+    }
+
+    #[gpui::test]
+    fn copy_puts_the_property_name_in_the_clipboard(cx: &mut TestAppContext) {
+        let (workspace, books, _) = books();
+        let (_, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        click("header-cell-1", cx);
+        click("copy-property", cx);
+        let clipboard = cx.update(|_, cx| cx.read_from_clipboard()).unwrap();
+        assert_eq!(clipboard.text().as_deref(), Some("Author"));
+    }
+
+    #[gpui::test]
+    fn edit_properties_opens_the_property_menu_under_the_settings_button(cx: &mut TestAppContext) {
+        let (workspace, books, author) = books();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        click("view-settings", cx);
+        click("view-edit-properties", cx);
+        click("view-edit-property-1", cx);
+        assert!(!is_drawn("view-menu", cx));
+        assert!(is_drawn("property-menu", cx));
+        editor.read_with(cx, |editor, _| {
+            let menu = editor.property_menu.as_ref().unwrap();
+            assert_eq!(menu.property, Some(author));
+            assert!(menu.opened_from_view_menu);
+        });
+    }
+
+    #[gpui::test]
+    fn layout_type_keeps_the_table(cx: &mut TestAppContext) {
+        let (workspace, books, _) = books();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        click("view-settings", cx);
+        click("view-layout-type", cx);
+        assert!(is_drawn("view-menu-back", cx));
+        click("view-menu-back", cx);
+        assert!(is_drawn("view-layout-type", cx));
+        editor.read_with(cx, |editor, _| {
+            let database = editor.workspace.database(books).unwrap();
+            assert_eq!(database.views()[0].layout, ViewLayout::Table);
+        });
+    }
+
+    fn right_click(selector: &'static str, cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        let center = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is drawn"))
+            .center();
+        cx.simulate_mouse_down(center, MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(center, MouseButton::Right, Modifiers::none());
+    }
+
+    fn view_count(
+        editor: &gpui::Entity<Editor>,
+        books: DocumentId,
+        cx: &mut VisualTestContext,
+    ) -> usize {
+        editor.read_with(cx, |editor, _| {
+            editor.workspace.database(books).unwrap().views().len()
+        })
+    }
+
+    #[gpui::test]
+    fn a_right_click_on_a_tab_deletes_its_view_and_undo_brings_it_back(cx: &mut TestAppContext) {
+        let (workspace, books, _) = books();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        click("add-view", cx);
+        assert_eq!(view_count(&editor, books, cx), 2);
+        right_click("view-tab-1", cx);
+        click("view-tab-delete", cx);
+        assert_eq!(view_count(&editor, books, cx), 1);
+        assert!(!is_drawn("view-tab-1", cx));
+        cx.simulate_keystrokes("secondary-z");
+        assert_eq!(view_count(&editor, books, cx), 2);
+    }
+
+    #[gpui::test]
+    fn the_last_view_cannot_be_deleted_from_its_tab(cx: &mut TestAppContext) {
+        let (workspace, books, _) = books();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        right_click("view-tab-0", cx);
+        assert!(is_drawn("view-tab-delete-disabled", cx));
+        assert!(!is_drawn("view-tab-delete", cx));
+        click("view-tab-delete-disabled", cx);
+        assert_eq!(view_count(&editor, books, cx), 1);
+    }
+
+    #[gpui::test]
+    fn delete_view_in_the_view_menu_removes_the_shown_view(cx: &mut TestAppContext) {
+        let (workspace, books, _) = books();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        click("view-settings", cx);
+        assert!(is_drawn("delete-view-disabled", cx), "only one view");
+        cx.simulate_keystrokes("escape");
+        click("add-view", cx);
+        click("view-settings", cx);
+        click("delete-view", cx);
+        assert_eq!(view_count(&editor, books, cx), 1);
+        assert!(!is_drawn("view-menu", cx));
+    }
+
+    #[gpui::test]
+    fn the_icon_square_gives_the_property_an_icon(cx: &mut TestAppContext) {
+        let (workspace, books, author) = books();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        click("header-cell-1", cx);
+        click("property-icon", cx);
+        cx.run_until_parked();
+        assert!(editor.read_with(cx, |editor, _| editor.icon_picker.is_some()));
+        cx.simulate_keystrokes("enter");
+        let author_icon = |editor: &gpui::Entity<Editor>, cx: &mut VisualTestContext| {
+            editor.read_with(cx, |editor, _| {
+                let database = editor.workspace.database(books).unwrap();
+                database.source().property(author).unwrap().icon.clone()
+            })
+        };
+        assert!(author_icon(&editor, cx).is_some());
+        cx.simulate_keystrokes("secondary-z");
+        assert_eq!(author_icon(&editor, cx), None);
+    }
+
+    #[gpui::test]
+    fn the_icon_square_gives_the_view_an_icon(cx: &mut TestAppContext) {
+        let (workspace, books, _) = books();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        click("view-settings", cx);
+        click("view-icon", cx);
+        cx.run_until_parked();
+        assert!(editor.read_with(cx, |editor, _| editor.icon_picker.is_some()));
+        cx.simulate_keystrokes("enter");
+        editor.read_with(cx, |editor, _| {
+            let database = editor.workspace.database(books).unwrap();
+            assert!(database.views()[0].icon.is_some());
+        });
+    }
+}

@@ -4,82 +4,342 @@
 //! keyboard shortcuts, the macOS menu bar, and the main window. Everything
 //! else lives in modules:
 //!
-//! - [`editor`]: the block editor (input handling and drawing);
+//! - [`editor`]: the window: sidebar, top bar and block editor;
+//! - [`navigation`]: back and forward between pages;
 //! - [`theme`]: colors and typography (design tokens);
-//! - [`sample`]: the demo page shown at launch.
+//! - [`startup`]: which workspace opens at launch, and where it is saved;
+//! - [`key_screens`]: the recovery phrase to keep, or to type;
+//! - [`sample`]: the welcome pages, and big generated workspaces;
+//! - [`perf`]: timings printed with `--timings`;
+//! - [`fonts`]: the fonts shipped with the app;
+//! - [`window_frame`]: the window's shadow, edges and buttons on Linux.
 //!
 //! The editing rules themselves live in `atelier-core` (the core repository,
 //! next to this one).
 
+mod app_log;
+mod assets;
 mod editor;
+mod fonts;
+mod icon_search;
+mod key_screens;
+mod navigation;
+mod page_icons;
+mod perf;
+mod preferences;
 mod sample;
+mod startup;
+mod stress_databases;
 mod theme;
+mod window_frame;
 
+use atelier_core::{DocumentId, Workspace};
 use editor::Editor;
 use gpui::{
-    App, Application, Bounds, Focusable, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds,
-    WindowOptions, actions, point, prelude::*, px, size,
+    App, Bounds, Context, Focusable, FontWeight, KeyBinding, Menu, MenuItem, QuitMode, Render,
+    SharedString, TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div, point,
+    prelude::*, px, size,
 };
+use startup::Startup;
 
 // App-level actions (see the note on `actions!` in editor.rs).
 actions!(atelier, [Quit]);
 
-/// Program entry point: builds the demo page, then starts GPUI's event loop.
+/// Program entry point: opens the workspace, then starts GPUI's event loop.
 fn main() {
-    let page = sample::page_from_args();
-
-    // `run` takes a closure called once the app has launched. It never
-    // returns: the program ends when `cx.quit()` is called.
-
-    Application::new().run(move |cx: &mut App| {
-        editor::bind_keys(cx);
-        let quit_keys = if cfg!(target_os = "macos") {
-            "cmd-q"
-        } else {
-            "ctrl-q"
-        };
-        cx.bind_keys([KeyBinding::new(quit_keys, Quit, None)]);
-        cx.on_action(|_: &Quit, cx| cx.quit());
-        cx.set_menus(vec![Menu {
-            name: "Atelier".into(),
-            items: vec![MenuItem::action("Quit Atelier", Quit)],
-        }]);
-        // Closing the last window quits the app (macOS apps usually keep
-        // running; we will revisit this once there are several windows).
-        cx.on_window_closed(|cx| {
-            if cx.windows().is_empty() {
-                cx.quit();
+    perf::start();
+    // The log first, so that what follows (and a crash) is written there.
+    match app_log::log_folder() {
+        Some(folder) => {
+            if let Err(error) = app_log::start(&folder) {
+                eprintln!(
+                    "the log file can't be written in {}: {error}",
+                    folder.display()
+                );
             }
-        })
-        .detach();
+        }
+        None => eprintln!("no home folder: the log is only written to the terminal"),
+    }
+    log::info!("Atelier {} starts", env!("CARGO_PKG_VERSION"));
+    let startup = startup::open_from_args();
 
-        let bounds = Bounds::centered(None, size(px(980.), px(760.)), cx);
-        let window = cx
-            .open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    // Transparent title bar: our content goes up to the top
-                    // edge of the window, like Notion or Arc.
-                    titlebar: Some(TitlebarOptions {
-                        title: Some("Atelier".into()),
-                        appears_transparent: true,
-                        traffic_light_position: Some(point(px(14.), px(13.))),
-                    }),
-                    window_min_size: Some(size(px(480.), px(360.))),
-                    // Identifier used by Linux desktops (Wayland) to group
-                    // windows and find the app icon.
-                    app_id: Some("atelier".into()),
-                    ..Default::default()
-                },
-                |_, cx| cx.new(|cx| Editor::new(page, cx)),
-            )
-            .expect("could not open the main window");
-
-        window
-            .update(cx, |editor, window, cx| {
-                window.focus(&editor.focus_handle(cx));
-                cx.activate(true);
+    // Everything below runs once the app has launched. The program ends when
+    // the user quits (Cmd+Q, or closing the last window).
+    // Closing the last window quits the app (macOS apps usually keep
+    // running; we will revisit this once there are several windows).
+    gpui_platform::application()
+        .with_assets(assets::Assets)
+        .with_quit_mode(QuitMode::LastWindowClosed)
+        .run(move |cx: &mut App| {
+            fonts::load_bundled_fonts(cx);
+            // Every window draws its buttons on the side chosen in the
+            // settings, the small windows too (see `window_frame`).
+            if let Ok(preferences_file) = preferences::PreferencesFile::in_app_data_folder() {
+                cx.set_global(preferences_file.load().window_buttons_side);
+            }
+            bind_all_keys(cx);
+            // Shortcuts depend on the keyboard layout (see `editor::bind_keys`):
+            // switching from AZERTY to QWERTY, for example, registers them again.
+            cx.on_keyboard_layout_change(|cx| {
+                cx.clear_key_bindings();
+                bind_all_keys(cx);
             })
-            .expect("the main window closed during startup");
+            .detach();
+            cx.on_action(|_: &Quit, cx| cx.quit());
+            cx.set_menus(vec![Menu {
+                name: "Atelier".into(),
+                items: vec![MenuItem::action("Quit Atelier", Quit)],
+                disabled: false,
+            }]);
+            match startup {
+                Startup::Ready(workspace, start_page) => {
+                    open_editor_window(*workspace, start_page, cx);
+                }
+                Startup::ShowPhrase(workspace, start_page, phrase) => {
+                    open_small_window(size(px(600.), px(560.)), cx, |_, cx| {
+                        cx.new(|_| {
+                            key_screens::RecoveryPhraseScreen::new(*workspace, start_page, &phrase)
+                        })
+                    });
+                }
+                Startup::AskPhrase(locked, vault) => {
+                    open_phrase_window(key_screens::PhraseTarget::Unlock(locked), vault, cx);
+                }
+                Startup::DatabaseMissing(missing, vault) => {
+                    open_small_window(size(px(600.), px(320.)), cx, |_, cx| {
+                        cx.new(|_| key_screens::MissingDatabaseScreen::new(missing, vault))
+                    });
+                }
+                Startup::WrongDatabase(folder) => open_message_window(
+                    "This folder holds another workspace's pages",
+                    "The pages file (workspace.db) in this workspace folder belongs to another workspace than its keys file. Put this workspace's own pages back, or keep each pages file with its own keys file. Nothing was changed.",
+                    Some(folder),
+                    cx,
+                ),
+                Startup::AlreadyOpen => open_message_window(
+                    "Atelier is already open",
+                    "This workspace is already open in another window. Use that window, or quit it before opening Atelier again.",
+                    None,
+                    cx,
+                ),
+                Startup::Failed(reason) => open_message_window(
+                    "Atelier can't open your workspace",
+                    format!("{} Nothing was changed.", key_screens::sentence(&reason)),
+                    None,
+                    cx,
+                ),
+            }
+        });
+}
+
+/// Opens the main window, showing `start_page` of `workspace`.
+fn open_editor_window(workspace: Workspace, start_page: DocumentId, cx: &mut App) {
+    let bounds = Bounds::centered(None, size(px(1200.), px(800.)), cx);
+    let window = cx
+        .open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                // Transparent title bar: our content goes up to the top edge
+                // of the window.
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Atelier".into()),
+                    appears_transparent: true,
+                    traffic_light_position: Some(point(
+                        px(theme::WINDOW_BUTTONS_PINNED.0),
+                        px(theme::WINDOW_BUTTONS_PINNED.1),
+                    )),
+                }),
+                // On Linux, the app draws the window's frame (see
+                // `window_frame`).
+                window_decorations: window_frame::requested_decorations(),
+                window_min_size: Some(size(px(720.), px(480.))),
+                // Identifier used by Linux desktops (Wayland) to group
+                // windows and find the app icon.
+                app_id: Some("atelier".into()),
+                ..Default::default()
+            },
+            |window, cx| {
+                window_frame::follow_system_button_layout(window);
+                cx.new(|cx| {
+                    let mut editor = Editor::new(workspace, start_page, cx);
+                    // Read once, here: only this window says it.
+                    if app_log::crashed_last_time() {
+                        editor.report_previous_crash();
+                    }
+                    // Without a home folder, the app only keeps its default look.
+                    if let Ok(preferences_file) = preferences::PreferencesFile::in_app_data_folder()
+                    {
+                        editor.use_preferences_file(preferences_file);
+                    }
+                    if std::env::args().any(|arg| arg == "--typing-test") {
+                        editor.start_typing_test(cx);
+                    }
+                    editor
+                })
+            },
+        )
+        .expect("could not open the main window");
+
+    window
+        .update(cx, |editor, window, cx| {
+            let focus_handle = editor.focus_handle(cx);
+            window.focus(&focus_handle, cx);
+            cx.activate(true);
+        })
+        .expect("the main window closed during startup");
+}
+
+/// Opens a small window (the recovery phrase screens, messages) with the
+/// app's transparent title bar, and brings the app forward.
+fn open_small_window<V: Render + 'static>(
+    window_size: gpui::Size<gpui::Pixels>,
+    cx: &mut App,
+    build_view: impl FnOnce(&mut Window, &mut App) -> gpui::Entity<V>,
+) -> gpui::WindowHandle<V> {
+    let bounds = Bounds::centered(None, window_size, cx);
+    let window = cx
+        .open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Atelier".into()),
+                    appears_transparent: true,
+                    traffic_light_position: Some(point(
+                        px(theme::WINDOW_BUTTONS_SMALL_WINDOW.0),
+                        px(theme::WINDOW_BUTTONS_SMALL_WINDOW.1),
+                    )),
+                }),
+                window_decorations: window_frame::requested_decorations(),
+                app_id: Some("atelier".into()),
+                ..Default::default()
+            },
+            |window, cx| {
+                window_frame::follow_system_button_layout(window);
+                build_view(window, cx)
+            },
+        )
+        .expect("could not open the window");
+    cx.activate(true);
+    window
+}
+
+/// Opens a small window that explains why the workspace didn't open, with a
+/// Quit button.
+fn open_message_window(
+    title: &str,
+    explanation: impl Into<SharedString>,
+    folder: Option<std::path::PathBuf>,
+    cx: &mut App,
+) {
+    let message = StartupMessage {
+        title: SharedString::from(title.to_string()),
+        explanation: explanation.into(),
+        folder,
+    };
+    open_small_window(size(px(520.), px(260.)), cx, |_, cx| cx.new(|_| message));
+}
+
+/// Opens the window that asks for the recovery phrase, ready to type.
+fn open_phrase_window(
+    target: key_screens::PhraseTarget,
+    vault: Box<dyn atelier_core::KeyVault>,
+    cx: &mut App,
+) {
+    let window = open_small_window(size(px(560.), px(420.)), cx, |_, cx| {
+        cx.new(|cx| key_screens::UnlockScreen::new(target, vault, cx))
     });
+    window
+        .update(cx, |screen, window, cx| {
+            let focus_handle = screen.focus_handle(cx);
+            window.focus(&focus_handle, cx);
+        })
+        .ok();
+}
+
+/// The content of the message window.
+struct StartupMessage {
+    title: SharedString,
+    explanation: SharedString,
+    /// The workspace folder, when showing it helps (a "Show the folder in
+    /// Finder" button).
+    folder: Option<std::path::PathBuf>,
+}
+
+impl Render for StartupMessage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let corners = window_frame::corner_radii(window);
+        let message = window_frame::round_like_window(div(), corners)
+            .relative()
+            .children(window_frame::title_strip(window, cx))
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .px(px(28.))
+            .pt(px(44.))
+            .bg(theme::background())
+            .text_color(theme::text())
+            .font_family(theme::UI_FONT_FAMILY)
+            .child(
+                div()
+                    .text_size(px(17.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(self.title.clone()),
+            )
+            .child(
+                div()
+                    .text_size(px(14.))
+                    .line_height(px(20.))
+                    .text_color(theme::text_muted())
+                    .child(self.explanation.clone()),
+            )
+            .child(
+                div()
+                    .pt(px(8.))
+                    .flex()
+                    .gap(px(10.))
+                    .when_some(self.folder.clone(), |buttons, folder| {
+                        buttons.child(
+                            div()
+                                .id("show-folder")
+                                .px(px(14.))
+                                .py(px(6.))
+                                .rounded(px(6.))
+                                .border_1()
+                                .border_color(theme::border())
+                                .text_size(px(14.))
+                                .cursor_pointer()
+                                .child(key_screens::show_folder_label())
+                                .on_click(move |_, _, cx| {
+                                    cx.reveal_path(&folder.join(atelier_core::KEYS_FILE_NAME))
+                                }),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id("quit")
+                            .px(px(14.))
+                            .py(px(6.))
+                            .rounded(px(6.))
+                            .bg(theme::accent())
+                            .text_color(theme::background())
+                            .text_size(px(14.))
+                            .cursor_pointer()
+                            .child("Quit")
+                            .on_click(|_, _, cx| cx.quit()),
+                    ),
+            );
+        window_frame::frame(message, window)
+    }
+}
+
+/// Registers every keyboard shortcut of the app: the editor's, then Quit.
+fn bind_all_keys(cx: &mut App) {
+    editor::bind_keys(cx);
+    let quit_keys = if cfg!(target_os = "macos") {
+        "cmd-q"
+    } else {
+        "ctrl-q"
+    };
+    cx.bind_keys([KeyBinding::new(quit_keys, Quit, None)]);
 }

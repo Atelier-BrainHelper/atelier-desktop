@@ -11,13 +11,58 @@ name = "atelier"
 path = "src/main.rs"
 
 [dependencies]
-# The core, cloned next to this repository (see ADR 0002 in the docs
+# The core, cloned next to this repository as `atelier-core` (see ADR 0002 in the docs
 # repository). It will point to a tagged git version once we release.
-atelier-core = { path = "../core" }
-# `runtime_shaders`: Metal shaders are compiled at launch, so the full Xcode
-# is not needed (the Command Line Tools are enough).
-gpui = { version = "0.2.2", features = ["runtime_shaders"] }
+atelier-core = { path = "../atelier-core" }
+# GPUI from Zed's repository, pinned to one commit: the last release on
+# crates.io (0.2.2, October 2025) draws the macOS system font with clipped
+# glyphs, fixed in Zed since. `gpui_platform` provides the window system of
+# each OS (macOS, Windows, Linux). `font-kit`: the macOS text system; without
+# it, no text is drawn at all. `runtime_shaders`: Metal shaders are compiled
+# at launch, so the full Xcode is not needed.
+gpui = { version = "0.2.2", git = "https://github.com/zed-industries/zed", rev = "ba63a022c9a22ca66d68ef2a8f0bb9b5b0a9984d" }
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "ba63a022c9a22ca66d68ef2a8f0bb9b5b0a9984d", features = ["font-kit", "runtime_shaders"] }
 unicode-segmentation = "1.12"
+# Wipes the typed recovery phrase from memory (same crate as the core). MIT
+# OR Apache-2.0.
+zeroize = "1.9.1"
+
+# On Linux, GPUI only opens windows with a window system enabled: Wayland
+# (most recent desktops) and X11 (older ones, and apps under XWayland). The
+# same GPUI as above, with these two options turned on (approved on
+# 2026-11-20).
+
+# The list of emoji, with names and shortcodes, for the icon picker.
+# (MIT OR Apache-2.0) AND Unicode-3.0.
+emojis = "0.9.1"
+
+# The standard logging facade: the app writes with `log::warn!`… and
+# `app_log` sends the messages to the log file (approved on 2026-11-27).
+# MIT OR Apache-2.0.
+log = "0.4.35"
+
+# Lays out LaTeX equations and draws them as SVG (ADR 0019, approved on
+# 2026-11-27). Pure Rust. MIT OR Apache-2.0; embeds the STIX Two Math font
+# (SIL OFL 1.1).
+latex-rust = "3.0.3"
+
+# Decodes images and makes smaller copies of them to draw (photos in image
+# blocks and on gallery cards), off the interface's thread (approved on
+# 2026-11-28). GPUI already uses it: same version, and only formats it
+# enables too, so nothing more is compiled. MIT OR Apache-2.0.
+image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "ba63a022c9a22ca66d68ef2a8f0bb9b5b0a9984d", features = ["wayland", "x11"] }
+
+[dev-dependencies]
+# Temporary folders for the tests of the startup (opening a workspace
+# folder). MIT OR Apache-2.0.
+tempfile = "3.27"
+# The same GPUI with its test context, for the editor's UI tests: a window
+# without a screen, simulated keys and mouse (approved on 2026-11-19). Only
+# compiled for tests. Apache-2.0.
+gpui = { version = "0.2.2", git = "https://github.com/zed-industries/zed", rev = "ba63a022c9a22ca66d68ef2a8f0bb9b5b0a9984d", features = ["test-support"] }
 
 # Dependencies (GPUI) are optimized even in debug builds, so the app stays
 # smooth while we develop, and our own code still compiles fast.
