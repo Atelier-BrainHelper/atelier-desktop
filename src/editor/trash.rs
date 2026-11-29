@@ -23,6 +23,15 @@ pub(super) enum Confirmation {
     DeleteForever(DocumentId),
     /// "Empty Bin".
     EmptyTrash,
+    /// "Duplicate" on a page whose databases hold many rows
+    /// (`atelier_core::MANY_ROWS_TO_COPY`): copy them all, or the databases' properties
+    /// and views only (ADR 0023).
+    Duplicate {
+        /// The page copied.
+        source: DocumentId,
+        /// The copy goes right after this page.
+        target: DocumentId,
+    },
 }
 
 impl Editor {
@@ -58,13 +67,17 @@ impl Editor {
         cx.notify();
     }
 
-    /// The confirmation's "Delete" button, or Enter.
+    /// The confirmation's main button ("Delete forever", "Duplicate
+    /// everything"), or Enter.
     pub(super) fn confirm(&mut self, cx: &mut Context<Self>) {
         let Some(confirmation) = self.confirmation.take() else {
             return;
         };
         match confirmation {
             Confirmation::DeleteForever(page_id) => self.delete_page(page_id, cx),
+            Confirmation::Duplicate { source, target } => {
+                self.copy_page_now(source, target, true, cx);
+            }
             Confirmation::EmptyTrash => {
                 // The open page may be about to disappear: leave it first.
                 if self.workspace.is_in_trash(self.history.current_page()) {
@@ -80,6 +93,14 @@ impl Editor {
 
     /// The confirmation's "Cancel" button, Escape, or a click outside it.
     /// Returns `false` when nothing was waiting for a confirmation.
+    /// The confirmation's second button, "Properties and views only":
+    /// duplicates the page with its databases empty.
+    fn confirm_without_rows(&mut self, cx: &mut Context<Self>) {
+        if let Some(Confirmation::Duplicate { source, target }) = self.confirmation.take() {
+            self.copy_page_now(source, target, false, cx);
+        }
+    }
+
     pub(super) fn cancel_confirmation(&mut self, cx: &mut Context<Self>) -> bool {
         if self.confirmation.take().is_none() {
             return false;
@@ -422,7 +443,19 @@ impl Editor {
                     "Every page in the Bin is deleted with its sub-pages. {undo_keys} can still bring them back until you quit Atelier."
                 ),
             ),
+            Confirmation::Duplicate { source, .. } => {
+                let title = self
+                    .workspace
+                    .info(source)
+                    .map_or("", |info| info.title.as_str());
+                let row_count = self.workspace.rows_copied_with(source);
+                (
+                    format!("Duplicate “{}” with its {row_count} rows?", displayed_title(title)),
+                    "Its databases can be copied with every row, or with their properties and views only.".to_string(),
+                )
+            }
         };
+        let is_duplicate = matches!(confirmation, Confirmation::Duplicate { .. });
         let button = |id: &'static str, label: &'static str| {
             div()
                 .id(id)
@@ -484,14 +517,35 @@ impl Editor {
                                             editor.cancel_confirmation(cx);
                                         })),
                                 )
-                                .child(
+                                .when(is_duplicate, |buttons| {
+                                    buttons.child(
+                                        button(
+                                            "duplicate-without-rows",
+                                            "Properties and views only",
+                                        )
+                                        .hover(|style| style.bg(theme::hover()))
+                                        .on_click(
+                                            cx.listener(|editor, _, _, cx| {
+                                                editor.confirm_without_rows(cx);
+                                            }),
+                                        ),
+                                    )
+                                })
+                                .child(if is_duplicate {
+                                    button("duplicate-everything", "Duplicate everything")
+                                        .bg(theme::accent())
+                                        .text_color(theme::surface())
+                                        .on_click(cx.listener(|editor, _, _, cx| {
+                                            editor.confirm(cx);
+                                        }))
+                                } else {
                                     button("confirm-deletion", "Delete forever")
                                         .bg(theme::danger())
                                         .text_color(theme::surface())
                                         .on_click(cx.listener(|editor, _, _, cx| {
                                             editor.confirm(cx);
-                                        })),
-                                ),
+                                        }))
+                                }),
                         ),
                 )
                 .into_any_element(),

@@ -682,6 +682,21 @@ impl Editor {
                 .debug_selector(|| "view-tab-delete-disabled".to_string())
                 .into_any_element()
         };
+        // A view block's view can be added to its database (ADR 0023).
+        let push_view = matches!(owner, ViewsOwner::Block { .. }).then(|| {
+            let button = menu::button(
+                "view-tab-push",
+                "icons/arrow-up.svg",
+                "Push to data source",
+                Shortcut::None,
+            )
+            .debug_selector(|| "view-tab-push".to_string())
+            .on_click(cx.listener(move |editor, _, _, cx| {
+                editor.push_view_to_data_source(owner, view_id, cx);
+            }));
+            self.with_menu_hover(button, ("view-tab-menu", 1), cx)
+                .into_any_element()
+        });
         let panel = menu::panel("view-tab-menu")
             .debug_selector(|| "view-tab-menu".to_string())
             .child(self.popover_layers())
@@ -689,11 +704,30 @@ impl Editor {
                 editor.close_view_tab_menu(cx);
             }))
             .child(menu::title("View"))
+            .children(push_view.map(|push_view| menu::group().child(push_view)))
+            .children(push_view_separator(owner))
             .child(menu::group().child(delete_view));
         Some(
             menu::at_position(position, menu::fade_in("view-tab-menu-fade", panel))
                 .into_any_element(),
         )
+    }
+
+    /// "Push to data source" (a right click on a view block's tab): adds a
+    /// copy of the view to the database's own views, as one undo step.
+    /// The block keeps its view.
+    fn push_view_to_data_source(
+        &mut self,
+        owner: ViewsOwner,
+        view_id: ViewId,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_view_tab_menu(cx);
+        self.start_undo_step(EditKind::Other);
+        if let Err(error) = self.workspace.push_view_to_data_source(owner, view_id) {
+            self.show_notice(error.to_string());
+        }
+        cx.notify();
     }
 
     /// The first line of a sub-page: back to the menu's first page.
@@ -713,6 +747,12 @@ impl Editor {
             .child(self.with_menu_hover(line, ("view-menu", 99), cx))
             .into_any_element()
     }
+}
+
+/// The line between "Push to data source" and "Delete view", for a view
+/// block's tab only.
+fn push_view_separator(owner: ViewsOwner) -> Option<gpui::Div> {
+    matches!(owner, ViewsOwner::Block { .. }).then(menu::separator)
 }
 
 #[cfg(test)]

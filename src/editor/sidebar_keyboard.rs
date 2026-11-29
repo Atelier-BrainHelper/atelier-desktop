@@ -23,7 +23,9 @@ use gpui::{ClipboardItem, Context, Pixels, point, px};
 
 use super::sidebar_motion::SidebarMode;
 use super::{Editor, displayed_title};
-use atelier_core::{Caret, EditKind, PagePlace};
+use atelier_core::{Caret, EditKind, MANY_ROWS_TO_COPY, PagePlace};
+
+use super::trash::Confirmation;
 
 /// What marks a copied page in the clipboard, before its id. Other apps
 /// only see its title, as plain text.
@@ -215,14 +217,38 @@ impl Editor {
     }
 
     /// Copies `source` right after `target`, and makes the copy active.
+    /// When its databases hold more than [`MANY_ROWS_TO_COPY`] rows, asks
+    /// first whether to copy them (ADR 0023).
     pub(super) fn copy_page_after(
         &mut self,
         source: DocumentId,
         target: DocumentId,
         cx: &mut Context<Self>,
     ) {
+        if self.workspace.rows_copied_with(source) > MANY_ROWS_TO_COPY {
+            return self.ask_to_confirm(Confirmation::Duplicate { source, target }, cx);
+        }
+        self.copy_page_now(source, target, true, cx);
+    }
+
+    /// Copies `source` right after `target`, with the rows of its
+    /// databases or without them, and makes the copy active.
+    pub(super) fn copy_page_now(
+        &mut self,
+        source: DocumentId,
+        target: DocumentId,
+        with_rows: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let place = PagePlace::After(target);
         let copy = self.change_page_tree(
-            |workspace| workspace.copy_page(source, PagePlace::After(target)),
+            |workspace| {
+                if with_rows {
+                    workspace.copy_page(source, place)
+                } else {
+                    workspace.copy_page_without_rows(source, place)
+                }
+            },
             cx,
         );
         if let Some(copy) = copy {

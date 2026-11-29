@@ -570,6 +570,37 @@ mod tests {
     }
 
     #[gpui::test]
+    fn push_to_data_source_adds_the_block_view_to_the_database(cx: &mut TestAppContext) {
+        let (workspace, notes, books) = notes_with_books(1);
+        let block = workspace.page(notes).unwrap().blocks[1].id;
+        let owner = ViewsOwner::Block {
+            page: notes,
+            block,
+            database: books,
+        };
+        let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        editor.update(cx, |editor, cx| {
+            let view = editor.workspace.views(owner).unwrap()[0].id;
+            editor.open_view_tab_menu(owner, view, gpui::point(px(200.), px(200.)), cx);
+        });
+        cx.run_until_parked();
+        click("view-tab-push", cx);
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, _| {
+            let names: Vec<&str> = editor
+                .workspace
+                .database(books)
+                .unwrap()
+                .views()
+                .iter()
+                .map(|view| view.name.as_str())
+                .collect();
+            assert_eq!(names, ["Table", "Table 2"]);
+            assert_eq!(editor.workspace.views(owner).unwrap().len(), 1);
+        });
+    }
+
+    #[gpui::test]
     fn a_click_on_the_title_opens_the_database(cx: &mut TestAppContext) {
         let (workspace, notes, books) = notes_with_books(1);
         let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));

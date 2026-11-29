@@ -251,6 +251,38 @@ mod tests {
     }
 
     #[gpui::test]
+    fn duplicating_many_rows_asks_whether_to_copy_them(cx: &mut TestAppContext) {
+        let mut workspace = Workspace::new();
+        let books = workspace.create_database("Books");
+        for number in 0..=atelier_core::MANY_ROWS_TO_COPY {
+            workspace
+                .add_database_row(books, format!("Book {number}"))
+                .unwrap();
+        }
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        click("sidebar-more-0", cx);
+        click("page-menu-duplicate", cx);
+        // Nothing is copied before the answer.
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.workspace.root_documents().len(), 1);
+        });
+        click("duplicate-without-rows", cx);
+        editor.update(cx, |editor, _| {
+            let copy = editor.workspace.root_documents()[1];
+            editor.workspace.open_database(copy);
+            assert!(
+                editor
+                    .workspace
+                    .database(copy)
+                    .unwrap()
+                    .source()
+                    .rows()
+                    .is_empty()
+            );
+        });
+    }
+
+    #[gpui::test]
     fn duplicate_puts_a_copy_after_the_page(cx: &mut TestAppContext) {
         let (workspace, today, ideas) = two_pages();
         let (editor, cx) = open_editor_on(cx, workspace, today, Caret::new(0, 0));
