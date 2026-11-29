@@ -45,6 +45,22 @@ const ICONS: &[(&str, &[u8])] = &[
         include_bytes!("../assets/icons/calendar.svg"),
     ),
     (
+        "icons/toggle-heading-1.svg",
+        include_bytes!("../assets/icons/toggle-heading-1.svg"),
+    ),
+    (
+        "icons/toggle-heading-2.svg",
+        include_bytes!("../assets/icons/toggle-heading-2.svg"),
+    ),
+    (
+        "icons/toggle-heading-3.svg",
+        include_bytes!("../assets/icons/toggle-heading-3.svg"),
+    ),
+    (
+        "icons/toggle-heading-4.svg",
+        include_bytes!("../assets/icons/toggle-heading-4.svg"),
+    ),
+    (
         "icons/chevron-down.svg",
         include_bytes!("../assets/icons/chevron-down.svg"),
     ),

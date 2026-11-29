@@ -1788,10 +1788,7 @@ impl Editor {
             return;
         }
         let caret_block = self.caret.block;
-        if matches!(
-            self.page().blocks[caret_block].kind,
-            BlockKind::Toggle { .. }
-        ) {
+        if self.page().blocks[caret_block].kind.toggle_open().is_some() {
             return self.toggle_open(caret_block, cx);
         }
         self.start_undo_step(EditKind::Other);
@@ -3394,6 +3391,45 @@ impl Editor {
                     )
                     .into_any_element(),
             ),
+            // A toggle heading's chevron: the arrow of the design reference,
+            // in the text colour, the same size at every heading level.
+            BlockKind::ToggleHeading1 { open }
+            | BlockKind::ToggleHeading2 { open }
+            | BlockKind::ToggleHeading3 { open }
+            | BlockKind::ToggleHeading4 { open } => Some(
+                gutter()
+                    .child(
+                        div()
+                            .id(("toggle-heading-chevron", block_index))
+                            .size(px(theme::TOGGLE_HEADING_CHEVRON_BOX))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.))
+                            .cursor(CursorStyle::PointingHand)
+                            .hover(|style| style.bg(theme::hover()))
+                            .child(
+                                svg()
+                                    .path(if open {
+                                        "icons/chevron-down.svg"
+                                    } else {
+                                        "icons/chevron-right.svg"
+                                    })
+                                    .size(px(theme::TOGGLE_HEADING_CHEVRON_SIZE))
+                                    .text_color(theme::text()),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |editor, _, window, cx| {
+                                    // Folding must not also move the cursor.
+                                    cx.stop_propagation();
+                                    window.focus(&editor.focus_handle, cx);
+                                    editor.toggle_open(block_index, cx);
+                                }),
+                            ),
+                    )
+                    .into_any_element(),
+            ),
             BlockKind::Callout => Some(gutter().child("💡").into_any_element()),
             BlockKind::Title
             | BlockKind::Paragraph
@@ -3680,6 +3716,10 @@ fn placeholder(kind: BlockKind, has_caret: bool) -> &'static str {
         BlockKind::Heading2 => "Heading 2",
         BlockKind::Heading3 => "Heading 3",
         BlockKind::Heading4 => "Heading 4",
+        BlockKind::ToggleHeading1 { .. } => "Toggle heading 1",
+        BlockKind::ToggleHeading2 { .. } => "Toggle heading 2",
+        BlockKind::ToggleHeading3 { .. } => "Toggle heading 3",
+        BlockKind::ToggleHeading4 { .. } => "Toggle heading 4",
         BlockKind::Bulleted | BlockKind::Numbered => "List",
         BlockKind::Todo { .. } => "To-do",
         BlockKind::Toggle { .. } => "Toggle",

@@ -210,6 +210,10 @@ pub(super) fn kind_icon(kind: BlockKind) -> &'static str {
         BlockKind::Heading2 => "icons/heading-2.svg",
         BlockKind::Heading3 => "icons/heading-3.svg",
         BlockKind::Heading4 => "icons/heading-4.svg",
+        BlockKind::ToggleHeading1 { .. } => "icons/toggle-heading-1.svg",
+        BlockKind::ToggleHeading2 { .. } => "icons/toggle-heading-2.svg",
+        BlockKind::ToggleHeading3 { .. } => "icons/toggle-heading-3.svg",
+        BlockKind::ToggleHeading4 { .. } => "icons/toggle-heading-4.svg",
         BlockKind::Bulleted => "icons/list.svg",
         BlockKind::Numbered => "icons/list-ordered.svg",
         BlockKind::Todo { .. } => "icons/list-todo.svg",
@@ -1331,10 +1335,14 @@ mod tests {
         let (editor, cx) = open_editor(cx, PAGE, Caret::new(4, 0));
         click_handle(&editor, 3, cx);
         cx.simulate_input("heading 2");
+        // The plain heading comes first, so Enter picks it.
         editor.read_with(cx, |editor, _| {
             assert_eq!(
                 editor.visible_block_menu_entries(),
-                [BlockMenuEntry::Kind(BlockKind::Heading2)]
+                [
+                    BlockMenuEntry::Kind(BlockKind::Heading2),
+                    BlockMenuEntry::Kind(BlockKind::ToggleHeading2 { open: true }),
+                ]
             );
         });
         cx.simulate_keystrokes("enter");

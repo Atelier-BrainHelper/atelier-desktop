@@ -198,6 +198,11 @@ pub fn fill_welcome(workspace: &mut Workspace) -> DocumentId {
                 Callout,
                 "A callout, to make a note stand out. Type \"/callout\" to add one.",
             ),
+            (
+                ToggleHeading4 { open: false },
+                "A toggle heading: a heading that folds what's under it",
+            ),
+            (Paragraph, "Hidden under the heading until you open it."),
             (Divider, ""),
             (
                 Quote,
@@ -216,6 +221,13 @@ pub fn fill_welcome(workspace: &mut Workspace) -> DocumentId {
             page.blocks[toggle + 1].depth = 1;
             page.blocks[toggle + 2].depth = 1;
             page.blocks[toggle + 3].depth = 2;
+        }
+        if let Some(toggle_heading) = page
+            .blocks
+            .iter()
+            .position(|block| matches!(block.kind, ToggleHeading4 { .. }))
+        {
+            page.blocks[toggle_heading + 1].depth = 1;
         }
     });
     add_sub_page(

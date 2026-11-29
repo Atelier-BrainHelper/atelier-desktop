@@ -739,6 +739,11 @@ pub const WINDOW_CORNER_RADIUS: f32 = 10.;
 pub const WINDOW_BUTTON_SIZE: f32 = 24.;
 /// Width of the left gutter holding bullets, numbers and checkboxes.
 pub const MARKER_WIDTH: f32 = 26.;
+/// Size of a toggle heading's chevron icon. The drawn chevron is half its
+/// height (12 px), as in the design reference, at every heading level.
+pub const TOGGLE_HEADING_CHEVRON_SIZE: f32 = 24.;
+/// Clickable square around a toggle heading's chevron, shaded on hover.
+pub const TOGGLE_HEADING_CHEVRON_BOX: f32 = 24.;
 
 /// How far each level of nested blocks is shifted to the right: one
 /// marker's width, so a child's text lines up after its parent's bullet.
@@ -921,10 +926,19 @@ pub struct BlockMetrics {
 pub fn metrics(kind: BlockKind) -> BlockMetrics {
     let (font_size, line_height, weight, space_above) = match kind {
         BlockKind::Title => (40., 48., FontWeight::BOLD, 0.),
-        BlockKind::Heading1 => (30., 39., FontWeight::SEMIBOLD, 28.),
-        BlockKind::Heading2 => (24., 31., FontWeight::SEMIBOLD, 20.),
-        BlockKind::Heading3 => (20., 26., FontWeight::SEMIBOLD, 14.),
-        BlockKind::Heading4 => (17., 24., FontWeight::SEMIBOLD, 10.),
+        // A toggle heading looks like the heading of its level.
+        BlockKind::Heading1 | BlockKind::ToggleHeading1 { .. } => {
+            (30., 39., FontWeight::SEMIBOLD, 28.)
+        }
+        BlockKind::Heading2 | BlockKind::ToggleHeading2 { .. } => {
+            (24., 31., FontWeight::SEMIBOLD, 20.)
+        }
+        BlockKind::Heading3 | BlockKind::ToggleHeading3 { .. } => {
+            (20., 26., FontWeight::SEMIBOLD, 14.)
+        }
+        BlockKind::Heading4 | BlockKind::ToggleHeading4 { .. } => {
+            (17., 24., FontWeight::SEMIBOLD, 10.)
+        }
         BlockKind::Paragraph
         | BlockKind::Bulleted
         | BlockKind::Numbered
