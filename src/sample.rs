@@ -157,11 +157,11 @@ pub fn fill_welcome(workspace: &mut Workspace) -> DocumentId {
             (Bulleted, "⌘[ and ⌘] go back and forward between pages"),
             (
                 Bulleted,
-                "\"…\" on a page in the sidebar moves it to the Trash, at the bottom: restore it from there",
+                "\"…\" on a page in the sidebar moves it to the Bin, at the bottom: restore it from there",
             ),
             (
                 Bulleted,
-                "⌘Z / ⌘⇧Z undo and redo, even a page moved to the trash",
+                "⌘Z / ⌘⇧Z undo and redo, even a page moved to the Bin",
             ),
             (
                 Bulleted,
@@ -231,10 +231,7 @@ pub fn fill_welcome(workspace: &mut Workspace) -> DocumentId {
     workspace.edit_page(welcome_page, |page| {
         page.blocks.extend([
             Block::new(Heading3, "Not there yet"),
-            Block::new(
-                Numbered,
-                "Selection across blocks, a trash for deleted pages",
-            ),
+            Block::new(Numbered, "Selection across blocks, a Bin for deleted pages"),
             Block::new(Numbered, "Drag and drop blocks"),
             Block::new(Numbered, "Inline formatting (bold, italic, links)"),
             Block::new(Numbered, "Unlocking with Touch ID (needs a signed app)"),

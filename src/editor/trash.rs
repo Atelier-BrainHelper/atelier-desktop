@@ -1,4 +1,4 @@
-//! The trash in the window (ADR 0011): moving pages there, the "Trash"
+//! The trash in the window (ADR 0011): moving pages there, the "Bin"
 //! panel opened from the bottom of the sidebar, the bar shown on a page that
 //! is in the trash, and the confirmation asked before deleting for good.
 //!
@@ -21,14 +21,14 @@ use crate::{theme, window_frame};
 pub(super) enum Confirmation {
     /// "Delete forever" on one page of the trash (with its sub-pages).
     DeleteForever(DocumentId),
-    /// "Empty trash".
+    /// "Empty Bin".
     EmptyTrash,
 }
 
 impl Editor {
     // --- Actions ------------------------------------------------------------
 
-    /// "Move to trash" (the sidebar menu, a database row's delete button):
+    /// "Move to Bin" (the sidebar menu, a database row's delete button):
     /// the page and its sub-pages leave the tree. The open page stays open
     /// if it was trashed: its bar offers to restore it.
     pub(super) fn move_page_to_trash(&mut self, page_id: DocumentId, cx: &mut Context<Self>) {
@@ -88,7 +88,7 @@ impl Editor {
         true
     }
 
-    /// The "Trash" entry of the sidebar opens or closes the trash panel.
+    /// The "Bin" entry of the sidebar opens or closes the trash panel.
     pub(super) fn toggle_trash_panel(&mut self, cx: &mut Context<Self>) {
         self.trash_panel_open = !self.trash_panel_open;
         cx.notify();
@@ -142,7 +142,7 @@ impl Editor {
 
     // --- Drawing ------------------------------------------------------------
 
-    /// The "Trash" entry at the bottom of the sidebar, with the trash panel
+    /// The "Bin" entry at the bottom of the sidebar, with the trash panel
     /// next to it when open.
     pub(super) fn render_trash_entry(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let trashed_count = self.workspace.trash().len();
@@ -182,7 +182,7 @@ impl Editor {
     }
 
     /// The trash panel: every page of the trash, the most recent first, with
-    /// "Restore" and "Delete forever", and "Empty trash" at the bottom.
+    /// "Restore" and "Delete forever", and "Empty Bin" at the bottom.
     fn render_trash_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let now = seconds_since_1970();
         let trashed = self.workspace.trash();
@@ -219,7 +219,7 @@ impl Editor {
                     .py(px(4.))
                     .text_size(px(12.))
                     .text_color(theme::text_muted())
-                    .child("Trash"),
+                    .child("Bin"),
             )
             .when(rows.is_empty(), |panel| {
                 panel.child(
@@ -227,7 +227,7 @@ impl Editor {
                         .px(px(8.))
                         .py(px(12.))
                         .text_color(theme::text_muted())
-                        .child("The trash is empty"),
+                        .child("The Bin is empty"),
                 )
             })
             .children(rows)
@@ -243,7 +243,7 @@ impl Editor {
                         .text_color(theme::danger())
                         .cursor(CursorStyle::PointingHand)
                         .hover(|style| style.bg(theme::hover()))
-                        .child("Empty trash")
+                        .child("Empty Bin")
                         .on_click(cx.listener(|editor, _, _, cx| {
                             editor.ask_to_confirm(Confirmation::EmptyTrash, cx);
                         })),
@@ -339,14 +339,14 @@ impl Editor {
     pub(super) fn render_trash_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let trashed_page = self.trashed_page_of_open_page()?;
         let message: SharedString = if trashed_page == self.history.current_page() {
-            "This page is in the trash.".into()
+            "This page is in the Bin.".into()
         } else {
             let title = self
                 .workspace
                 .info(trashed_page)
                 .map_or("", |info| info.title.as_str());
             format!(
-                "This page is inside “{}”, which is in the trash.",
+                "This page is inside “{}”, which is in the Bin.",
                 displayed_title(title)
             )
             .into()
@@ -417,9 +417,9 @@ impl Editor {
                 )
             }
             Confirmation::EmptyTrash => (
-                "Empty the trash?".to_string(),
+                "Empty the Bin?".to_string(),
                 format!(
-                    "Every page in the trash is deleted with its sub-pages. {undo_keys} can still bring them back until you quit Atelier."
+                    "Every page in the Bin is deleted with its sub-pages. {undo_keys} can still bring them back until you quit Atelier."
                 ),
             ),
         };

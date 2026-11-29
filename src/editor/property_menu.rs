@@ -500,7 +500,7 @@ impl Editor {
                         },
                     ));
                 } else {
-                    lines.push(menu_heading("Options · click one to change its color"));
+                    lines.push(menu_heading("Options · click one to change its colour"));
                     lines.extend(options_of(&definition.kind).into_iter().enumerate().map(
                         |(index, (option, name, color))| {
                             menu_line(("edit-option", index))

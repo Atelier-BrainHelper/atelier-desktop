@@ -195,7 +195,7 @@ impl Editor {
         )
     }
 
-    /// The "Paper color" setting: its current name and one swatch per color.
+    /// The "Paper colour" setting: its current name and one swatch per color.
     fn render_paper_color_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let swatches = PaperColor::ALL.iter().enumerate().map(|(index, &color)| {
             let is_selected = color == self.paper_color;
@@ -222,7 +222,7 @@ impl Editor {
                     .flex()
                     .justify_between()
                     .pb(px(6.))
-                    .child("Paper color")
+                    .child("Paper colour")
                     .child(
                         div()
                             .text_color(theme::text_muted())

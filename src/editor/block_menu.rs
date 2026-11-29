@@ -115,7 +115,7 @@ impl BlockMenuEntry {
         match self {
             BlockMenuEntry::ChangeIcon => "Change icon",
             BlockMenuEntry::TurnInto => "Turn into",
-            BlockMenuEntry::Color => "Color",
+            BlockMenuEntry::Color => "Colour",
             BlockMenuEntry::Font => "Font",
             BlockMenuEntry::Copy => "Copy",
             BlockMenuEntry::Paste => "Paste",
@@ -154,7 +154,7 @@ impl BlockMenuEntry {
         }
     }
 
-    /// Whether it can be picked: "Color" comes later.
+    /// Whether it can be picked: "Colour" comes later.
     fn is_enabled(self) -> bool {
         self != BlockMenuEntry::Color
     }
@@ -957,7 +957,7 @@ mod placement_tests {
             BlockMenuEntry::Color,
             BlockMenuEntry::Font,
         ];
-        assert_eq!(next_enabled(&entries, 0, true), 2, "\"Color\" is skipped");
+        assert_eq!(next_enabled(&entries, 0, true), 2, "\"Colour\" is skipped");
         assert_eq!(next_enabled(&entries, 2, true), 2, "stays on the last line");
     }
 }
@@ -1283,7 +1283,7 @@ mod tests {
     fn the_font_page_works_with_the_keyboard_and_ticks_the_current_font(cx: &mut TestAppContext) {
         let (editor, cx) = open_editor(cx, PAGE, Caret::new(4, 0));
         click_handle(&editor, 3, cx);
-        // "Font" is the third line: "Color", faded, is skipped.
+        // "Font" is the third line: "Colour", faded, is skipped.
         cx.simulate_keystrokes("down right");
         assert_eq!(menu_state(&editor, cx), Some(Some(BlockSubmenu::Font)));
         editor.read_with(cx, |editor, _| {
