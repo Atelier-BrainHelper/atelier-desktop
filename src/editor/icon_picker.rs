@@ -93,11 +93,15 @@ pub(super) fn chosen_icon(icon: &PageIcon) -> Option<DisplayedIcon> {
 /// The icon of a page that has none: Lucide's "file".
 pub(super) const DEFAULT_PAGE_ICON: &str = "icons/file.svg";
 
+/// The icon of a whiteboard that has none: Lucide's "presentation".
+pub(super) const DEFAULT_WHITEBOARD_ICON: &str = "icons/presentation.svg";
+
 /// The icon shown for a page: its own, or a page (or database) sign when it
 /// has none or when its symbol isn't in this version of the app.
 pub(super) fn displayed_icon(info: Option<&DocumentInfo>) -> DisplayedIcon {
     let default_icon = match info.map(|info| info.kind) {
         Some(DocumentKind::Database) => DisplayedIcon::Emoji("🗃️".into()),
+        Some(DocumentKind::Whiteboard) => DisplayedIcon::Symbol(DEFAULT_WHITEBOARD_ICON),
         _ => DisplayedIcon::Symbol(DEFAULT_PAGE_ICON),
     };
     match info.and_then(|info| info.icon.as_ref()) {
@@ -315,7 +319,7 @@ impl Editor {
         self.start_undo_step(EditKind::Other);
         let result = match picker.target {
             IconTarget::Page(page) => {
-                self.workspace.edit_page(page, |page| page.icon = icon);
+                self.workspace.set_document_icon(page, icon);
                 Ok(())
             }
             IconTarget::Property(database, property) => {
@@ -562,7 +566,7 @@ impl Editor {
     /// The page's icon above its title, a click on it opening the picker;
     /// `None` without one ("Add icon" is in `page_cover`'s header actions).
     pub(super) fn render_page_header_icon(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let page_id = self.history.current_page();
+        let page_id = self.shown_page;
         let info = self.workspace.info(page_id);
         info.and_then(|info| info.icon.as_ref())?;
         Some(
@@ -623,7 +627,7 @@ mod tests {
 
     fn open_picker(editor: &Entity<Editor>, cx: &mut VisualTestContext) {
         editor.update(cx, |editor, cx| {
-            let page = editor.history.current_page();
+            let page = editor.history.current_document();
             editor.open_icon_picker(page, point(px(40.), px(40.)), cx);
         });
     }
@@ -641,7 +645,7 @@ mod tests {
         assert_eq!(page_icon(&editor, cx), Some(PageIcon::emoji("🚀")));
         editor.read_with(cx, |editor, _| {
             assert!(editor.icon_picker.is_none());
-            let info = editor.workspace.info(editor.history.current_page());
+            let info = editor.workspace.info(editor.history.current_document());
             assert_eq!(displayed_icon(info).emoji_text(), "🚀");
         });
         cx.simulate_keystrokes("secondary-z");
@@ -755,7 +759,7 @@ mod tests {
             editor.edit_page(|page| page.icon = Some(PageIcon::symbol("from-the-future")));
         });
         editor.read_with(cx, |editor, _| {
-            let info = editor.workspace.info(editor.history.current_page());
+            let info = editor.workspace.info(editor.history.current_document());
             assert!(matches!(
                 displayed_icon(info),
                 DisplayedIcon::Symbol(DEFAULT_PAGE_ICON)

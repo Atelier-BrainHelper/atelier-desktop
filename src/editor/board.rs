@@ -161,7 +161,7 @@ impl Editor {
         if let Err(error) = result {
             self.show_notice(error.to_string());
         }
-        self.open_page(row, cx);
+        self.open_document(row, cx);
     }
 
     /// A database's board: its columns side by side, each showing its first
@@ -500,7 +500,7 @@ mod tests {
         editor.read_with(cx, |editor, _| {
             let database = editor.workspace.database(tasks).unwrap();
             let new_row = *database.source().rows().last().unwrap();
-            assert_eq!(editor.history.current_page(), new_row);
+            assert_eq!(editor.history.current_document(), new_row);
             let in_progress = database
                 .source()
                 .property(status)

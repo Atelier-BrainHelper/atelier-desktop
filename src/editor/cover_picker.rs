@@ -403,7 +403,7 @@ mod tests {
 
     fn open_picker(editor: &Entity<Editor>, cx: &mut VisualTestContext) {
         editor.update(cx, |editor, cx| {
-            let page = editor.history.current_page();
+            let page = editor.history.current_document();
             editor.open_cover_picker(page, point(px(100.), px(100.)), cx);
         });
         cx.run_until_parked();
@@ -468,7 +468,7 @@ mod tests {
         let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
         png.extend_from_slice(&[0, 0, 3, 232, 0, 0, 3, 232]);
         editor.update(cx, |editor, cx| {
-            let page = editor.history.current_page();
+            let page = editor.history.current_document();
             editor.set_cover_image(page, png, cx);
         });
         open_picker(&editor, cx);

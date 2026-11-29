@@ -133,8 +133,8 @@ impl Editor {
             return false;
         };
         self.sidebar_keyboard_page = None;
-        if page != self.history.current_page() {
-            self.open_page(page, cx);
+        if page != self.history.current_document() {
+            self.open_document(page, cx);
         }
         cx.notify();
         true
@@ -490,7 +490,7 @@ mod tests {
         click_row(&editor, a, cx);
         cx.simulate_keystrokes("down enter");
         editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.history.current_page(), b);
+            assert_eq!(editor.history.current_document(), b);
         });
         assert_eq!(active(&editor, cx), None);
         click_row(&editor, a, cx);
@@ -527,7 +527,7 @@ mod tests {
         });
         click_row(&editor, sub_page, cx);
         editor.update(cx, |editor, cx| {
-            editor.open_page(parent, cx);
+            editor.open_document(parent, cx);
             editor.set_caret(Caret::new(2, 3), cx);
             editor.activate_sidebar_row(sub_page, cx);
         });

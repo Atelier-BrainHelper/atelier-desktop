@@ -961,6 +961,43 @@ pub fn metrics(kind: BlockKind) -> BlockMetrics {
     }
 }
 
+// --- Whiteboards (ADR 0025) ----------------------------------------------------
+
+// A whiteboard lies on the app's own background: the same colour, grain
+// and dots ([`DOT_PITCH`], [`background_dot`]), the dots following the
+// board's zoom.
+
+/// The dots never come closer than this on screen, in pixels: zoomed out,
+/// every other dot goes.
+pub const WHITEBOARD_MIN_DOT_SPACING: f32 = 9.;
+
+/// Closest and farthest zoom of a whiteboard.
+pub const WHITEBOARD_ZOOM_RANGE: (f32, f32) = (0.1, 4.);
+/// Size of a document's card on a whiteboard, in canvas units.
+pub const WHITEBOARD_CARD_WIDTH: f32 = 240.;
+pub const WHITEBOARD_CARD_HEIGHT: f32 = 56.;
+/// Corner radius, padding and text size of a card at 100 %.
+pub const WHITEBOARD_CARD_RADIUS: f32 = 10.;
+pub const WHITEBOARD_CARD_PADDING: f32 = 14.;
+pub const WHITEBOARD_CARD_TEXT_SIZE: f32 = 15.;
+/// Where the canvas's origin sits on screen when a board opens for the
+/// first time, from the canvas's top-left corner, in pixels: under the
+/// top bar and the board's title.
+pub const WHITEBOARD_FIRST_VIEW_MARGIN: f32 = 120.;
+/// Where the board's title sits, from the top-left corner of the board.
+pub const WHITEBOARD_TITLE_TOP: f32 = TOP_BAR_HEIGHT + 8.;
+pub const WHITEBOARD_TITLE_LEFT: f32 = 18.;
+
+/// A card's shadow, under it on the canvas.
+pub fn whiteboard_card_shadow() -> Hsla {
+    rgba(0x0f172a1f).into()
+}
+
+/// The outline of a card being dragged.
+pub fn whiteboard_card_dragged_outline() -> Hsla {
+    accent()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

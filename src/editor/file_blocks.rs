@@ -143,7 +143,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let name = self.page().blocks[block_index].text.clone();
-        let page: DocumentId = self.history.current_page();
+        let page: DocumentId = self.shown_page;
         let action = |id: &'static str, label: &'static str| {
             div()
                 .id((id, block_index))
@@ -194,7 +194,7 @@ impl Editor {
                     )
                     .child(action("file-open", "Open").on_click(cx.listener(
                         move |editor, _, _, cx| {
-                            if editor.history.current_page() == page {
+                            if editor.history.current_document() == page {
                                 editor.open_block_file(file, open_name.clone(), cx);
                             }
                         },

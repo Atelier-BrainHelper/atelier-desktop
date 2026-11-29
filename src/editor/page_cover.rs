@@ -484,7 +484,7 @@ impl Editor {
     /// The cover across the top of the open page, with its buttons.
     pub(super) fn render_page_cover(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let cover = self.page().cover?;
-        let page = self.history.current_page();
+        let page = self.shown_page;
         let reposition = self
             .cover_reposition
             .filter(|reposition| reposition.page == page);
@@ -626,7 +626,7 @@ impl Editor {
         header: Element,
         cx: &mut Context<Self>,
     ) -> Element {
-        let page = self.history.current_page();
+        let page = self.shown_page;
         header.on_drop(cx.listener(move |editor, paths: &ExternalPaths, _, cx| {
             editor.drop_cover_files(page, paths, cx);
         }))
@@ -638,7 +638,7 @@ impl Editor {
     /// dashed outline: dropping an image there (or anywhere on the title)
     /// makes it the cover.
     pub(super) fn render_page_header_actions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let page = self.history.current_page();
+        let page = self.shown_page;
         let info = self.workspace.info(page);
         let lacks_icon = info.is_some_and(|info| info.icon.is_none());
         let lacks_cover = self.page().cover.is_none();
@@ -740,7 +740,7 @@ mod tests {
 
     fn set_cover(editor: &Entity<Editor>, bytes: &[u8], cx: &mut VisualTestContext) {
         editor.update(cx, |editor, cx| {
-            let page = editor.history.current_page();
+            let page = editor.history.current_document();
             editor.set_cover_image(page, bytes.to_vec(), cx);
         });
         cx.run_until_parked();
@@ -796,7 +796,7 @@ mod tests {
         let path = folder.path().join("cover.png");
         std::fs::write(&path, square_png()).unwrap();
         editor.update(cx, |editor, cx| {
-            let page = editor.history.current_page();
+            let page = editor.history.current_document();
             editor.set_cover_from_file(page, path, cx);
         });
         cx.run_until_parked();
@@ -810,7 +810,7 @@ mod tests {
         cx.run_until_parked();
         let cover_bounds = cx.debug_bounds("page-cover").unwrap();
         editor.update(cx, |editor, cx| {
-            let page = editor.history.current_page();
+            let page = editor.history.current_document();
             editor.start_cover_reposition(page, cx);
         });
         cx.run_until_parked();
@@ -865,7 +865,7 @@ mod tests {
         let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
         set_cover(&editor, &square_png(), cx);
         editor.update(cx, |editor, cx| {
-            let page = editor.history.current_page();
+            let page = editor.history.current_document();
             editor.start_cover_reposition(page, cx);
         });
         cx.simulate_keystrokes("escape");
@@ -877,7 +877,7 @@ mod tests {
         let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
         set_cover(&editor, &square_png(), cx);
         editor.update(cx, |editor, cx| {
-            let page = editor.history.current_page();
+            let page = editor.history.current_document();
             editor.remove_cover(page, cx);
         });
         assert_eq!(cover(&editor, cx), None);
@@ -911,7 +911,7 @@ mod tests {
     fn a_pattern_cover_is_drawn_without_reposition(cx: &mut TestAppContext) {
         let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
         editor.update(cx, |editor, cx| {
-            let page = editor.history.current_page();
+            let page = editor.history.current_document();
             editor.workspace.edit_page(page, |page| {
                 page.cover = Some(PageCover::Pattern(atelier_core::CoverPattern::DotGrid));
             });
@@ -925,7 +925,7 @@ mod tests {
             "a pattern has nothing to move"
         );
         editor.update(cx, |editor, cx| {
-            let page = editor.history.current_page();
+            let page = editor.history.current_document();
             editor.start_cover_reposition(page, cx);
         });
         editor.read_with(cx, |editor, _| assert!(editor.cover_reposition.is_none()));

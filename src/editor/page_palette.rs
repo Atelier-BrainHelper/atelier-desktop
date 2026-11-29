@@ -309,7 +309,7 @@ impl Editor {
         let purpose = palette.purpose;
         self.close_page_palette(cx);
         match (purpose, choice) {
-            (PalettePurpose::Search, PaletteChoice::Page(page)) => self.open_page(page, cx),
+            (PalettePurpose::Search, PaletteChoice::Page(page)) => self.open_document(page, cx),
             (PalettePurpose::MovePage(moved_page), PaletteChoice::Page(new_parent)) => {
                 self.move_page_in_tree(moved_page, PagePlace::Inside(new_parent), cx);
             }
@@ -622,7 +622,7 @@ mod tests {
         assert_eq!(choices(&editor, cx), [PaletteChoice::Page(tokyo)]);
         cx.simulate_keystrokes("enter");
         editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.history.current_page(), tokyo);
+            assert_eq!(editor.history.current_document(), tokyo);
             assert!(editor.page_palette.is_none());
             assert_eq!(
                 editor.workspace.page(today).unwrap().blocks[1].text,
@@ -643,7 +643,7 @@ mod tests {
         cx.simulate_keystrokes("enter");
         editor.read_with(cx, |editor, _| {
             assert_eq!(
-                editor.history.current_page(),
+                editor.history.current_document(),
                 trip,
                 "stops at the last line"
             );

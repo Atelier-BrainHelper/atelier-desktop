@@ -192,7 +192,7 @@ impl Editor {
         self.start_undo_step(EditKind::Other);
         // Text blocks go, and linked sub-pages go to the trash (the core's
         // rule), all in one undo step.
-        let page_id = self.history.current_page();
+        let page_id = self.shown_page;
         if let Some(new_caret) = self.workspace.delete_blocks(page_id, group) {
             self.set_caret(new_caret, cx);
         }

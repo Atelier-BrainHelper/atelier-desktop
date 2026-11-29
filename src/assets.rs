@@ -202,6 +202,10 @@ const ICONS: &[(&str, &[u8])] = &[
     ),
     ("icons/plus.svg", include_bytes!("../assets/icons/plus.svg")),
     (
+        "icons/presentation.svg",
+        include_bytes!("../assets/icons/presentation.svg"),
+    ),
+    (
         "icons/pointer.svg",
         include_bytes!("../assets/icons/pointer.svg"),
     ),
@@ -305,5 +309,22 @@ mod tests {
             assert!(loaded.starts_with(b"<svg"), "{icon_path}");
         }
         assert!(Assets.load("icons/missing.svg").unwrap().is_none());
+    }
+
+    #[test]
+    fn every_icon_file_is_shipped_with_the_app() {
+        // An icon added to the folder but not to `ICONS` would draw as
+        // nothing, without any error.
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/icons");
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let file_name = entry.unwrap().file_name().into_string().unwrap();
+            if file_name.ends_with(".svg") {
+                let icon_path = format!("icons/{file_name}");
+                assert!(
+                    Assets.load(&icon_path).unwrap().is_some(),
+                    "{icon_path} is missing from ICONS"
+                );
+            }
+        }
     }
 }

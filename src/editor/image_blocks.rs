@@ -112,7 +112,7 @@ impl Editor {
     /// then puts them at `block_index`, one under the other, as one undo
     /// step. A file that can't be read is reported and skipped.
     fn add_files(&mut self, block_index: usize, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        let page = self.history.current_page();
+        let page = self.shown_page;
         let read = cx.background_executor().spawn(async move {
             paths
                 .iter()
@@ -124,7 +124,7 @@ impl Editor {
             editor
                 .update(cx, |editor, cx| {
                     // The user may have opened another page meanwhile.
-                    if editor.history.current_page() != page {
+                    if editor.history.current_document() != page {
                         return;
                     }
                     editor.place_media(block_index, read, cx);

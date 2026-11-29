@@ -157,7 +157,7 @@ impl Editor {
         };
         cx.notify();
         if !drag.moved {
-            self.open_page(drag.row, cx);
+            self.open_document(drag.row, cx);
             return true;
         }
         let Some(target) = drag.target else {
@@ -366,7 +366,7 @@ mod tests {
         drag(from, to, cx);
         assert_eq!(status_of(&editor, tasks, status, write, cx), Some(2));
         assert_eq!(
-            editor.read_with(cx, |editor, _| editor.history.current_page()),
+            editor.read_with(cx, |editor, _| editor.history.current_document()),
             tasks
         );
         cx.simulate_keystrokes("secondary-z");
@@ -403,7 +403,7 @@ mod tests {
         cx.simulate_click(card, Modifiers::none());
         cx.run_until_parked();
         assert_eq!(
-            editor.read_with(cx, |editor, _| editor.history.current_page()),
+            editor.read_with(cx, |editor, _| editor.history.current_document()),
             write
         );
     }
@@ -427,7 +427,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(status_of(&editor, tasks, status, write, cx), Some(0));
         assert_eq!(
-            editor.read_with(cx, |editor, _| editor.history.current_page()),
+            editor.read_with(cx, |editor, _| editor.history.current_document()),
             tasks
         );
     }

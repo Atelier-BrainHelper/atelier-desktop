@@ -64,14 +64,19 @@ impl Editor {
 
     /// "Rename": opens `page` (if it isn't open) and selects its whole
     /// title, so typing replaces it. The title is the page's first block:
-    /// renaming is ordinary typing, with its undo.
+    /// renaming is ordinary typing, with its undo. A whiteboard's title
+    /// field opens, its text selected.
     pub(super) fn rename_page(&mut self, page: DocumentId, cx: &mut Context<Self>) {
-        if self.history.current_page() != page {
-            self.open_page(page, cx);
+        if self.history.current_document() != page {
+            self.open_document(page, cx);
         }
         // The page may not open (unreadable): the notice says so.
-        if self.history.current_page() != page {
+        if self.history.current_document() != page {
             return;
+        }
+        // A whiteboard's title is a field of its own, at its top left.
+        if self.shows_whiteboard() {
+            return self.start_renaming_whiteboard(cx);
         }
         let title_length = self.page().blocks[0].text.len();
         self.set_caret(Caret::new(0, 0), cx);
@@ -223,7 +228,11 @@ mod tests {
         cx.simulate_mouse_up(row.center(), MouseButton::Right, Modifiers::none());
         editor.read_with(cx, |editor, _| {
             assert!(editor.has_page_menu_open_on(ideas));
-            assert_eq!(editor.history.current_page(), today, "the page stays open");
+            assert_eq!(
+                editor.history.current_document(),
+                today,
+                "the page stays open"
+            );
         });
         assert!(is_drawn("page-menu", cx));
     }
@@ -357,7 +366,7 @@ mod tests {
         click("page-menu-rename", cx);
         cx.simulate_input("Projects");
         editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.history.current_page(), ideas);
+            assert_eq!(editor.history.current_document(), ideas);
             assert_eq!(editor.workspace.info(ideas).unwrap().title, "Projects");
             assert!(editor.page_menu.is_none());
         });

@@ -116,6 +116,7 @@ impl Editor {
     pub(super) fn has_focused_field(&self) -> bool {
         self.page_palette.is_some()
             || self.workspace_name_field.is_some()
+            || self.whiteboard_title_field().is_some()
             || self.cell_editor.is_some()
             || self.block_menu_search_is_typed()
             || self.property_menu.is_some()
@@ -150,6 +151,9 @@ impl Editor {
         }
         if let Some(workspace_name_field) = &self.workspace_name_field {
             return Some(workspace_name_field);
+        }
+        if let Some(title_field) = self.whiteboard_title_field() {
+            return Some(title_field);
         }
         if let Some(block_menu) = &self.block_menu {
             return Some(&block_menu.search_field);
@@ -187,6 +191,13 @@ impl Editor {
         }
         if let Some(workspace_name_field) = &mut self.workspace_name_field {
             return Some(workspace_name_field);
+        }
+        if let Some(title_field) = self
+            .whiteboard
+            .as_mut()
+            .and_then(|view| view.title_field.as_mut())
+        {
+            return Some(title_field);
         }
         if let Some(block_menu) = &mut self.block_menu {
             return Some(&mut block_menu.search_field);
@@ -249,6 +260,9 @@ impl Editor {
         }
         if self.finish_renaming_workspace(cx) {
             return;
+        }
+        if self.finish_renaming_whiteboard() {
+            return cx.notify();
         }
         if self.pick_highlighted_block_menu_line(cx) {
             return;
@@ -370,6 +384,9 @@ impl Editor {
     pub(super) fn close_fields(&mut self, cx: &mut Context<Self>) {
         self.close_page_palette(cx);
         self.finish_renaming_workspace(cx);
+        if self.finish_renaming_whiteboard() {
+            cx.notify();
+        }
         self.close_block_menu(cx);
         self.close_link_editor(cx);
         self.save_equation_field();

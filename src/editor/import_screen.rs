@@ -310,7 +310,7 @@ impl Editor {
                         .child(displayed_title(title).to_string())
                         .on_click(cx.listener(move |editor, _, _, cx| {
                             editor.import_report_open = false;
-                            editor.open_page(page, cx);
+                            editor.open_document(page, cx);
                         })),
                 )
                 .children(page_notes.notes.iter().map(|note| {

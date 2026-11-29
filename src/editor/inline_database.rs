@@ -65,7 +65,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         let is_new = matches!(source, ViewSource::New { .. });
-        let page_id = self.history.current_page();
+        let page_id = self.shown_page;
         self.start_undo_step(EditKind::Other);
         let (database_id, block_id) =
             match self
@@ -216,7 +216,7 @@ impl Editor {
                     "{hidden_row_count} more rows: open the database to see them all"
                 ))
                 .on_click(cx.listener(move |editor, _, _, cx| {
-                    editor.open_page(database_id, cx);
+                    editor.open_document(database_id, cx);
                 }))
                 .into_any_element()
         })
@@ -395,7 +395,7 @@ mod tests {
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.history.current_page(), notes);
+            assert_eq!(editor.history.current_document(), notes);
             assert_eq!(
                 editor
                     .workspace
@@ -447,7 +447,7 @@ mod tests {
         assert!(!is_drawn("row-box-50", cx));
         click("inline-database-more-1", cx);
         editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.history.current_page(), books);
+            assert_eq!(editor.history.current_document(), books);
         });
     }
 
@@ -468,7 +468,7 @@ mod tests {
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.history.current_page(), notes);
+            assert_eq!(editor.history.current_document(), notes);
             let page = editor.workspace.page(notes).unwrap();
             let BlockKind::DatabaseView { database } = page.blocks[1].kind else {
                 panic!(
@@ -611,7 +611,7 @@ mod tests {
         cx.simulate_click(title_point, Modifiers::none());
         cx.run_until_parked();
         editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.history.current_page(), books);
+            assert_eq!(editor.history.current_document(), books);
         });
     }
 }

@@ -308,7 +308,7 @@ impl Editor {
     /// "Backlinks" under the last block: the pages mentioning the open page,
     /// each opening it on a click. `None` when no page mentions it.
     pub(super) fn render_backlinks(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let backlinks = self.workspace.backlinks(self.history.current_page());
+        let backlinks = self.workspace.backlinks(self.shown_page);
         if backlinks.is_empty() {
             return None;
         }
@@ -348,7 +348,7 @@ impl Editor {
                         .child(div().truncate().child(title))
                         .on_click(cx.listener(move |editor, _, window, cx| {
                             window.focus(&editor.focus_handle, cx);
-                            editor.open_page(page, cx);
+                            editor.open_document(page, cx);
                         }))
                 }))
                 .into_any_element(),
@@ -358,7 +358,7 @@ impl Editor {
     /// How many pages mention the open page: the backlinks item of the
     /// list changes with it.
     pub(super) fn backlink_count(&self) -> usize {
-        self.workspace.backlinks(self.history.current_page()).len()
+        self.workspace.backlinks(self.shown_page).len()
     }
 }
 
@@ -509,7 +509,7 @@ mod ui_tests {
         });
         cx.simulate_click(on_the_mention, Modifiers::none());
         editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.history.current_page(), kyoto);
+            assert_eq!(editor.history.current_document(), kyoto);
         });
     }
 
@@ -517,8 +517,8 @@ mod ui_tests {
     fn a_mentioned_page_lists_its_backlinks(cx: &mut TestAppContext) {
         let (editor, cx, kyoto) = journal(cx);
         mention_kyoto(&editor, cx);
-        let journal = editor.read_with(cx, |editor, _| editor.history.current_page());
-        editor.update(cx, |editor, cx| editor.open_page(kyoto, cx));
+        let journal = editor.read_with(cx, |editor, _| editor.history.current_document());
+        editor.update(cx, |editor, cx| editor.open_document(kyoto, cx));
         cx.run_until_parked();
         editor.read_with(cx, |editor, _| {
             assert_eq!(editor.workspace.backlinks(kyoto), [journal]);

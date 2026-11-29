@@ -1,4 +1,5 @@
-//! Back and forward between pages, like a web browser.
+//! Back and forward between documents (pages, databases and whiteboards),
+//! like a web browser.
 //!
 //! The history belongs to a window, not to the documents: it is never saved
 //! or synced (ADR 0004 in the docs repository).
@@ -30,8 +31,9 @@ impl NavigationHistory {
         }
     }
 
-    /// The page shown in the window.
-    pub fn current_page(&self) -> DocumentId {
+    /// The document shown in the window: a page, a database or a
+    /// whiteboard.
+    pub fn current_document(&self) -> DocumentId {
         self.current_page
     }
 
@@ -104,7 +106,7 @@ mod tests {
         assert_eq!(history.go_back(), Some(travel));
         assert_eq!(history.go_back(), Some(home));
         assert_eq!(history.go_back(), None);
-        assert_eq!(history.current_page(), home);
+        assert_eq!(history.current_document(), home);
 
         assert_eq!(history.go_forward(), Some(travel));
         assert_eq!(history.go_forward(), Some(japan));

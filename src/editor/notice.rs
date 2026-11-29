@@ -165,14 +165,18 @@ mod tests {
     fn opening_a_page_from_an_older_prototype_shows_why_and_stays_put(cx: &mut TestAppContext) {
         let (workspace, pages) = workspace_with_old_pages(&["Today", "Old notes"], &[1]);
         let (editor, cx) = open_editor_on(cx, workspace, pages[0], Caret::new(0, 0));
-        editor.update(cx, |editor, cx| editor.open_page(pages[1], cx));
+        editor.update(cx, |editor, cx| editor.open_document(pages[1], cx));
         editor.read_with(cx, |editor, _| {
             let notice = editor.notice.clone().expect("a notice is shown");
             assert!(
                 notice.starts_with("“Old notes” can't be opened"),
                 "{notice}"
             );
-            assert_eq!(editor.history.current_page(), pages[0], "still on “Today”");
+            assert_eq!(
+                editor.history.current_document(),
+                pages[0],
+                "still on “Today”"
+            );
         });
     }
 
@@ -180,7 +184,7 @@ mod tests {
     fn the_notice_closes_with_its_button(cx: &mut TestAppContext) {
         let (workspace, pages) = workspace_with_old_pages(&["Today", "Old notes"], &[1]);
         let (editor, cx) = open_editor_on(cx, workspace, pages[0], Caret::new(0, 0));
-        editor.update(cx, |editor, cx| editor.open_page(pages[1], cx));
+        editor.update(cx, |editor, cx| editor.open_document(pages[1], cx));
         cx.run_until_parked();
         let close_button = cx
             .debug_bounds("close-notice")
@@ -194,12 +198,12 @@ mod tests {
         let (workspace, pages) = workspace_with_old_pages(&["Today", "Old notes", "Ideas"], &[1]);
         let (editor, cx) = open_editor_on(cx, workspace, pages[0], Caret::new(0, 0));
         editor.update(cx, |editor, cx| {
-            editor.open_page(pages[1], cx);
-            editor.open_page(pages[2], cx);
+            editor.open_document(pages[1], cx);
+            editor.open_document(pages[2], cx);
         });
         editor.read_with(cx, |editor, _| {
             assert_eq!(editor.notice, None);
-            assert_eq!(editor.history.current_page(), pages[2]);
+            assert_eq!(editor.history.current_document(), pages[2]);
         });
     }
 

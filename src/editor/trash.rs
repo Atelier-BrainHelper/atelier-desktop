@@ -86,7 +86,7 @@ impl Editor {
             Confirmation::CancelImport => self.cancel_import(cx),
             Confirmation::EmptyTrash => {
                 // The open page may be about to disappear: leave it first.
-                if self.workspace.is_in_trash(self.history.current_page()) {
+                if self.workspace.is_in_trash(self.history.current_document()) {
                     self.go_to_a_page_outside_the_trash(None, cx);
                 }
                 self.start_undo_step(EditKind::Other);
@@ -148,13 +148,13 @@ impl Editor {
             None => self.workspace.create_page(""),
         };
         self.history.visit(destination);
-        self.show_current_page(cx);
+        self.show_current_document(cx);
     }
 
     /// The page in the trash that holds the open page (the open page itself,
     /// or the trashed page it is inside), `None` when it isn't in the trash.
     fn trashed_page_of_open_page(&self) -> Option<DocumentId> {
-        let open_page = self.history.current_page();
+        let open_page = self.history.current_document();
         let info = self.workspace.info(open_page)?;
         if info.trashed_at.is_some() {
             return Some(open_page);
@@ -356,7 +356,7 @@ impl Editor {
             .on_click(cx.listener(move |editor, _, window, cx| {
                 window.focus(&editor.focus_handle, cx);
                 editor.trash_panel_open = false;
-                editor.open_page(page_id, cx);
+                editor.open_document(page_id, cx);
             }))
             .into_any_element()
     }
@@ -365,8 +365,12 @@ impl Editor {
     /// that is): "Restore" and "Delete forever" act on the trashed page.
     pub(super) fn render_trash_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let trashed_page = self.trashed_page_of_open_page()?;
-        let message: SharedString = if trashed_page == self.history.current_page() {
-            "This page is in the Bin.".into()
+        let message: SharedString = if trashed_page == self.history.current_document() {
+            if self.shows_whiteboard() {
+                "This whiteboard is in the Bin.".into()
+            } else {
+                "This page is in the Bin.".into()
+            }
         } else {
             let title = self
                 .workspace
@@ -647,7 +651,7 @@ mod tests {
         click("sidebar-more-0", cx);
         click("move-to-trash", cx);
         editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.history.current_page(), today, "still open");
+            assert_eq!(editor.history.current_document(), today, "still open");
         });
         assert!(is_drawn("restore-from-bar", cx), "the trash bar is shown");
         click("restore-from-bar", cx);
@@ -722,7 +726,11 @@ mod tests {
         editor.read_with(cx, |editor, _| {
             assert!(editor.workspace.trash().is_empty());
             assert!(editor.workspace.info(today).is_none());
-            assert_eq!(editor.history.current_page(), ideas, "another page opened");
+            assert_eq!(
+                editor.history.current_document(),
+                ideas,
+                "another page opened"
+            );
         });
     }
 

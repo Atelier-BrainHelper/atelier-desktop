@@ -183,7 +183,7 @@ pub(super) fn find_option(
 impl Editor {
     /// The open database: the open page's id, if that page is a database.
     pub(super) fn open_database_id(&self) -> Option<DocumentId> {
-        let page_id = self.history.current_page();
+        let page_id = self.shown_page;
         self.workspace.database(page_id).map(|_| page_id)
     }
 
@@ -266,7 +266,7 @@ impl Editor {
         self.start_undo_step(EditKind::Other);
         if let Ok(row_id) = self.workspace.add_database_row(database_id, "") {
             self.give_new_row_its_filter_values(owner, row_id);
-            self.open_page(row_id, cx);
+            self.open_document(row_id, cx);
         }
     }
 
@@ -822,7 +822,7 @@ impl Editor {
                     .on_click(cx.listener(move |editor, _, window, cx| {
                         window.focus(&editor.focus_handle, cx);
                         editor.close_fields(cx);
-                        editor.open_page(row_id, cx);
+                        editor.open_document(row_id, cx);
                     }))
                     .into_any_element();
             }
@@ -923,7 +923,7 @@ impl Editor {
     /// line per property (its icon and name, then its value), edited like
     /// the table's cells. Empty for a page that isn't a row.
     pub(super) fn render_page_properties(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let row_id = self.history.current_page();
+        let row_id = self.shown_page;
         let database_id = self.workspace.info(row_id)?.parent?;
         let database = self.workspace.database(database_id)?;
         let row_values = self.workspace.property_values(row_id);
@@ -1287,7 +1287,7 @@ mod tests {
                 .rows()
                 .to_vec();
             assert_eq!(rows.len(), 2);
-            assert_eq!(editor.history.current_page(), rows[1]);
+            assert_eq!(editor.history.current_document(), rows[1]);
         });
     }
 
@@ -1318,7 +1318,7 @@ mod tests {
         cx.simulate_keystrokes("enter");
         editor.read_with(cx, |editor, _| {
             assert_eq!(
-                editor.history.current_page(),
+                editor.history.current_document(),
                 books,
                 "the page doesn't open"
             );

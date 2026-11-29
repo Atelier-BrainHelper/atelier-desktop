@@ -56,7 +56,9 @@
 //! - `view_menu`: the menu of a database view (its settings button);
 //! - `row_selection`: selecting a table's rows, and dragging them to
 //!   reorder them;
-//! - `text_field`: a single-line text field (cells, property names).
+//! - `text_field`: a single-line text field (cells, property names);
+//! - `whiteboard_view`: a whiteboard shown in the window: its canvas, its
+//!   cards, its title and its toolbar (ADR 0025).
 
 mod block_drag;
 mod block_menu;
@@ -111,6 +113,7 @@ mod view_cache;
 mod view_filters;
 mod view_menu;
 mod view_sorts;
+mod whiteboard_view;
 mod workspace_name;
 
 pub(crate) use page_cover::read_image_file;
@@ -414,6 +417,8 @@ enum SlashMenuItem {
     NewImage,
     /// Ask for any file and attach it here.
     NewFile,
+    /// Create a whiteboard here, shown as a link, and open it.
+    NewWhiteboard,
 }
 
 impl SlashMenuItem {
@@ -428,6 +433,7 @@ impl SlashMenuItem {
         items.insert(3, SlashMenuItem::NewDatabase);
         items.insert(4, SlashMenuItem::NewImage);
         items.insert(5, SlashMenuItem::NewFile);
+        items.insert(6, SlashMenuItem::NewWhiteboard);
         items
     }
 
@@ -439,6 +445,7 @@ impl SlashMenuItem {
             SlashMenuItem::NewInlineDatabase => "Database – Inline",
             SlashMenuItem::NewImage => "Image",
             SlashMenuItem::NewFile => "File",
+            SlashMenuItem::NewWhiteboard => "Whiteboard",
         }
     }
 
@@ -450,6 +457,7 @@ impl SlashMenuItem {
             SlashMenuItem::NewInlineDatabase => "database table collection inline",
             SlashMenuItem::NewImage => "image picture photo",
             SlashMenuItem::NewFile => "file attachment document pdf upload",
+            SlashMenuItem::NewWhiteboard => "whiteboard canvas board sketch mind map",
         }
     }
 
@@ -461,7 +469,8 @@ impl SlashMenuItem {
             | SlashMenuItem::NewDatabase
             | SlashMenuItem::NewInlineDatabase
             | SlashMenuItem::NewImage
-            | SlashMenuItem::NewFile => "",
+            | SlashMenuItem::NewFile
+            | SlashMenuItem::NewWhiteboard => "",
         }
     }
 }
@@ -520,8 +529,18 @@ pub struct Editor {
     /// Every page. The open page is changed through
     /// [`Workspace::edit_page`] only (see [`Editor::edit_page`]).
     workspace: Workspace,
-    /// Pages visited in this window; its current page is the open page.
+    /// Documents visited in this window; its current document is the one
+    /// shown: a page (or a database), or a whiteboard.
     history: NavigationHistory,
+    /// The page the page's code works on (cursor, blocks, menus): the
+    /// current document when it is a page, the last page shown while a
+    /// whiteboard is shown. Always a loaded page of the workspace (see
+    /// [`Editor::keep_open_documents_valid`]).
+    shown_page: DocumentId,
+    /// The whiteboard shown instead of a page, if any.
+    whiteboard: Option<whiteboard_view::WhiteboardView>,
+    /// How each board was framed when the user left it, for this session.
+    whiteboard_cameras: HashMap<DocumentId, whiteboard_view::Camera>,
     /// Pages whose sub-pages are shown in the sidebar.
     expanded_in_sidebar: HashSet<DocumentId>,
     /// Tells whether the editor has keyboard focus.
@@ -832,6 +851,9 @@ impl Editor {
         Self {
             workspace,
             history: NavigationHistory::new(start_page),
+            shown_page: start_page,
+            whiteboard: None,
+            whiteboard_cameras: HashMap::new(),
             expanded_in_sidebar: HashSet::new(),
             focus_handle: cx.focus_handle(),
             caret,
@@ -1079,7 +1101,7 @@ impl Editor {
     /// The open page.
     fn page(&self) -> &Page {
         self.workspace
-            .page(self.history.current_page())
+            .page(self.shown_page)
             .expect("the open page is the most recently used, so it stays loaded")
     }
 
@@ -1087,15 +1109,23 @@ impl Editor {
     /// index (titles and sub-pages shown in the sidebar and page blocks).
     fn edit_page<R>(&mut self, edit: impl FnOnce(&mut Page) -> R) -> R {
         self.workspace
-            .edit_page(self.history.current_page(), edit)
+            .edit_page(self.shown_page, edit)
             .expect("the open page belongs to the workspace")
     }
 
-    /// Where the cursor is: the open page and the caret in it.
+    /// Where the cursor is: the open page and the caret in it. On a
+    /// whiteboard, the board itself (it has no cursor): undo and redo then
+    /// come back to the board, not to the page shown before it.
     fn page_caret(&self) -> PageCaret {
-        PageCaret {
-            page: self.history.current_page(),
-            caret: self.caret,
+        match &self.whiteboard {
+            Some(view) => PageCaret {
+                page: view.id,
+                caret: Caret::new(0, 0),
+            },
+            None => PageCaret {
+                page: self.shown_page,
+                caret: self.caret,
+            },
         }
     }
 
@@ -1931,27 +1961,72 @@ impl Editor {
 
     // --- Pages and navigation ------------------------------------------------
 
-    /// Opens a page from anywhere (sidebar, page block, breadcrumb) and adds
-    /// it to the history. Does nothing for an unknown page.
-    fn open_page(&mut self, page_id: DocumentId, cx: &mut Context<Self>) {
-        if self.workspace.open_page(page_id).is_none() {
-            return self.report_unreadable_page(page_id, cx);
+    /// Opens a document (a page, a database or a whiteboard) from anywhere
+    /// (sidebar, page block, breadcrumb, a card) and adds it to the
+    /// history. Does nothing for an unknown document; one that can't be
+    /// read is reported.
+    fn open_document(&mut self, document_id: DocumentId, cx: &mut Context<Self>) {
+        let readable = match self.workspace.info(document_id).map(|info| info.kind) {
+            Some(DocumentKind::Whiteboard) => self.workspace.open_whiteboard(document_id).is_some(),
+            _ => self.workspace.open_page(document_id).is_some(),
+        };
+        if !readable {
+            return self.report_unreadable_page(document_id, cx);
         }
-        self.history.visit(page_id);
-        self.show_current_page(cx);
+        self.history.visit(document_id);
+        self.show_current_document(cx);
+    }
+
+    /// Before drawing: the page under the code is a loaded page, and the
+    /// whiteboard shown still exists. Undo or a deletion may have taken
+    /// either away: the window then shows what is left.
+    fn keep_open_documents_valid(&mut self, cx: &mut Context<Self>) {
+        if let Some(view) = &self.whiteboard
+            && self.workspace.open_whiteboard(view.id).is_none()
+        {
+            self.whiteboard = None;
+            self.forget_deleted_pages();
+            let page = self.shown_page;
+            self.history.visit(page);
+        }
+        if self.workspace.page(self.shown_page).is_some()
+            || self.workspace.open_page(self.shown_page).is_some()
+        {
+            return;
+        }
+        let top_level_pages: Vec<DocumentId> = self
+            .workspace
+            .root_documents()
+            .iter()
+            .copied()
+            .filter(|&document| {
+                self.workspace.info(document).map(|info| info.kind)
+                    != Some(DocumentKind::Whiteboard)
+            })
+            .collect();
+        let readable_page = top_level_pages
+            .into_iter()
+            .find(|&document| self.workspace.open_page(document).is_some());
+        self.shown_page = readable_page.unwrap_or_else(|| self.workspace.create_page(""));
+        if !self.shows_whiteboard() {
+            self.history.visit(self.shown_page);
+        }
+        self.forget_deleted_pages();
+        self.block_selection = None;
+        self.set_caret(Caret::new(0, 0), cx);
     }
 
     fn go_back(&mut self, _: &GoBack, _: &mut Window, cx: &mut Context<Self>) {
         self.close_fields(cx);
         if self.history.go_back().is_some() {
-            self.show_current_page(cx);
+            self.show_current_document(cx);
         }
     }
 
     fn go_forward(&mut self, _: &GoForward, _: &mut Window, cx: &mut Context<Self>) {
         self.close_fields(cx);
         if self.history.go_forward().is_some() {
-            self.show_current_page(cx);
+            self.show_current_document(cx);
         }
     }
 
@@ -1983,9 +2058,10 @@ impl Editor {
         let Some(deletion) = self.workspace.delete_page(page_id) else {
             return cx.notify();
         };
-        if deletion
-            .deleted_documents
-            .contains(&self.history.current_page())
+        let open_documents = [self.history.current_document(), self.shown_page];
+        if open_documents
+            .iter()
+            .any(|document| deletion.deleted_documents.contains(document))
         {
             self.go_to_a_page_outside_the_trash(deletion.parent, cx);
             self.forget_deleted_pages();
@@ -1999,7 +2075,7 @@ impl Editor {
     /// page block left the open page, the blocks below moved up, and so does
     /// the cursor. The open page itself, moved to the trash, stays open.
     fn after_page_left_the_tree(&mut self, deletion: &PageDeletion, cx: &mut Context<Self>) {
-        let open_page = self.history.current_page();
+        let open_page = self.shown_page;
         if deletion.deleted_documents.contains(&open_page) {
             return cx.notify();
         }
@@ -2022,31 +2098,56 @@ impl Editor {
             .retain_pages(|page_id| workspace.info(page_id).is_some());
     }
 
-    /// After undo or redo: opens the page that changed if it isn't the open
-    /// one, and puts the cursor back where it was. Pages that undo removed
-    /// (an undone `/page`) leave the back and forward history.
+    /// After undo or redo: opens the document that changed if it isn't the
+    /// open one, and puts the cursor back where it was (a whiteboard has no
+    /// cursor). Documents that undo removed (an undone `/page`) leave the
+    /// back and forward history.
     fn show_restored_caret(&mut self, restored_caret: PageCaret, cx: &mut Context<Self>) {
-        if restored_caret.page != self.history.current_page() {
+        let Some(kind) = self
+            .workspace
+            .info(restored_caret.page)
+            .map(|info| info.kind)
+        else {
+            self.forget_deleted_pages();
+            return cx.notify();
+        };
+        if restored_caret.page != self.history.current_document() {
             self.history.visit(restored_caret.page);
-            self.show_current_page(cx);
+            self.show_current_document(cx);
         }
         self.forget_deleted_pages();
+        if kind == DocumentKind::Whiteboard {
+            return cx.notify();
+        }
         self.set_caret(restored_caret.caret, cx);
     }
 
-    /// Shows the history's current page: loads it if the workspace released
-    /// it, unfolds its ancestors in the sidebar, scrolls to the top, and puts
-    /// the cursor at the end of the title.
-    fn show_current_page(&mut self, cx: &mut Context<Self>) {
+    /// Shows the history's current document. A page is loaded if the
+    /// workspace released it, scrolled to the top, its cursor at the end of
+    /// its title; a whiteboard is framed as it was left. Either way, its
+    /// ancestors unfold in the sidebar.
+    fn show_current_document(&mut self, cx: &mut Context<Self>) {
         self.pending_timing = Some(("page opened", Instant::now()));
-        // A new page leaves the message about the previous one.
+        // A new document leaves the message about the previous one.
         self.notice = None;
-        // Leaving a page saves it at once, rather than 1 second later.
+        // Leaving a document saves it at once, rather than 1 second later.
         self.save_now();
-        let page_id = self.history.current_page();
-        self.workspace.open_page(page_id);
+        let document_id = self.history.current_document();
         self.expanded_in_sidebar
-            .extend(self.workspace.ancestors(page_id));
+            .extend(self.workspace.ancestors(document_id));
+        if self.workspace.info(document_id).map(|info| info.kind) == Some(DocumentKind::Whiteboard)
+        {
+            self.slash_menu = None;
+            self.mention_menu = None;
+            self.is_selecting = false;
+            self.block_selection = None;
+            self.show_whiteboard(document_id);
+            return cx.notify();
+        }
+        self.leave_whiteboard();
+        let page_id = document_id;
+        self.shown_page = page_id;
+        self.workspace.open_page(page_id);
         self.slash_menu = None;
         self.mention_menu = None;
         self.is_selecting = false;
@@ -2061,9 +2162,9 @@ impl Editor {
     /// `/page`: creates an empty sub-page at `block_index` of the open page
     /// and opens it, ready for its title.
     fn create_sub_page(&mut self, block_index: usize, cx: &mut Context<Self>) {
-        let parent_id = self.history.current_page();
+        let parent_id = self.shown_page;
         if let Some(sub_page_id) = self.workspace.create_sub_page(parent_id, block_index, "") {
-            self.open_page(sub_page_id, cx);
+            self.open_document(sub_page_id, cx);
         }
     }
 
@@ -2071,7 +2172,7 @@ impl Editor {
     fn create_top_level_page(&mut self, cx: &mut Context<Self>) {
         self.start_undo_step(EditKind::Other);
         let page_id = self.workspace.create_page("");
-        self.open_page(page_id, cx);
+        self.open_document(page_id, cx);
     }
 
     /// "New database" in the sidebar: creates an empty top-level database
@@ -2085,7 +2186,7 @@ impl Editor {
     /// `/database`: creates an empty database at `block_index` of the open
     /// page (as a sub-page, like `/page`) and opens it, ready for its title.
     fn create_sub_database(&mut self, block_index: usize, cx: &mut Context<Self>) {
-        let parent_id = self.history.current_page();
+        let parent_id = self.shown_page;
         if let Some(database_id) = self
             .workspace
             .create_sub_database(parent_id, block_index, "")
@@ -2105,7 +2206,7 @@ impl Editor {
         ) {
             self.show_notice(error.to_string());
         }
-        self.open_page(database_id, cx);
+        self.open_document(database_id, cx);
     }
 
     // --- The `/` menu ---------------------------------------------------------
@@ -2191,6 +2292,7 @@ impl Editor {
             SlashMenuItem::NewFile => {
                 return self.choose_block_file(block_index, "Choose a file", cx);
             }
+            SlashMenuItem::NewWhiteboard => return self.create_sub_whiteboard(block_index, cx),
         };
         let caret_after_change = self.edit_page(|page| {
             if page.blocks[block_index].text.is_empty() {
@@ -2257,7 +2359,7 @@ impl Editor {
             && let Some((object_start, object)) = self.object_at_point(block_index, event.position)
         {
             return match object {
-                InlineObject::Mention(page) => self.open_page(page, cx),
+                InlineObject::Mention(page) => self.open_document(page, cx),
                 InlineObject::Equation => {
                     self.open_equation_editor_on(block_index, object_start, cx)
                 }
@@ -2436,7 +2538,7 @@ impl Editor {
     /// covers every edit (typing, Enter, Backspace, undo) without each one
     /// having to report what it did.
     fn sync_block_list(&mut self) {
-        let page_id = self.history.current_page();
+        let page_id = self.shown_page;
         // A database shows its rows' values: make sure they are in memory
         // (cheap when they already are).
         if self.workspace.info(page_id).map(|info| info.kind) == Some(DocumentKind::Database) {
@@ -3337,7 +3439,7 @@ impl Editor {
                             return;
                         }
                         window.focus(&editor.focus_handle, cx);
-                        editor.open_page(sub_page, cx);
+                        editor.open_document(sub_page, cx);
                     })),
             )
             .into_any_element()
@@ -3846,9 +3948,10 @@ impl EntityInputHandler for Editor {
             let range = range_utf16.map(|utf16_range| self.field_range_from_utf16(&utf16_range));
             return self.field_replace_text(range, new_text, false, cx);
         }
-        // Typing does nothing while blocks are selected, or while a
-        // confirmation waits.
-        if self.block_selection.is_some() || self.confirmation.is_some() {
+        // Typing does nothing while blocks are selected, while a
+        // confirmation waits, or on a whiteboard (outside its title).
+        if self.block_selection.is_some() || self.confirmation.is_some() || self.shows_whiteboard()
+        {
             return;
         }
         self.start_undo_step(EditKind::Typing);
@@ -3869,7 +3972,7 @@ impl EntityInputHandler for Editor {
             let range = range_utf16.map(|utf16_range| self.field_range_from_utf16(&utf16_range));
             return self.field_replace_text(range, new_text, true, cx);
         }
-        if self.block_selection.is_some() {
+        if self.block_selection.is_some() || self.shows_whiteboard() {
             return;
         }
         if !self.page().blocks[self.caret.block].kind.has_text() {
@@ -3948,6 +4051,22 @@ impl Focusable for Editor {
 }
 
 /// Builds the whole window content on every frame.
+impl Editor {
+    /// A listener for a page's key (typing, arrows, Enter, styles…): it
+    /// does nothing while a whiteboard is shown, unless a field or the
+    /// sidebar's tree has the keyboard (see [`Editor::keys_go_to_page`]).
+    fn page_action<A: Action>(
+        cx: &mut Context<Self>,
+        handler: impl Fn(&mut Self, &A, &mut Window, &mut Context<Self>) + 'static,
+    ) -> impl Fn(&A, &mut Window, &mut App) + 'static {
+        cx.listener(move |editor, action: &A, window, cx| {
+            if editor.keys_go_to_page() {
+                handler(editor, action, window, cx);
+            }
+        })
+    }
+}
+
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some((measured, started)) = self.pending_timing.take() {
@@ -3962,9 +4081,16 @@ impl Render for Editor {
         // Set again if the cover is drawn in this frame.
         self.cover_image_bounds.set(None);
         self.cover_frame_bounds.set(None);
-        self.sync_block_list();
+        self.keep_open_documents_valid(cx);
+        let showing_whiteboard = self.shows_whiteboard();
+        if let Some(view) = &self.whiteboard {
+            // Neither the board nor the page under it may leave memory.
+            self.workspace.set_pages_in_view([view.id, self.shown_page]);
+        } else {
+            self.sync_block_list();
+            self.prepare_caret_reveal();
+        }
         self.schedule_save(cx);
-        self.prepare_caret_reveal();
         self.run_scroll_test(window);
         self.release_forgotten_images(window);
         if let Some(test) = &self.typing_test
@@ -3998,8 +4124,14 @@ impl Render for Editor {
         if sidebar_is_fading || page_links_are_fading || menu_buttons_are_fading {
             window.request_animation_frame();
         }
-        self.caret_look = self.advance_caret_motion(frame_time, window, cx);
+        if !showing_whiteboard {
+            self.caret_look = self.advance_caret_motion(frame_time, window, cx);
+        }
         let sidebar_layout = self.sidebar_motion.layout();
+        // Where the free part of a board starts, right of a pinned sidebar
+        // (the window's edge otherwise): its title, path and toolbar go
+        // there.
+        let board_left = sidebar_layout.page_left - theme::PAGE_INSET;
         // The traffic-light buttons only exist on macOS; gpui exposes this
         // setter only there.
         // On whole points: between two, AppKit resamples the buttons' image,
@@ -4028,70 +4160,85 @@ impl Render for Editor {
             .font_family(theme::UI_FONT_FAMILY)
             .key_context("Editor")
             .track_focus(&self.focus_handle)
-            .on_action(cx.listener(Self::backspace))
-            .on_action(cx.listener(Self::delete))
-            .on_action(cx.listener(Self::delete_word_backward))
-            .on_action(cx.listener(Self::delete_word_forward))
-            .on_action(cx.listener(Self::delete_to_block_start))
-            .on_action(cx.listener(Self::left))
-            .on_action(cx.listener(Self::right))
-            .on_action(cx.listener(Self::up))
-            .on_action(cx.listener(Self::down))
-            .on_action(cx.listener(Self::select_left))
-            .on_action(cx.listener(Self::select_right))
-            .on_action(cx.listener(Self::word_left))
-            .on_action(cx.listener(Self::word_right))
-            .on_action(cx.listener(Self::select_word_left))
-            .on_action(cx.listener(Self::select_word_right))
-            .on_action(cx.listener(Self::block_start))
-            .on_action(cx.listener(Self::block_end))
-            .on_action(cx.listener(Self::select_to_block_start))
-            .on_action(cx.listener(Self::select_to_block_end))
-            .on_action(cx.listener(Self::select_all))
-            .on_action(cx.listener(Self::enter))
-            .on_action(cx.listener(Self::escape))
-            .on_action(cx.listener(Self::insert_line_break))
-            .on_action(cx.listener(Self::copy))
-            .on_action(cx.listener(Self::cut))
-            .on_action(cx.listener(Self::paste))
+            .on_action(Self::page_action(cx, Self::backspace))
+            .on_action(Self::page_action(cx, Self::delete))
+            .on_action(Self::page_action(cx, Self::delete_word_backward))
+            .on_action(Self::page_action(cx, Self::delete_word_forward))
+            .on_action(Self::page_action(cx, Self::delete_to_block_start))
+            .on_action(Self::page_action(cx, Self::left))
+            .on_action(Self::page_action(cx, Self::right))
+            .on_action(Self::page_action(cx, Self::up))
+            .on_action(Self::page_action(cx, Self::down))
+            .on_action(Self::page_action(cx, Self::select_left))
+            .on_action(Self::page_action(cx, Self::select_right))
+            .on_action(Self::page_action(cx, Self::word_left))
+            .on_action(Self::page_action(cx, Self::word_right))
+            .on_action(Self::page_action(cx, Self::select_word_left))
+            .on_action(Self::page_action(cx, Self::select_word_right))
+            .on_action(Self::page_action(cx, Self::block_start))
+            .on_action(Self::page_action(cx, Self::block_end))
+            .on_action(Self::page_action(cx, Self::select_to_block_start))
+            .on_action(Self::page_action(cx, Self::select_to_block_end))
+            .on_action(Self::page_action(cx, Self::select_all))
+            .on_action(Self::page_action(cx, Self::enter))
+            .on_action(Self::page_action(cx, Self::escape))
+            .on_action(Self::page_action(cx, Self::insert_line_break))
+            .on_action(Self::page_action(cx, Self::copy))
+            .on_action(Self::page_action(cx, Self::cut))
+            .on_action(Self::page_action(cx, Self::paste))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
-            .on_action(cx.listener(Self::toggle_todo))
-            .on_action(cx.listener(Self::indent))
-            .on_action(cx.listener(Self::outdent))
-            .on_action(cx.listener(|editor, _: &SelectBlockUp, _, cx| {
+            .on_action(Self::page_action(cx, Self::toggle_todo))
+            .on_action(Self::page_action(cx, Self::indent))
+            .on_action(Self::page_action(cx, Self::outdent))
+            .on_action(Self::page_action(cx, |editor, _: &SelectBlockUp, _, cx| {
                 if !editor.has_focused_field() {
                     editor.extend_block_selection(false, cx);
                 }
             }))
-            .on_action(cx.listener(|editor, _: &SelectBlockDown, _, cx| {
-                if !editor.has_focused_field() {
-                    editor.extend_block_selection(true, cx);
-                }
-            }))
-            .on_action(cx.listener(|editor, _: &DuplicateBlocks, _, cx| {
-                if !editor.has_focused_field() {
-                    editor.close_block_menu(cx);
-                }
-                if !editor.duplicate_sidebar_page(cx) {
-                    editor.duplicate_blocks(cx);
-                }
-            }))
-            .on_action(cx.listener(|editor, _: &ToggleBold, _, cx| {
+            .on_action(Self::page_action(
+                cx,
+                |editor, _: &SelectBlockDown, _, cx| {
+                    if !editor.has_focused_field() {
+                        editor.extend_block_selection(true, cx);
+                    }
+                },
+            ))
+            .on_action(Self::page_action(
+                cx,
+                |editor, _: &DuplicateBlocks, _, cx| {
+                    if !editor.has_focused_field() {
+                        editor.close_block_menu(cx);
+                    }
+                    if !editor.duplicate_sidebar_page(cx) {
+                        editor.duplicate_blocks(cx);
+                    }
+                },
+            ))
+            .on_action(Self::page_action(cx, |editor, _: &ToggleBold, _, cx| {
                 editor.toggle_text_style(TextStyle::Bold, cx);
             }))
-            .on_action(cx.listener(|editor, _: &ToggleItalic, _, cx| {
+            .on_action(Self::page_action(cx, |editor, _: &ToggleItalic, _, cx| {
                 editor.toggle_text_style(TextStyle::Italic, cx);
             }))
-            .on_action(cx.listener(|editor, _: &ToggleUnderline, _, cx| {
-                editor.toggle_text_style(TextStyle::Underline, cx);
-            }))
-            .on_action(cx.listener(|editor, _: &ToggleStrikethrough, _, cx| {
-                editor.toggle_text_style(TextStyle::Strikethrough, cx);
-            }))
-            .on_action(cx.listener(|editor, _: &ToggleInlineCode, _, cx| {
-                editor.toggle_text_style(TextStyle::Code, cx);
-            }))
+            .on_action(Self::page_action(
+                cx,
+                |editor, _: &ToggleUnderline, _, cx| {
+                    editor.toggle_text_style(TextStyle::Underline, cx);
+                },
+            ))
+            .on_action(Self::page_action(
+                cx,
+                |editor, _: &ToggleStrikethrough, _, cx| {
+                    editor.toggle_text_style(TextStyle::Strikethrough, cx);
+                },
+            ))
+            .on_action(Self::page_action(
+                cx,
+                |editor, _: &ToggleInlineCode, _, cx| {
+                    editor.toggle_text_style(TextStyle::Code, cx);
+                },
+            ))
             .on_action(cx.listener(|editor, _: &ToggleSettings, _, cx| {
                 editor.toggle_settings(cx);
             }))
@@ -4099,50 +4246,98 @@ impl Render for Editor {
                 editor.sidebar_motion.toggle_pinned();
                 cx.notify();
             }))
-            .on_action(cx.listener(|editor, _: &ToggleEquation, _, cx| {
-                editor.toggle_equation(cx);
-            }))
+            .on_action(Self::page_action(
+                cx,
+                |editor, _: &ToggleEquation, _, cx| {
+                    editor.toggle_equation(cx);
+                },
+            ))
             .on_action(cx.listener(|editor, _: &EditLink, _, cx| {
-                editor.edit_link_or_search(cx);
+                if editor.keys_go_to_page() {
+                    editor.edit_link_or_search(cx);
+                } else {
+                    editor.open_page_palette(page_palette::PalettePurpose::Search, None, cx);
+                }
             }))
-            .on_action(cx.listener(|editor, _: &MoveBlocksUp, _, cx| {
+            .on_action(Self::page_action(cx, |editor, _: &MoveBlocksUp, _, cx| {
                 editor.move_blocks_vertically(false, cx);
             }))
-            .on_action(cx.listener(|editor, _: &MoveBlocksDown, _, cx| {
-                editor.move_blocks_vertically(true, cx);
-            }))
-            .on_action(cx.listener(Self::show_character_palette))
+            .on_action(Self::page_action(
+                cx,
+                |editor, _: &MoveBlocksDown, _, cx| {
+                    editor.move_blocks_vertically(true, cx);
+                },
+            ))
+            .on_action(Self::page_action(cx, Self::show_character_palette))
             .on_action(cx.listener(Self::go_back))
             .on_action(cx.listener(Self::go_forward))
-            .on_action(cx.listener(|editor, _: &TurnIntoText, _, cx| {
+            .on_action(Self::page_action(cx, |editor, _: &TurnIntoText, _, cx| {
                 editor.turn_into(BlockKind::Paragraph, cx)
             }))
-            .on_action(cx.listener(|editor, _: &TurnIntoHeading1, _, cx| {
-                editor.turn_into(BlockKind::Heading1, cx)
-            }))
-            .on_action(cx.listener(|editor, _: &TurnIntoHeading2, _, cx| {
-                editor.turn_into(BlockKind::Heading2, cx)
-            }))
-            .on_action(cx.listener(|editor, _: &TurnIntoHeading3, _, cx| {
-                editor.turn_into(BlockKind::Heading3, cx)
-            }))
-            .on_action(cx.listener(|editor, _: &TurnIntoTodo, _, cx| {
+            .on_action(Self::page_action(
+                cx,
+                |editor, _: &TurnIntoHeading1, _, cx| editor.turn_into(BlockKind::Heading1, cx),
+            ))
+            .on_action(Self::page_action(
+                cx,
+                |editor, _: &TurnIntoHeading2, _, cx| editor.turn_into(BlockKind::Heading2, cx),
+            ))
+            .on_action(Self::page_action(
+                cx,
+                |editor, _: &TurnIntoHeading3, _, cx| editor.turn_into(BlockKind::Heading3, cx),
+            ))
+            .on_action(Self::page_action(cx, |editor, _: &TurnIntoTodo, _, cx| {
                 editor.turn_into(BlockKind::Todo { checked: false }, cx)
             }))
-            .on_action(cx.listener(|editor, _: &TurnIntoBulleted, _, cx| {
-                editor.turn_into(BlockKind::Bulleted, cx)
-            }))
-            .on_action(cx.listener(|editor, _: &TurnIntoNumbered, _, cx| {
-                editor.turn_into(BlockKind::Numbered, cx)
-            }))
-            .on_action(cx.listener(|editor, _: &TurnIntoToggle, _, cx| {
-                editor.turn_into(BlockKind::Toggle { open: true }, cx)
-            }))
+            .on_action(Self::page_action(
+                cx,
+                |editor, _: &TurnIntoBulleted, _, cx| editor.turn_into(BlockKind::Bulleted, cx),
+            ))
+            .on_action(Self::page_action(
+                cx,
+                |editor, _: &TurnIntoNumbered, _, cx| editor.turn_into(BlockKind::Numbered, cx),
+            ))
+            .on_action(Self::page_action(
+                cx,
+                |editor, _: &TurnIntoToggle, _, cx| {
+                    editor.turn_into(BlockKind::Toggle { open: true }, cx)
+                },
+            ))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .child(material::app_background(sidebar_layout.page_left))
-            .child(
+            .child(material::app_background(if showing_whiteboard {
+                // No dot of its own: the board draws its dots everywhere,
+                // under the sidebar too, following its zoom.
+                -theme::PAGE_CORNER_RADIUS - theme::DOT_ORIGIN
+            } else {
+                sidebar_layout.page_left
+            }))
+            .children(showing_whiteboard.then(|| {
+                // The board fills the window: a pinned sidebar is
+                // transparent, so the board shows through it.
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .child(self.render_whiteboard(board_left, cx))
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left(px(board_left))
+                            .right_0()
+                            .flex()
+                            .flex_col()
+                            .child(self.render_top_bar(window, cx))
+                            .children(self.render_notice(cx))
+                            .children(self.render_trash_bar(cx)),
+                    )
+                    // The board's title field receives typed text.
+                    .child(self.render_input_fallback(cx))
+            }))
+            .children((!showing_whiteboard).then(|| {
                 div()
                     .absolute()
                     .left(px(sidebar_layout.page_left))
@@ -4180,8 +4375,8 @@ impl Render for Editor {
                                 .size_full(),
                             )
                             .child(self.render_input_fallback(cx)),
-                    ),
-            )
+                    )
+            }))
             .child(self.render_sidebar(window, cx))
             .children(self.render_marquee())
             .children(self.render_block_menu(window, cx))

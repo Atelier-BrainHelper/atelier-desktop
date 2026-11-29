@@ -188,7 +188,7 @@ impl Editor {
                 card.on_click(cx.listener(move |editor, _, window, cx| {
                     window.focus(&editor.focus_handle, cx);
                     editor.close_fields(cx);
-                    editor.open_page(row, cx);
+                    editor.open_document(row, cx);
                 }))
             })
     }
@@ -592,7 +592,7 @@ mod tests {
         assert!(!is_drawn("header-cell-0", cx), "no table header");
         click("gallery-card-0", cx);
         editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.history.current_page(), dune);
+            assert_eq!(editor.history.current_document(), dune);
         });
     }
 
@@ -730,7 +730,7 @@ mod tests {
                 .rows()
                 .to_vec();
             assert_eq!(rows.len(), 3);
-            assert_eq!(editor.history.current_page(), rows[2]);
+            assert_eq!(editor.history.current_document(), rows[2]);
         });
     }
 

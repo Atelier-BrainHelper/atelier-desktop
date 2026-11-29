@@ -56,6 +56,7 @@ fn sidebar_icon_button(
 ) -> Stateful<Div> {
     div()
         .id(element_id)
+        .debug_selector(move || element_id.to_string())
         .size(px(icon_size))
         .rounded(px(4.))
         .cursor(CursorStyle::PointingHand)
@@ -139,8 +140,8 @@ impl Editor {
         block: atelier_core::BlockId,
         cx: &mut Context<Self>,
     ) {
-        self.open_page(page_id, cx);
-        if self.history.current_page() != page_id {
+        self.open_document(page_id, cx);
+        if self.history.current_document() != page_id {
             return;
         }
         if let Some(block_index) = self.page().blocks.iter().position(|each| each.id == block) {
@@ -519,6 +520,13 @@ impl Editor {
                     .child(self.render_settings_entry(cx))
                     .child(div().flex_1())
                     .child(
+                        sidebar_icon_button("new-whiteboard", "icons/presentation.svg", 18.)
+                            .on_click(cx.listener(|editor, _, window, cx| {
+                                window.focus(&editor.focus_handle, cx);
+                                editor.create_top_level_whiteboard(cx);
+                            })),
+                    )
+                    .child(
                         sidebar_icon_button("new-database", "icons/database.svg", 18.).on_click(
                             cx.listener(|editor, _, window, cx| {
                                 window.focus(&editor.focus_handle, cx);
@@ -546,7 +554,7 @@ impl Editor {
                 && !(info.children.is_empty() && info.view_blocks.is_empty())
         });
         let is_expanded = self.expanded_in_sidebar.contains(&page_id);
-        let is_open_page = page_id == self.history.current_page();
+        let is_open_page = page_id == self.history.current_document();
         let title = displayed_title(info.map_or("", |info| info.title.as_str())).to_string();
 
         // On a page with sub-pages, the arrow takes the icon's place while
@@ -699,7 +707,7 @@ impl Editor {
                     return;
                 }
                 window.focus(&editor.focus_handle, cx);
-                editor.open_page(page_id, cx);
+                editor.open_document(page_id, cx);
                 editor.activate_sidebar_row(page_id, cx);
             }));
 
@@ -837,7 +845,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let open_page = self.history.current_page();
+        let open_page = self.history.current_document();
         let mut breadcrumb_pages = self.workspace.ancestors(open_page);
         breadcrumb_pages.push(open_page);
 
@@ -868,7 +876,7 @@ impl Editor {
                     .child(title)
                     .on_click(cx.listener(move |editor, _, window, cx| {
                         window.focus(&editor.focus_handle, cx);
-                        editor.open_page(page_id, cx);
+                        editor.open_document(page_id, cx);
                     }))
                     .into_any_element(),
             );

@@ -484,7 +484,7 @@ mod tests {
         let on_c = point_on_row(&editor, c, IN_THE_MIDDLE, cx);
         cx.simulate_click(on_c, Modifiers::none());
         editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.history.current_page(), c);
+            assert_eq!(editor.history.current_document(), c);
             assert!(editor.sidebar_drag.is_none());
         });
         assert_eq!(roots(&editor, cx), [a, b, c]);
@@ -499,7 +499,7 @@ mod tests {
         cx.simulate_mouse_move(moved, MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_up(moved, MouseButton::Left, Modifiers::none());
         editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.history.current_page(), a);
+            assert_eq!(editor.history.current_document(), a);
         });
     }
 
