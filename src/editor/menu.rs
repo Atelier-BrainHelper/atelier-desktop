@@ -2,8 +2,9 @@
 //! an optional grey title, then groups of buttons between thin separators.
 //! Each button has an icon, a label and, on the right, its shortcut.
 //!
-//! Only the look lives here. Each menu (the page menu for now, then the
-//! block and text menus) decides which buttons it shows and what they do.
+//! Only the look lives here. Each menu (the page, block, text, property
+//! and view menus, the cards' menu of a whiteboard…) decides which buttons
+//! it shows and what they do.
 //! A menu always stays inside the window: [`at_position`] slides it back
 //! in when it would overflow, keeping a small margin from the edges. It
 //! fades in when it opens ([`fade_in`]), and its buttons light up under the

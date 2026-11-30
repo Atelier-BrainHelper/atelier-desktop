@@ -1,17 +1,19 @@
 //! The menu of a database view, opened by the settings button right of the
 //! view tabs: the view's name, then its settings and the database's.
 //!
-//! - **View settings**: "Layout type" (a table for now; gallery and board
-//!   come later), "Property visibility" (which columns this view shows),
-//!   "Filter" (see `view_filters`), "Sort" (see `view_sorts`), then
-//!   "Conditional Colour", which doesn't work yet.
+//! - **View settings**: "Layout type" (table, gallery or board; a board
+//!   also chooses the property its columns follow), "Property visibility"
+//!   (which columns this view shows), "Filter" (see `view_filters`),
+//!   "Sort" (see `view_sorts`), then "Conditional Colour", which doesn't
+//!   work yet.
 //! - **Data source**: "Data Source" (not yet), "Edit properties" (the list
 //!   of properties; one opens its property menu), then "Lock Database"
 //!   (not yet).
 //!
 //! At the bottom, "Delete view" removes the view, unless it is the
 //! database's last one. A right click on a view's tab opens a small menu
-//! with the same "Delete view" ([`ViewTabMenu`]). A click on the icon left
+//! with the same "Delete view" ([`ViewTabMenu`]); on a view block's tab it
+//! also has "Push to data source" (ADR 0023). A click on the icon left
 //! of the name opens the icon picker for the view.
 //!
 //! Every change goes through `Workspace::edit_database` and is one undo

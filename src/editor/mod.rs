@@ -1,6 +1,6 @@
-//! The editor window (phase 0 prototype): a sidebar with the tree of pages,
-//! a top bar with back and forward buttons and a breadcrumb, and the block
-//! editor of the open page.
+//! The editor window: a sidebar with the tree of documents, a top bar with
+//! back and forward buttons and a breadcrumb, and the open document: a
+//! page's blocks, a database's views, or a whiteboard.
 //!
 //! - One [`Editor`] owns the [`Workspace`] and receives every keyboard and
 //!   text input event for the open page. Each change to the page goes

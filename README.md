@@ -1,14 +1,32 @@
 # atelier-desktop
 
-The desktop app of [Atelier](../atelier-docs/README.md), a free, native, local-first
-alternative to Notion. macOS first, then Linux (Wayland and X11). Windows is
-not a target for now (it is one of the "big pluses" for later).
+The desktop app of [Atelier](../atelier-docs/README.md), a free, native,
+local-first app for pages, databases and whiteboards. Targets: **macOS and
+Linux** (Wayland and X11). Windows is not a target for now (it is one of
+the "big pluses" for later).
+
+**For whom**: anyone who wants to run Atelier from its source, or work on
+its interface. All the rules and the data live in
+[`atelier-core`](../atelier-core/README.md); this app turns keyboard and
+mouse events into calls to the core, and draws the result.
 
 Built with [GPUI](https://gpui.rs), the UI framework of the Zed editor, taken
-from Zed's repository at a pinned commit (see ADR 0006 in the docs
-repository). The interface uses the free Inter font, shipped in
-`assets/fonts/`. All the editing logic lives in `atelier-core`; this app
-handles input and drawing.
+from Zed's repository at a pinned commit
+([ADR 0006](../atelier-docs/adr/0006-gpui-from-zed-repository.md)). The
+interface uses San Francisco (the system font) on macOS and Inter on Linux;
+the shipped fonts are in `assets/fonts/`.
+
+## Where to find what
+
+- `src/main.rs`: the entry point; `src/editor/`: the window, one module per
+  feature; `src/commands/`: every shortcut. Every module:
+  [code layout](../atelier-docs/architecture/code-layout.md#atelier-desktop).
+- How the app works, with diagrams:
+  [desktop interface](../atelier-docs/architecture/desktop-interface.md) and
+  [saving, backups and crashes](../atelier-docs/architecture/saving-and-crashes.md).
+- `assets/`: fonts, icons, the app's icon; `examples/`: small prototypes;
+  `scripts/`: checks, signed runs, bundles and releases.
+- What is being built: [where we are](../atelier-docs/roadmap/status.md).
 
 ## Getting the code
 
@@ -75,7 +93,7 @@ scripts/run.sh                              # the same, signed on macOS (see bel
 | `--insecure-dev-keys` | Keeps the workspace key in a plain file of the workspace folder (`insecure-dev-keys/`) instead of the system keychain. **Not secure**: for tests, scripts, and Linux without a Secret Service. Use it with `--workspace` on a throwaway folder. |
 | `--bench [block count]` | A page of generated blocks (10,000 by default) in memory, nothing saved: `--bench 50000`. For speed checks, in a release build. |
 | `--stress` | A big generated workspace in memory, nothing saved: 2,000 pages up to 6 levels deep, pages of 10,000, 20,000 and 50,000 blocks, and a "Stress test" page that explains it. Prints timings. |
-| `--stress-databases [row count]` | A generated workspace to measure databases and images, in memory, nothing saved: a database of 10,000 rows by default, inline databases, a page of photos, a gallery with covers. Prints timings. Its own options are [below](#databases-and-images-stress-databases). |
+| `--stress-databases [row count]` | A generated workspace to measure databases and images, in memory, nothing saved: a database of 10,000 rows by default, inline databases, a page of photos, a gallery with covers. Prints timings. Its own options are [below](#databases-and-images---stress-databases). |
 | `--timings` | Prints timings in the terminal: time to the first frame, to open a page, to show a key… |
 | `--typing-test` | Types by itself, like a fast typist, then prints how long keys took to handle and to show, and how long saves took. Use it on a throwaway workspace: `--workspace /tmp/try --typing-test`. |
 | `--scroll-test` | Scrolls the open page by itself, then prints how regular the frames were. Pairs with `--bench`. |
@@ -171,15 +189,20 @@ Without `--workspace`, the app uses the first workspace of its data folder:
 |---|---|
 | macOS | `~/Library/Application Support/Atelier/workspaces/<id>/` |
 | Linux | `$XDG_DATA_HOME/atelier/workspaces/<id>/`, usually `~/.local/share/atelier/workspaces/<id>/` |
-| Windows | `%APPDATA%\Atelier\workspaces\<id>\` |
 
 A workspace folder holds `workspace.db` (the pages, encrypted with
 SQLCipher), `keys` (the workspace key, locked by the recovery phrase) and
 `workspace.lock` (only one app opens it at a time). The key itself stays in
-the system keychain (macOS Keychain, Secret Service, Windows Credential
-Manager), under the service "Atelier", entry `workspace-<id>`. Copying the
+the system keychain (macOS Keychain, or the Secret Service on Linux), under the service "Atelier", entry `workspace-<id>`. Copying the
 folder to another computer works: the app asks for the recovery phrase
 there.
+
+**Backups** go next to the workspaces, in `backups/<id>/` of the same
+data folder (daily, kept 7 days, 4 weeks and 6 months; "Back up now" and
+restoring are in Settings). **The log** is
+`~/Library/Logs/Atelier/atelier.log` on macOS,
+`~/.local/state/atelier/atelier.log` on Linux: it never holds the
+content of pages.
 
 **Starting over** (a workspace from an older prototype can't be opened, see
 ADR 0009): move the folder away rather than deleting it, and the next launch
@@ -214,11 +237,11 @@ ATELIER_PHOTOS=~/Pictures/Trip cargo test --release -- --ignored gallery_of_real
 |---|---|
 | `scripts/bundle-macos.sh [label]` | Builds `Atelier.app`, signed, inside a `.dmg`, in `target/bundle/`. Signed with `ATELIER_SIGNING_IDENTITY` when set, ad hoc otherwise. |
 | `scripts/bundle-linux.sh [label]` | Builds an AppImage in `target/bundle/` (needs `appimagetool`). |
+| `scripts/release.sh [--dry-run] [--clean] <version>` | Cuts a release: checks the three repositories, merges `proto` into `main`, tags `v<version>` and pushes; the tag starts the GitHub workflow that publishes the DMG and the AppImage. `--dry-run` checks everything and changes nothing. |
+| `scripts/generate_icon_keywords.py <downloads folder>` | Rebuilds the search keywords of the icon picker (`assets/search/*.tsv`) from downloaded emoji and icon data (see the script's header). |
 
 Both bundle scripts take the app's icon from `assets/app-icon/icon-1024.png`
 (see [its README](assets/app-icon/README.md)).
-| `scripts/release.sh [--dry-run] [--clean] <version>` | Cuts a release: checks the three repositories, merges `proto` into `main`, tags `v<version>` and pushes; the tag starts the GitHub workflow that publishes the DMG and the AppImage. `--dry-run` checks everything and changes nothing. |
-| `scripts/generate_icon_keywords.py <downloads folder>` | Rebuilds the search keywords of the icon picker (`assets/search/*.tsv`) from downloaded emoji and icon data (see the script's header). |
 
 ## Branches
 
