@@ -140,6 +140,11 @@ impl Editor {
             self.open_document_drop_at(dragged_page, position)
         };
         if let Some(drag) = &mut self.sidebar_drag {
+            crate::haptics::tick_on_new_drop_target(
+                &drag.drop.map(DocumentDrop::feedback_target),
+                &drop.map(DocumentDrop::feedback_target),
+                cx,
+            );
             drag.drop = drop;
         }
         self.follow_tree_place(self.sidebar_drag_tree_place(), cx);

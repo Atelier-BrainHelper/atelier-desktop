@@ -53,6 +53,18 @@ pub(super) enum DocumentDrop {
     Database,
 }
 
+impl DocumentDrop {
+    /// The drop as the haptic feedback follows it: on a whiteboard, the
+    /// card goes anywhere under the pointer, so only reaching the
+    /// whiteboard counts, not each new corner.
+    pub(super) fn feedback_target(self) -> Self {
+        match self {
+            Self::Whiteboard(_) => Self::Whiteboard(CanvasPoint::default()),
+            other => other,
+        }
+    }
+}
+
 /// The tree's row waiting to unfold under a carried document.
 pub(super) struct PendingUnfold {
     /// The row that will unfold.
@@ -271,6 +283,7 @@ mod tests {
     use super::*;
     use crate::editor::sidebar_motion::SidebarMotion;
     use crate::editor::test_support::{handle_of_block, is_drawn, open_editor_on, point_in_row};
+    use crate::haptics::{HapticFeedback, HapticRecorder};
 
     const IN_THE_TOP: f32 = 0.1;
     const IN_THE_MIDDLE: f32 = 0.5;
@@ -679,6 +692,25 @@ mod tests {
             assert_eq!(editor.workspace.validate(), Ok(()));
         });
         assert!(!is_drawn("whiteboard-drop-outline", cx));
+    }
+
+    #[gpui::test]
+    fn moving_a_row_around_the_board_ticks_only_on_reaching_it(cx: &mut TestAppContext) {
+        let haptics = HapticRecorder::install(cx);
+        let (editor, cx, documents) = home_and_archive(cx);
+        open_board(&editor, &documents, cx);
+        let canvas = cx.debug_bounds("whiteboard-canvas").unwrap();
+        drag_row_to(&editor, documents.archive, canvas.center(), cx);
+        assert_eq!(
+            haptics.played().last(),
+            Some(&HapticFeedback::Alignment),
+            "reaching the board ticks"
+        );
+        haptics.clear();
+        move_to(canvas.center() + point(px(40.), px(30.)), cx);
+        move_to(canvas.center() - point(px(40.), px(30.)), cx);
+        assert_eq!(haptics.played(), [], "the card follows the pointer freely");
+        release(canvas.center(), cx);
     }
 
     #[gpui::test]

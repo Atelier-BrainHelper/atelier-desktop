@@ -115,6 +115,9 @@ impl Editor {
         }
         let hidden_width = (self.sideways_content_width(owner) - px(theme::PAGE_WIDTH)).max(px(0.));
         let scroll_x = (self.table_scroll_x(owner) - sideways).clamp(px(0.), hidden_width);
+        if scroll_x != self.table_scroll_x(owner) {
+            self.scroll_moved_content_sideways = true;
+        }
         self.table_scroll_x.insert(owner, scroll_x);
         cx.notify();
     }

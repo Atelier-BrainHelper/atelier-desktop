@@ -22,6 +22,8 @@
 //! - `block_selection`: selecting whole blocks, and what keys do to them;
 //! - `block_drag`: dragging blocks by their ⋮⋮ handle;
 //! - `block_flash`: the flash of the block a search result leads to;
+//! - `navigation_gestures`: the trackpad's swipe and the mouse's back and
+//!   forward buttons;
 //! - `block_menu`: the menu of a ⋮⋮ click or a right-click on a block;
 //! - `notice`: the bar that shows errors (a page that can't be opened…);
 //! - `text_styles`: Cmd+B, Cmd+I, Cmd+U, Cmd+Shift+S and Cmd+E on text;
@@ -99,6 +101,7 @@ mod link_editor;
 mod material;
 mod mentions;
 mod menu;
+mod navigation_gestures;
 mod notice;
 mod omnisearch;
 mod page_cover;
@@ -148,9 +151,10 @@ use gpui::{
     Action, AnyElement, App, Bounds, BoxShadow, ClipboardItem, Context, CursorStyle,
     ElementInputHandler, EntityInputHandler, FocusHandle, Focusable, Font, FontStyle, FontWeight,
     Hsla, ListAlignment, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, ScrollEvent, ScrollHandle, SharedString, StrikethroughStyle, StyledText, Task,
-    TextLayout, TextRun, UTF16Selection, UnderlineStyle, Window, actions, anchored, canvas,
-    deferred, div, fill, font, list, point, prelude::*, px, size, svg,
+    NavigationDirection, Pixels, Point, ScrollEvent, ScrollHandle, SharedString,
+    StrikethroughStyle, StyledText, Task, TextLayout, TextRun, UTF16Selection, UnderlineStyle,
+    Window, actions, anchored, canvas, deferred, div, fill, font, list, point, prelude::*, px,
+    size, svg,
 };
 
 use crate::navigation::NavigationHistory;
@@ -416,6 +420,14 @@ pub struct Editor {
     /// Documents visited in this window; its current document is the one
     /// shown: a page (or a database), or a whiteboard.
     history: NavigationHistory,
+    /// Follows the trackpad's two-finger swipe, to go back or forward
+    /// (see `navigation_gestures`).
+    swipe: navigation_gestures::SwipeTracker,
+    /// Set by content that scrolls sideways (a table, a board, the
+    /// whiteboard) when the scroll event being handled moved it: the
+    /// gesture is then theirs, not a swipe. Read and cleared by
+    /// [`Editor::follow_swipe`], which hears the event last.
+    scroll_moved_content_sideways: bool,
     /// The page the page's code works on (cursor, blocks, menus): the
     /// current document when it is a page, the last page shown while a
     /// whiteboard is shown. Always a loaded page of the workspace (see
@@ -752,6 +764,10 @@ impl Editor {
         Self {
             workspace,
             history: NavigationHistory::new(start_page),
+            swipe: navigation_gestures::SwipeTracker::new(
+                navigation_gestures::system_allows_swipes,
+            ),
+            scroll_moved_content_sideways: false,
             shown_page: start_page,
             whiteboard: None,
             whiteboard_cameras: HashMap::new(),
@@ -2576,6 +2592,9 @@ impl Editor {
             - px(2. * theme::DATABASE_SIDE_PADDING);
         let hidden_width = (self.sideways_content_width(owner) - visible_width).max(px(0.));
         let scroll_x = (self.table_scroll_x(owner) - sideways).clamp(px(0.), hidden_width);
+        if scroll_x != self.table_scroll_x(owner) {
+            self.scroll_moved_content_sideways = true;
+        }
         self.table_scroll_x.insert(owner, scroll_x);
         cx.notify();
     }
@@ -4155,6 +4174,19 @@ impl Render for Editor {
                 "Editor"
             })
             .track_focus(&self.focus_handle)
+            .on_scroll(cx.listener(Self::follow_swipe))
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|editor, _, window, cx| {
+                    editor.on_navigation_button(NavigationDirection::Back, window, cx);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Forward),
+                cx.listener(|editor, _, window, cx| {
+                    editor.on_navigation_button(NavigationDirection::Forward, window, cx);
+                }),
+            )
             .when(self.screen_covers_the_page(), |root| {
                 root.on_key_down(cx.listener(|editor, event: &gpui::KeyDownEvent, _, cx| {
                     if event.keystroke.key == "escape" {
@@ -4419,6 +4451,7 @@ impl Render for Editor {
                     .children(self.render_database_drop_outline())
             }))
             .child(self.render_sidebar(window, cx))
+            .children(self.render_swipe_arrow())
             .children(self.render_marquee())
             .children(self.render_block_menu(window, cx))
             .children(self.render_page_menu(cx))

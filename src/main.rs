@@ -12,6 +12,7 @@
 //! - [`sample`]: the welcome pages, and big generated workspaces;
 //! - [`perf`]: timings printed with `--timings`;
 //! - [`fonts`]: the fonts shipped with the app;
+//! - [`haptics`]: the trackpad's haptic feedback;
 //! - [`window_frame`]: the window's shadow, edges and buttons on Linux.
 //!
 //! The editing rules themselves live in `atelier-core` (the core repository,
@@ -22,6 +23,7 @@ mod assets;
 mod commands;
 mod editor;
 mod fonts;
+mod haptics;
 mod icon_search;
 mod key_screens;
 mod navigation;
@@ -81,6 +83,7 @@ fn main() {
             if let Ok(preferences_file) = preferences::PreferencesFile::in_app_data_folder() {
                 cx.set_global(preferences_file.load().window_buttons_side);
             }
+            haptics::install_system_haptics(cx);
             commands::bind_keys(cx);
             // Shortcuts depend on the keyboard layout (see `commands`):
             // switching from AZERTY to QWERTY, for example, registers them again.

@@ -470,6 +470,8 @@ impl Editor {
         } else {
             view.camera.pan(delta);
         }
+        // The canvas takes every gesture: never a swipe between documents.
+        self.scroll_moved_content_sideways = true;
         // A rectangle being drawn stays on the canvas: what it touches
         // changes as the canvas moves under the pointer.
         self.select_cards_in_marquee(cx);

@@ -157,6 +157,12 @@ pub fn border() -> Hsla {
     rgba(0x37352f1f).into()
 }
 
+/// The chevron of the swipe arrow (see `editor::navigation_gestures`),
+/// in the text's colour: the whole arrow fades in as the fingers move.
+pub fn swipe_arrow_icon() -> Hsla {
+    text()
+}
+
 /// Background of hovered or highlighted items.
 pub fn hover() -> Hsla {
     rgba(0x37352f0f).into()
@@ -1066,6 +1072,17 @@ pub fn whiteboard_card_shadow() -> Hsla {
 pub fn whiteboard_card_dragged_outline() -> Hsla {
     accent()
 }
+
+// --- Swipe arrow ----------------------------------------------------------------
+
+/// Diameter of the round arrow that slides in from the page's edge while
+/// two fingers swipe back or forward.
+pub const SWIPE_ARROW_SIZE: f32 = 36.;
+/// How far inside the page's edge the arrow ends, once the swipe has gone
+/// far enough.
+pub const SWIPE_ARROW_INSET: f32 = 16.;
+/// Size of the chevron inside the swipe arrow.
+pub const SWIPE_ARROW_ICON_SIZE: f32 = 18.;
 
 #[cfg(test)]
 mod tests {

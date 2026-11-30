@@ -480,6 +480,7 @@ dependencies = [
  "image",
  "latex-rust",
  "log",
+ "objc2-app-kit 0.3.2",
  "tempfile",
  "unicode-segmentation",
  "zeroize",

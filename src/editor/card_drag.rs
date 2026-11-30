@@ -143,6 +143,7 @@ impl Editor {
             drag.moved = true;
         }
         if drag.moved {
+            crate::haptics::tick_on_new_drop_target(&drag.target, &target, cx);
             drag.target = target;
         }
         cx.notify();
@@ -274,6 +275,7 @@ mod tests {
 
     use super::*;
     use crate::editor::test_support::open_editor_on;
+    use crate::haptics::{HapticFeedback, HapticRecorder};
 
     /// A "Tasks" board grouping by status, with Write (not started), Read
     /// and Ship (both done, in that order).
@@ -371,6 +373,20 @@ mod tests {
         );
         cx.simulate_keystrokes("secondary-z");
         assert_eq!(status_of(&editor, tasks, status, write, cx), Some(0));
+    }
+
+    #[gpui::test]
+    fn the_trackpad_ticks_when_a_dragged_card_reaches_a_column(cx: &mut TestAppContext) {
+        let haptics = HapticRecorder::install(cx);
+        let (workspace, tasks, _, _) = tasks();
+        let (_, cx) = open_editor_on(cx, workspace, tasks, Caret::new(0, 0));
+        cx.simulate_resize(gpui::size(px(1600.), px(1000.)));
+        let from = center_of("board-card-1-0", cx);
+        let to = center_of("board-new-card-3", cx);
+        drag(from, to, cx);
+        let played = haptics.played();
+        assert!(!played.is_empty());
+        assert!(played.iter().all(|tick| *tick == HapticFeedback::Alignment));
     }
 
     #[gpui::test]

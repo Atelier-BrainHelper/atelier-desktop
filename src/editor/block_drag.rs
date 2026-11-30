@@ -79,6 +79,37 @@ pub(super) struct BlockDrag {
     tree_drop: Option<PagePlace>,
 }
 
+/// Where a block drag would land, as the haptic feedback follows it: a
+/// place in the page, in the sidebar's tree, or inside a page block's
+/// document. At most one of them is set at a time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BlockDropTarget {
+    Page(BlockPlace),
+    Tree(PagePlace),
+    IntoDocument(DocumentId),
+}
+
+impl BlockDropTarget {
+    /// The target among a drag's three possible ones, or `None` when the
+    /// blocks would land nowhere (no line drawn).
+    fn new(
+        drop: Option<BlockPlace>,
+        tree_drop: Option<PagePlace>,
+        into_document: Option<DocumentId>,
+    ) -> Option<Self> {
+        drop.map(Self::Page)
+            .or(tree_drop.map(Self::Tree))
+            .or(into_document.map(Self::IntoDocument))
+    }
+}
+
+impl BlockDrag {
+    /// Where the blocks would land now (see [`BlockDropTarget`]).
+    fn drop_target(&self) -> Option<BlockDropTarget> {
+        BlockDropTarget::new(self.drop, self.tree_drop, self.into_document)
+    }
+}
+
 impl Editor {
     /// Mouse press on a block's handle: selects the block, unless it is
     /// already selected, and gets ready to drag the selection.
@@ -154,6 +185,11 @@ impl Editor {
                 drag.moved = true;
             }
             let over_sidebar = to_tree;
+            crate::haptics::tick_on_new_drop_target(
+                &drag.drop_target(),
+                &BlockDropTarget::new(drop, tree_drop, into_document),
+                cx,
+            );
             if drag.drop != drop
                 || drag.tree_drop != tree_drop
                 || drag.into_document != into_document
@@ -385,9 +421,12 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use atelier_core::{BlockKind, BlockPlace, Caret};
-    use gpui::{Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext};
+    use gpui::{
+        Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext, point, px,
+    };
 
     use crate::editor::test_support::{handle_of_block, open_editor, outline, point_in_row};
+    use crate::haptics::{HapticFeedback, HapticRecorder};
     use crate::theme::INDENT_WIDTH;
 
     const TITLE: BlockKind = BlockKind::Title;
@@ -464,6 +503,31 @@ mod tests {
             assert_eq!(editor.selected_group(), Some(1..3), "\"a\" with its child");
             assert_eq!(editor.block_drag, None);
         });
+    }
+
+    #[gpui::test]
+    fn the_trackpad_ticks_once_each_time_the_drop_line_moves(cx: &mut TestAppContext) {
+        let haptics = HapticRecorder::install(cx);
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(4, 0));
+        let handle = handle_of_block(&editor, 1, cx);
+        press(handle, cx);
+        let below_c = point_in_row(&editor, 4, LOWER_HALF, handle, 0., cx);
+        move_to(below_c, cx);
+        assert_eq!(haptics.played(), [HapticFeedback::Alignment]);
+
+        move_to(below_c + point(px(0.), px(2.)), cx);
+        assert_eq!(haptics.played().len(), 1, "the line stays: no tick");
+
+        let above_c = point_in_row(&editor, 4, UPPER_HALF, handle, 0., cx);
+        move_to(above_c, cx);
+        assert_eq!(haptics.played().len(), 2, "a new place: one more tick");
+
+        let own_place = point_in_row(&editor, 3, UPPER_HALF, handle, 0., cx);
+        move_to(own_place, cx);
+        assert_eq!(haptics.played().len(), 2, "no line over its own place");
+
+        release(own_place, cx);
+        assert_eq!(haptics.played().len(), 2, "dropping plays nothing more");
     }
 
     #[gpui::test]
