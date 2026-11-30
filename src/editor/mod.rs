@@ -428,6 +428,8 @@ pub struct Editor {
     /// gesture is then theirs, not a swipe. Read and cleared by
     /// [`Editor::follow_swipe`], which hears the event last.
     scroll_moved_content_sideways: bool,
+    /// The swipe's arrow sliding back out after the fingers left.
+    swipe_arrow_exit: Option<navigation_gestures::SwipeArrowExit>,
     /// The page the page's code works on (cursor, blocks, menus): the
     /// current document when it is a page, the last page shown while a
     /// whiteboard is shown. Always a loaded page of the workspace (see
@@ -768,6 +770,7 @@ impl Editor {
                 navigation_gestures::system_allows_swipes,
             ),
             scroll_moved_content_sideways: false,
+            swipe_arrow_exit: None,
             shown_page: start_page,
             whiteboard: None,
             whiteboard_cameras: HashMap::new(),
@@ -2580,7 +2583,7 @@ impl Editor {
             return;
         };
         let owner = ViewsOwner::Database(database_id);
-        if self.shows_gallery(owner) {
+        if self.shows_gallery(owner) || self.swipe_holds(event) {
             return;
         }
         let sideways = event.delta.pixel_delta(px(20.)).x;
@@ -4451,7 +4454,7 @@ impl Render for Editor {
                     .children(self.render_database_drop_outline())
             }))
             .child(self.render_sidebar(window, cx))
-            .children(self.render_swipe_arrow())
+            .children(self.render_swipe_arrow(window))
             .children(self.render_marquee())
             .children(self.render_block_menu(window, cx))
             .children(self.render_page_menu(cx))

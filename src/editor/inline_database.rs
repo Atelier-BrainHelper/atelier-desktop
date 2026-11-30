@@ -110,7 +110,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         let sideways = event.delta.pixel_delta(px(20.)).x;
-        if sideways == px(0.) || self.shows_gallery(owner) {
+        if sideways == px(0.) || self.shows_gallery(owner) || self.swipe_holds(event) {
             return;
         }
         let hidden_width = (self.sideways_content_width(owner) - px(theme::PAGE_WIDTH)).max(px(0.));

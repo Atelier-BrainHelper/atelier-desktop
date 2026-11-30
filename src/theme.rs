@@ -163,6 +163,17 @@ pub fn swipe_arrow_icon() -> Hsla {
     text()
 }
 
+/// Background of the swipe arrow once armed: lifting the fingers goes
+/// back or forward.
+pub fn swipe_arrow_armed_background() -> Hsla {
+    accent()
+}
+
+/// The chevron of the armed swipe arrow.
+pub fn swipe_arrow_armed_icon() -> Hsla {
+    rgb(0xffffff).into()
+}
+
 /// Background of hovered or highlighted items.
 pub fn hover() -> Hsla {
     rgba(0x37352f0f).into()
@@ -1081,6 +1092,12 @@ pub const SWIPE_ARROW_SIZE: f32 = 36.;
 /// How far inside the page's edge the arrow ends, once the swipe has gone
 /// far enough.
 pub const SWIPE_ARROW_INSET: f32 = 16.;
+/// Diameter of the swipe arrow once armed: a little bigger, as it turns
+/// blue.
+pub const SWIPE_ARROW_ARMED_SIZE: f32 = 40.;
+/// How much further, in pixels, the arrow creeps past its armed place when
+/// the fingers keep going (at most, as the fingers go very far).
+pub const SWIPE_ARROW_OVERSHOOT: f32 = 16.;
 /// Size of the chevron inside the swipe arrow.
 pub const SWIPE_ARROW_ICON_SIZE: f32 = 18.;
 

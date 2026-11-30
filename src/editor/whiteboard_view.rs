@@ -451,6 +451,10 @@ impl Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The end of a swipe that opened this whiteboard doesn't move it.
+        if self.swipe_holds(event) {
+            return;
+        }
         let Some(view) = &mut self.whiteboard else {
             return;
         };

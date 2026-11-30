@@ -56,8 +56,8 @@ image = { version = "0.25.10", default-features = false, features = ["gif", "jpe
 gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "ba63a022c9a22ca66d68ef2a8f0bb9b5b0a9984d", features = ["wayland", "x11"] }
 
 # Haptic feedback on the trackpad (`src/haptics.rs`) and the system's
-# "Swipe between pages" setting (`editor::swipe`), ADR 0034, approved on
-# 2026-11-30. GPUI already depends on this crate, same version: only its
+# "Swipe between pages" setting (`editor::navigation_gestures`), ADR 0034,
+# approved on 2026-11-30. GPUI already depends on this crate, same version: only its
 # small haptic part is compiled in addition. Zlib OR Apache-2.0 OR MIT.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSEvent", "NSHapticFeedback"] }
