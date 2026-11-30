@@ -32,6 +32,7 @@ use super::menu;
 use super::omnisearch::{self, Omnisearch};
 use super::text_field::TextField;
 use super::{Editor, displayed_icon, displayed_title};
+use crate::commands::{self, COMMANDS};
 use crate::theme;
 
 /// Most pages listed at once: typing narrows the list.
@@ -78,6 +79,9 @@ pub(super) enum PaletteChoice {
     View(ViewId),
     /// "New view": a new table, for a view block.
     NewView,
+    /// A command of the registry, at this index of `commands::COMMANDS`
+    /// (the omnisearch's "Commands" filter).
+    Command(usize),
 }
 
 /// The name of the first line when choosing a data source.
@@ -218,6 +222,12 @@ impl Editor {
         let query = palette.search_field.text().trim();
         let matching_pages = || self.workspace.documents_matching(query).into_iter();
         let mut choices: Vec<PaletteChoice> = match palette.purpose {
+            PalettePurpose::Search if palette.omnisearch.lists_commands => COMMANDS
+                .iter()
+                .enumerate()
+                .filter(|(_, command)| command.in_palette && command.matches(query))
+                .map(|(index, _)| PaletteChoice::Command(index))
+                .collect(),
             PalettePurpose::Search => palette
                 .omnisearch
                 .results
@@ -341,6 +351,7 @@ impl Editor {
     pub(super) fn choose_in_page_palette(
         &mut self,
         clicked_choice: Option<usize>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let choices = self.page_palette_choices();
@@ -362,6 +373,11 @@ impl Editor {
         };
         self.close_page_palette(cx);
         match (purpose, choice) {
+            (PalettePurpose::Search, PaletteChoice::Command(index)) => {
+                // Run from the window once the palette is gone, as the
+                // command's shortcut would: the focused editor handles it.
+                window.dispatch_action((COMMANDS[index].action)(), cx);
+            }
             (PalettePurpose::Search, PaletteChoice::Page(page)) => {
                 self.open_document(page, cx);
                 if let Some(query) = content_query {
@@ -445,7 +461,7 @@ impl Editor {
         let (title, placeholder, width) = match palette.purpose {
             PalettePurpose::Search => (
                 None,
-                omnisearch::placeholder(palette.omnisearch.filter),
+                omnisearch::placeholder(&palette.omnisearch),
                 theme::PAGE_PALETTE_WIDTH,
             ),
             PalettePurpose::DataSource { .. } => (
@@ -508,6 +524,9 @@ impl Editor {
                 .child(match palette.purpose {
                     PalettePurpose::DataSource { .. } => "No databases found",
                     PalettePurpose::View { .. } => "No views found",
+                    PalettePurpose::Search if palette.omnisearch.lists_commands => {
+                        "No commands found"
+                    }
                     PalettePurpose::Search => "No results",
                     PalettePurpose::MovePage(_) | PalettePurpose::MoveSelectedCards => {
                         "No pages found"
@@ -560,6 +579,7 @@ impl Editor {
         is_highlighted: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let mut shortcut = None;
         let (icon, title, path) = match choice {
             PaletteChoice::Page(page) => {
                 let info = self.workspace.info(page);
@@ -600,6 +620,15 @@ impl Editor {
                 NEW_VIEW_NAME.to_string(),
                 "A new table".to_string(),
             ),
+            PaletteChoice::Command(index) => {
+                let command = &COMMANDS[index];
+                shortcut = commands::shortcut_label((command.action)().as_ref(), cx);
+                (
+                    DisplayedIcon::Symbol("icons/chevron-right.svg"),
+                    command.name.to_string(),
+                    command.group.name().to_string(),
+                )
+            }
         };
         let excerpt = match choice {
             PaletteChoice::Page(page) => self
@@ -623,7 +652,14 @@ impl Editor {
                     .text_size(px(theme::MENU_TEXT_SIZE))
                     .text_color(theme::menu_text_secondary())
                     .child(SharedString::from(path)),
-            );
+            )
+            .children(shortcut.map(|keys| {
+                div()
+                    .flex_none()
+                    .text_size(px(theme::MENU_TEXT_SIZE))
+                    .text_color(theme::menu_text_secondary())
+                    .child(keys)
+            }));
         div()
             .id(("page-palette-line", choice_index))
             .debug_selector(move || format!("page-palette-line-{choice_index}"))
@@ -655,9 +691,9 @@ impl Editor {
             }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |editor, _, _, cx| {
+                cx.listener(move |editor, _, window, cx| {
                     cx.stop_propagation();
-                    editor.choose_in_page_palette(Some(choice_index), cx);
+                    editor.choose_in_page_palette(Some(choice_index), window, cx);
                 }),
             )
             .into_any_element()

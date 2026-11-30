@@ -162,6 +162,21 @@ pub fn hover() -> Hsla {
     rgba(0x37352f0f).into()
 }
 
+/// Background of a hover tooltip: dark, so it reads over any page.
+pub fn tooltip_background() -> Hsla {
+    rgba(0x2f2e2bf2).into()
+}
+
+/// Text of a hover tooltip.
+pub fn tooltip_text() -> Hsla {
+    rgb(0xffffff).into()
+}
+
+/// The shortcut in a hover tooltip, quieter than its name.
+pub fn tooltip_shortcut() -> Hsla {
+    rgba(0xffffff99).into()
+}
+
 /// Background of floating surfaces such as menus.
 pub fn surface() -> Hsla {
     rgb(0xffffff).into()
@@ -775,6 +790,24 @@ pub const PAGE_SIDE_PADDING: f32 = 24.;
 pub const BLOCK_SELECTION_MIN_GAP: f32 = 2.;
 /// How far a selected block's highlight reaches left of its text.
 pub const BLOCK_SELECTION_PADDING_LEFT: f32 = 6.;
+
+/// Space between a tooltip's edges and its text, left and right, and top
+/// and bottom.
+pub const TOOLTIP_PADDING_X: f32 = 8.;
+pub const TOOLTIP_PADDING_Y: f32 = 4.;
+/// Rounding of a tooltip's corners.
+pub const TOOLTIP_RADIUS: f32 = 6.;
+/// Size of a tooltip's text.
+pub const TOOLTIP_TEXT_SIZE: f32 = 12.;
+/// Space between a tooltip's name and its shortcut.
+pub const TOOLTIP_SHORTCUT_GAP: f32 = 8.;
+
+/// The list of keyboard shortcuts: its width, its tallest height, the
+/// height of a line and the space above each section.
+pub const SHORTCUTS_LIST_WIDTH: f32 = 520.;
+pub const SHORTCUTS_LIST_MAX_HEIGHT: f32 = 640.;
+pub const SHORTCUTS_LINE_HEIGHT: f32 = 30.;
+pub const SHORTCUTS_SECTION_GAP: f32 = 14.;
 
 /// Width of a menu (Figma "Menu").
 pub const MENU_WIDTH: f32 = 230.;

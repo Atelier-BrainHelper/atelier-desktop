@@ -107,6 +107,7 @@ mod page_palette;
 mod property_menu;
 mod row_selection;
 mod settings;
+mod shortcuts_screen;
 mod sidebar;
 mod sidebar_drag;
 mod sidebar_folds;
@@ -118,6 +119,7 @@ pub(crate) mod test_support;
 mod text_field;
 mod text_menu;
 mod text_styles;
+mod tooltip;
 mod trash;
 mod view_cache;
 mod view_filters;
@@ -234,6 +236,7 @@ actions!(
         ToggleEquation,
         ToggleSettings,
         ToggleSidebar,
+        ShowKeyboardShortcuts,
     ]
 );
 
@@ -547,6 +550,9 @@ pub struct Editor {
     backups: Option<backups::Backups>,
     /// The window asking how to export, when open (see `export_screen`).
     export_dialog: Option<export_screen::ExportDialog>,
+    /// Whether the list of keyboard shortcuts is open (see
+    /// `shortcuts_screen`).
+    shortcuts_list_open: bool,
     /// The export running, if any.
     export: Option<export_screen::ExportRun>,
     /// What the last export wrote, until the user dismisses it.
@@ -801,6 +807,7 @@ impl Editor {
             import: None,
             backups: None,
             export_dialog: None,
+            shortcuts_list_open: false,
             export: None,
             export_report: None,
             import_report: None,
@@ -1551,9 +1558,9 @@ impl Editor {
         self.set_caret(self.caret, cx);
     }
 
-    fn enter(&mut self, _: &Enter, _: &mut Window, cx: &mut Context<Self>) {
+    fn enter(&mut self, _: &Enter, window: &mut Window, cx: &mut Context<Self>) {
         if self.has_focused_field() {
-            return self.field_enter(cx);
+            return self.field_enter(window, cx);
         }
         if self.confirmation.is_some() {
             return self.confirm(cx);
@@ -1626,6 +1633,7 @@ impl Editor {
             || self.escape_card_selection(cx)
             || self.close_text_menu_popup(cx)
             || self.finish_marquee(cx)
+            || self.close_shortcuts_list(cx)
             || self.cancel_confirmation(cx)
             || self.close_trash_panel(cx)
             || self.clear_row_selection(cx)
@@ -3857,6 +3865,12 @@ impl Editor {
 }
 
 impl EntityInputHandler for Editor {
+    /// No text goes in while a screen covers the page: keys then only
+    /// reach that screen.
+    fn accepts_text_input(&self, _: &mut Window, _: &mut Context<Self>) -> bool {
+        !self.screen_covers_the_page()
+    }
+
     fn text_for_range(
         &mut self,
         range_utf16: Range<usize>,
@@ -3914,6 +3928,9 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.screen_covers_the_page() {
+            return;
+        }
         if self.typing_goes_to_field() {
             let range = range_utf16.map(|utf16_range| self.field_range_from_utf16(&utf16_range));
             return self.field_replace_text(range, new_text, false, cx);
@@ -4129,8 +4146,23 @@ impl Render for Editor {
             .bg(theme::app_background())
             .text_color(theme::text())
             .font_family(theme::UI_FONT_FAMILY)
-            .key_context("Editor")
+            // While a screen covers the page, the editor's shortcuts are
+            // off (their context is "Editor"): only Escape, below, reaches
+            // the screen, and the app-wide ones (Quit) still work.
+            .key_context(if self.screen_covers_the_page() {
+                "CoveredEditor"
+            } else {
+                "Editor"
+            })
             .track_focus(&self.focus_handle)
+            .when(self.screen_covers_the_page(), |root| {
+                root.on_key_down(cx.listener(|editor, event: &gpui::KeyDownEvent, _, cx| {
+                    if event.keystroke.key == "escape" {
+                        editor.close_covering_screen(cx);
+                    }
+                    cx.stop_propagation();
+                }))
+            })
             // Delete and Backspace also reach a whiteboard: they move its
             // selected cards to the Bin.
             .on_action(cx.listener(|editor, action: &Backspace, window, cx| {
@@ -4244,6 +4276,9 @@ impl Render for Editor {
                     editor.toggle_text_style(TextStyle::Code, cx);
                 },
             ))
+            .on_action(cx.listener(|editor, _: &ShowKeyboardShortcuts, _, cx| {
+                editor.open_shortcuts_list(cx);
+            }))
             .on_action(cx.listener(|editor, _: &ToggleSettings, _, cx| {
                 editor.toggle_settings(cx);
             }))
@@ -4400,6 +4435,7 @@ impl Render for Editor {
             .children(self.render_card_drag_label())
             .children(self.render_import_report(cx))
             .children(self.render_export_dialog(cx))
+            .children(self.render_shortcuts_list(cx))
             .children(self.render_confirmation(window_corners, cx));
         window_frame::frame(content, window)
     }

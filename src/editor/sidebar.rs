@@ -19,8 +19,11 @@ use super::page_palette::PalettePurpose;
 use super::sidebar_drag::{RowDropMark, SidebarRowBounds};
 use super::sidebar_folds::FoldAmount;
 use super::sidebar_motion::SidebarMode;
-use super::{Editor, GoBack, GoForward, displayed_icon, displayed_title, material};
-use crate::{theme, window_frame};
+use super::tooltip;
+use super::{
+    EditLink, Editor, GoBack, GoForward, ToggleSidebar, displayed_icon, displayed_title, material,
+};
+use crate::{commands, theme, window_frame};
 
 /// One visible row of the sidebar's tree.
 struct SidebarRow {
@@ -62,6 +65,15 @@ fn sidebar_icon_button(
         .cursor(CursorStyle::PointingHand)
         .hover(|style| style.bg(theme::hover()))
         .child(sidebar_icon(icon_path, icon_size, theme::sidebar_icon()))
+}
+
+/// The action of a back or forward button, for its tooltip.
+fn history_action(element_id: &str) -> Box<dyn gpui::Action> {
+    if element_id.ends_with("back") {
+        Box::new(GoBack)
+    } else {
+        Box::new(GoForward)
+    }
 }
 
 impl Editor {
@@ -388,6 +400,7 @@ impl Editor {
                     .px(px(16.))
                     .child(
                         sidebar_icon_button("sidebar-toggle", "icons/panel-left-close.svg", 17.)
+                            .tooltip(tooltip::for_command(Box::new(ToggleSidebar)))
                             .on_click(cx.listener(|editor, _, window, cx| {
                                 window.focus(&editor.focus_handle, cx);
                                 editor.sidebar_motion.toggle_pinned();
@@ -427,6 +440,7 @@ impl Editor {
         };
         div()
             .id(SharedString::from(element_id))
+            .tooltip(tooltip::for_command(history_action(element_id)))
             .size(px(17.))
             .rounded(px(4.))
             .when(enabled, |button| {
@@ -458,7 +472,10 @@ impl Editor {
             .hover(|style| style.bg(theme::sidebar_selected()))
             .text_color(theme::sidebar_search_text())
             .child("Search")
-            .child(div().text_size(px(12.)).line_height(px(14.)).child("⌘ K"))
+            .children(
+                commands::shortcut_label(&EditLink, cx)
+                    .map(|keys| div().text_size(px(12.)).line_height(px(14.)).child(keys)),
+            )
             .on_click(cx.listener(|editor, _, window, cx| {
                 window.focus(&editor.focus_handle, cx);
                 editor.open_page_palette(PalettePurpose::Search, None, cx);
@@ -511,29 +528,30 @@ impl Editor {
                     .items_center()
                     .gap(px(12.))
                     .child(
-                        sidebar_icon_button("new-page", "icons/square-pen.svg", 18.).on_click(
-                            cx.listener(|editor, _, window, cx| {
+                        sidebar_icon_button("new-page", "icons/square-pen.svg", 18.)
+                            .tooltip(tooltip::plain("New page"))
+                            .on_click(cx.listener(|editor, _, window, cx| {
                                 window.focus(&editor.focus_handle, cx);
                                 editor.create_top_level_page(cx);
-                            }),
-                        ),
+                            })),
                     )
                     .child(self.render_settings_entry(cx))
                     .child(div().flex_1())
                     .child(
                         sidebar_icon_button("new-whiteboard", "icons/presentation.svg", 18.)
+                            .tooltip(tooltip::plain("New whiteboard"))
                             .on_click(cx.listener(|editor, _, window, cx| {
                                 window.focus(&editor.focus_handle, cx);
                                 editor.create_top_level_whiteboard(cx);
                             })),
                     )
                     .child(
-                        sidebar_icon_button("new-database", "icons/database.svg", 18.).on_click(
-                            cx.listener(|editor, _, window, cx| {
+                        sidebar_icon_button("new-database", "icons/database.svg", 18.)
+                            .tooltip(tooltip::plain("New database"))
+                            .on_click(cx.listener(|editor, _, window, cx| {
                                 window.focus(&editor.focus_handle, cx);
                                 editor.create_top_level_database(cx);
-                            }),
-                        ),
+                            })),
                     )
                     .child(self.render_trash_entry(cx)),
             )
@@ -945,6 +963,7 @@ impl Editor {
     ) -> impl IntoElement {
         div()
             .id(SharedString::from(element_id))
+            .tooltip(tooltip::for_command(history_action(element_id)))
             .size(px(28.))
             .flex()
             .items_center()

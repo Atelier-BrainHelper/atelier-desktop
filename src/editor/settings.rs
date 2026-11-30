@@ -123,6 +123,7 @@ impl Editor {
         let is_open = self.settings_panel.is_some();
         div()
             .id("settings-entry")
+            .tooltip(super::tooltip::for_command(Box::new(super::ToggleSettings)))
             .flex()
             .items_center()
             .justify_center()
@@ -222,6 +223,7 @@ impl Editor {
                         .child(hint),
                 )
                 .child(self.render_import_row(cx))
+                .child(self.render_shortcuts_row(cx))
                 .child(self.render_export_row(cx))
                 .children(self.render_backups_rows(cx)),
         )
@@ -266,6 +268,34 @@ impl Editor {
     }
 
     /// The "Export" section: the whole workspace, as Markdown or HTML.
+    /// The "Keyboard shortcuts" row: opens the list of shortcuts.
+    fn render_shortcuts_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .mt(px(12.))
+            .pt(px(12.))
+            .border_t_1()
+            .border_color(theme::border())
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .child(
+                div().child("Keyboard shortcuts").child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme::text_muted())
+                        .child("As you type them on your keyboard"),
+                ),
+            )
+            .child(
+                settings_button("settings-shortcuts", "Show…")
+                    .debug_selector(|| "settings-shortcuts".to_string())
+                    .on_click(cx.listener(|editor, _, _, cx| {
+                        editor.open_shortcuts_list(cx);
+                    })),
+            )
+    }
+
     fn render_export_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .mt(px(12.))

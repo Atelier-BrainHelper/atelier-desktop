@@ -8,10 +8,10 @@
 //! Mac, Cmd+: on a French AZERTY one, Ctrl+/ on Linux. When the layout
 //! changes, [`bind_keys`] runs again (see `main.rs`).
 //!
-//! Menus ask for an action's label with [`shortcut_label`]. Later steps of
-//! the registry add each command's name and icon, for hover tooltips, the
-//! Cmd+K palette and the list of shortcuts in Settings (ADR 0033, docs
-//! repository).
+//! Each command also has a name and a group, so the same table feeds
+//! every place the app shows commands: menus ([`shortcut_label`]), hover
+//! tooltips, the Cmd+K palette (the "cmd" filter) and the list of shortcuts
+//! opened from Settings (ADR 0033, docs repository).
 
 mod keyboard;
 mod linux_layouts;
@@ -28,15 +28,67 @@ pub(crate) use keyboard::KeyboardLayout;
 use crate::Quit;
 use crate::editor;
 
-/// One action of the app and its default shortcuts.
+/// One action of the app: its name, where the app lists it, and its
+/// default shortcuts.
 pub(crate) struct Command {
+    /// What the user reads: in tooltips, the Cmd+K palette and the list of
+    /// shortcuts (British English).
+    pub(crate) name: &'static str,
+    /// Where the list of shortcuts shows it.
+    pub(crate) group: CommandGroup,
     /// Makes the action the shortcut runs.
     pub(crate) action: fn() -> Box<dyn Action>,
     /// Its shortcuts, written for a US keyboard. The first one of the
-    /// user's system is the one the app shows.
+    /// user's system is the one the app shows. Empty for a command run
+    /// from the palette only.
     pub(crate) keys: &'static [DefaultKey],
     /// Where the shortcut works.
     pub(crate) scope: Scope,
+    /// Whether the Cmd+K palette lists it ("cmd" then Tab). Moving the
+    /// cursor or deleting a character are not listed: they only make
+    /// sense from the keyboard.
+    pub(crate) in_palette: bool,
+}
+
+/// The sections of the list of shortcuts, in their order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CommandGroup {
+    /// Typing, moving the cursor and selecting text.
+    Writing,
+    /// The clipboard and the history.
+    Editing,
+    /// Blocks: their type, their place, the block menu.
+    Blocks,
+    /// Text styles.
+    TextStyle,
+    /// Going from page to page.
+    Navigation,
+    /// The window and the app.
+    App,
+}
+
+impl CommandGroup {
+    /// Every group, in the order of the list of shortcuts.
+    pub(crate) const ALL: [CommandGroup; 6] = [
+        CommandGroup::Writing,
+        CommandGroup::Editing,
+        CommandGroup::Blocks,
+        CommandGroup::TextStyle,
+        CommandGroup::Navigation,
+        CommandGroup::App,
+    ];
+
+    /// The heading of its section.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            CommandGroup::Writing => "Writing",
+            CommandGroup::Editing => "Editing",
+            CommandGroup::Blocks => "Blocks",
+            CommandGroup::TextStyle => "Text style",
+            CommandGroup::Navigation => "Navigation",
+            CommandGroup::App => "App",
+        }
+    }
 }
 
 /// Where a shortcut works.
@@ -100,16 +152,36 @@ const fn linux(keys: &'static str) -> DefaultKey {
     }
 }
 
-/// A command of the editor windows.
-const fn editor(action: fn() -> Box<dyn Action>, keys: &'static [DefaultKey]) -> Command {
+/// A command of the editor windows, not listed in the palette.
+const fn editor(
+    group: CommandGroup,
+    name: &'static str,
+    action: fn() -> Box<dyn Action>,
+    keys: &'static [DefaultKey],
+) -> Command {
     Command {
+        name,
+        group,
         action,
         keys,
         scope: Scope::Editor,
+        in_palette: false,
     }
 }
 
 impl Command {
+    /// The same command, listed in the Cmd+K palette.
+    const fn in_palette(mut self) -> Command {
+        self.in_palette = true;
+        self
+    }
+
+    /// The same command, working everywhere in the app.
+    const fn app_wide(mut self) -> Command {
+        self.scope = Scope::App;
+        self
+    }
+
     /// Its shortcuts on `os`, the one to show first.
     pub(crate) fn keys_on(&self, os: OperatingSystem) -> impl Iterator<Item = &'static str> {
         self.keys
@@ -123,169 +195,431 @@ impl Command {
     pub(crate) fn action_name(&self) -> &'static str {
         (self.action)().name()
     }
+
+    /// Whether every word typed in the palette starts a word of its name
+    /// or of its group's name ("turn h1" finds nothing, "turn head"
+    /// finds the headings). Case is ignored.
+    pub(crate) fn matches(&self, query: &str) -> bool {
+        let words: Vec<String> = format!("{} {}", self.name, self.group.name())
+            .to_lowercase()
+            .split(|character: char| !character.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .map(str::to_string)
+            .collect();
+        query
+            .to_lowercase()
+            .split_whitespace()
+            .all(|typed| words.iter().any(|word| word.starts_with(typed)))
+    }
 }
 
-/// Every command with a shortcut.
+use CommandGroup::{App as AppGroup, Blocks, Editing, Navigation, TextStyle, Writing};
+
+/// Every command of the app.
 ///
 /// Word-by-word movement and deletion use Option on macOS and Ctrl on
 /// Linux. Since Ctrl+arrows move by word on Linux, the start and end of a
 /// block are reached with Home and End there (Cmd+arrows on macOS).
 pub(crate) static COMMANDS: &[Command] = &[
     // Typing and moving the cursor.
-    editor(|| Box::new(editor::Backspace), &[all("backspace")]),
-    editor(|| Box::new(editor::Delete), &[all("delete")]),
     editor(
+        Writing,
+        "Delete the previous character",
+        || Box::new(editor::Backspace),
+        &[all("backspace")],
+    ),
+    editor(
+        Writing,
+        "Delete the next character",
+        || Box::new(editor::Delete),
+        &[all("delete")],
+    ),
+    editor(
+        Writing,
+        "Delete the previous word",
         || Box::new(editor::DeleteWordBackward),
         &[mac("alt-backspace"), linux("ctrl-backspace")],
     ),
     editor(
+        Writing,
+        "Delete the next word",
         || Box::new(editor::DeleteWordForward),
         &[mac("alt-delete"), linux("ctrl-delete")],
     ),
     // As in every macOS text field.
     editor(
+        Writing,
+        "Delete to the start of the block",
         || Box::new(editor::DeleteToBlockStart),
         &[mac("cmd-backspace")],
     ),
-    editor(|| Box::new(editor::Left), &[all("left")]),
-    editor(|| Box::new(editor::Right), &[all("right")]),
-    editor(|| Box::new(editor::Up), &[all("up")]),
-    editor(|| Box::new(editor::Down), &[all("down")]),
-    editor(|| Box::new(editor::SelectLeft), &[all("shift-left")]),
-    editor(|| Box::new(editor::SelectRight), &[all("shift-right")]),
     editor(
+        Writing,
+        "Move left",
+        || Box::new(editor::Left),
+        &[all("left")],
+    ),
+    editor(
+        Writing,
+        "Move right",
+        || Box::new(editor::Right),
+        &[all("right")],
+    ),
+    editor(Writing, "Move up", || Box::new(editor::Up), &[all("up")]),
+    editor(
+        Writing,
+        "Move down",
+        || Box::new(editor::Down),
+        &[all("down")],
+    ),
+    editor(
+        Writing,
+        "Select left",
+        || Box::new(editor::SelectLeft),
+        &[all("shift-left")],
+    ),
+    editor(
+        Writing,
+        "Select right",
+        || Box::new(editor::SelectRight),
+        &[all("shift-right")],
+    ),
+    editor(
+        Writing,
+        "Previous word",
         || Box::new(editor::WordLeft),
         &[mac("alt-left"), linux("ctrl-left")],
     ),
     editor(
+        Writing,
+        "Next word",
         || Box::new(editor::WordRight),
         &[mac("alt-right"), linux("ctrl-right")],
     ),
     editor(
+        Writing,
+        "Select the previous word",
         || Box::new(editor::SelectWordLeft),
         &[mac("alt-shift-left"), linux("ctrl-shift-left")],
     ),
     editor(
+        Writing,
+        "Select the next word",
         || Box::new(editor::SelectWordRight),
         &[mac("alt-shift-right"), linux("ctrl-shift-right")],
     ),
     editor(
+        Writing,
+        "Start of the block",
         || Box::new(editor::BlockStart),
         &[mac("cmd-left"), all("home")],
     ),
     editor(
+        Writing,
+        "End of the block",
         || Box::new(editor::BlockEnd),
         &[mac("cmd-right"), all("end")],
     ),
     editor(
+        Writing,
+        "Select to the start of the block",
         || Box::new(editor::SelectToBlockStart),
         &[mac("cmd-shift-left"), all("shift-home")],
     ),
     editor(
+        Writing,
+        "Select to the end of the block",
         || Box::new(editor::SelectToBlockEnd),
         &[mac("cmd-shift-right"), all("shift-end")],
     ),
-    editor(|| Box::new(editor::SelectAll), &[all("secondary-a")]),
-    editor(|| Box::new(editor::Enter), &[all("enter")]),
-    editor(|| Box::new(editor::InsertLineBreak), &[all("shift-enter")]),
-    editor(|| Box::new(editor::Escape), &[all("escape")]),
     editor(
+        Writing,
+        "Select all",
+        || Box::new(editor::SelectAll),
+        &[all("secondary-a")],
+    ),
+    editor(
+        Writing,
+        "New block",
+        || Box::new(editor::Enter),
+        &[all("enter")],
+    ),
+    editor(
+        Writing,
+        "New line in the block",
+        || Box::new(editor::InsertLineBreak),
+        &[all("shift-enter")],
+    ),
+    editor(
+        Writing,
+        "Select the block, or close",
+        || Box::new(editor::Escape),
+        &[all("escape")],
+    ),
+    editor(
+        Writing,
+        "Emoji and symbols",
         || Box::new(editor::ShowCharacterPalette),
         &[mac("ctrl-cmd-space")],
-    ),
+    )
+    .in_palette(),
     // The clipboard and history.
-    editor(|| Box::new(editor::Copy), &[all("secondary-c")]),
-    editor(|| Box::new(editor::Cut), &[all("secondary-x")]),
-    editor(|| Box::new(editor::Paste), &[all("secondary-v")]),
-    editor(|| Box::new(editor::Undo), &[all("secondary-z")]),
+    editor(
+        Editing,
+        "Copy",
+        || Box::new(editor::Copy),
+        &[all("secondary-c")],
+    ),
+    editor(
+        Editing,
+        "Cut",
+        || Box::new(editor::Cut),
+        &[all("secondary-x")],
+    ),
+    editor(
+        Editing,
+        "Paste",
+        || Box::new(editor::Paste),
+        &[all("secondary-v")],
+    ),
+    editor(
+        Editing,
+        "Undo",
+        || Box::new(editor::Undo),
+        &[all("secondary-z")],
+    )
+    .in_palette(),
     // Ctrl+Y is the usual Redo on Linux too.
     editor(
+        Editing,
+        "Redo",
         || Box::new(editor::Redo),
         &[all("secondary-shift-z"), linux("ctrl-y")],
-    ),
+    )
+    .in_palette(),
     // Blocks: nesting, selecting whole blocks (ADR 0010), moving them with
     // their children.
-    editor(|| Box::new(editor::ToggleTodo), &[all("secondary-enter")]),
-    editor(|| Box::new(editor::Indent), &[all("tab")]),
-    editor(|| Box::new(editor::Outdent), &[all("shift-tab")]),
-    editor(|| Box::new(editor::SelectBlockUp), &[all("shift-up")]),
-    editor(|| Box::new(editor::SelectBlockDown), &[all("shift-down")]),
-    editor(|| Box::new(editor::DuplicateBlocks), &[all("secondary-d")]),
+    editor(
+        Blocks,
+        "Tick or untick a to-do",
+        || Box::new(editor::ToggleTodo),
+        &[all("secondary-enter")],
+    ),
+    editor(Blocks, "Indent", || Box::new(editor::Indent), &[all("tab")]),
+    editor(
+        Blocks,
+        "Outdent",
+        || Box::new(editor::Outdent),
+        &[all("shift-tab")],
+    ),
+    editor(
+        Blocks,
+        "Select the block above too",
+        || Box::new(editor::SelectBlockUp),
+        &[all("shift-up")],
+    ),
+    editor(
+        Blocks,
+        "Select the block below too",
+        || Box::new(editor::SelectBlockDown),
+        &[all("shift-down")],
+    ),
+    editor(
+        Blocks,
+        "Duplicate",
+        || Box::new(editor::DuplicateBlocks),
+        &[all("secondary-d")],
+    )
+    .in_palette(),
     // The block menu while typing (ADR 0030): Cmd+: on a French AZERTY
     // keyboard.
-    editor(|| Box::new(editor::OpenBlockMenu), &[all("secondary-/")]),
     editor(
+        Blocks,
+        "Open the block menu",
+        || Box::new(editor::OpenBlockMenu),
+        &[all("secondary-/")],
+    )
+    .in_palette(),
+    editor(
+        Blocks,
+        "Move blocks up",
         || Box::new(editor::MoveBlocksUp),
         &[all("secondary-shift-up")],
-    ),
+    )
+    .in_palette(),
     editor(
+        Blocks,
+        "Move blocks down",
         || Box::new(editor::MoveBlocksDown),
         &[all("secondary-shift-down")],
-    ),
+    )
+    .in_palette(),
     // "Turn into…": Cmd+Option and a digit.
-    editor(|| Box::new(editor::TurnIntoText), &[all("secondary-alt-0")]),
     editor(
+        Blocks,
+        "Turn into Text",
+        || Box::new(editor::TurnIntoText),
+        &[all("secondary-alt-0")],
+    )
+    .in_palette(),
+    editor(
+        Blocks,
+        "Turn into Heading 1",
         || Box::new(editor::TurnIntoHeading1),
         &[all("secondary-alt-1")],
-    ),
+    )
+    .in_palette(),
     editor(
+        Blocks,
+        "Turn into Heading 2",
         || Box::new(editor::TurnIntoHeading2),
         &[all("secondary-alt-2")],
-    ),
+    )
+    .in_palette(),
     editor(
+        Blocks,
+        "Turn into Heading 3",
         || Box::new(editor::TurnIntoHeading3),
         &[all("secondary-alt-3")],
-    ),
-    editor(|| Box::new(editor::TurnIntoTodo), &[all("secondary-alt-4")]),
+    )
+    .in_palette(),
     editor(
+        Blocks,
+        "Turn into To-do",
+        || Box::new(editor::TurnIntoTodo),
+        &[all("secondary-alt-4")],
+    )
+    .in_palette(),
+    editor(
+        Blocks,
+        "Turn into Bulleted list",
         || Box::new(editor::TurnIntoBulleted),
         &[all("secondary-alt-5")],
-    ),
+    )
+    .in_palette(),
     editor(
+        Blocks,
+        "Turn into Numbered list",
         || Box::new(editor::TurnIntoNumbered),
         &[all("secondary-alt-6")],
-    ),
+    )
+    .in_palette(),
     editor(
+        Blocks,
+        "Turn into Toggle list",
         || Box::new(editor::TurnIntoToggle),
         &[all("secondary-alt-7")],
-    ),
-    // Text styles.
-    editor(|| Box::new(editor::ToggleBold), &[all("secondary-b")]),
-    editor(|| Box::new(editor::ToggleItalic), &[all("secondary-i")]),
-    editor(|| Box::new(editor::ToggleUnderline), &[all("secondary-u")]),
+    )
+    .in_palette(),
+    // Text styles: they act on the selected text, so the palette (which
+    // takes the keyboard) doesn't list them.
     editor(
+        TextStyle,
+        "Bold",
+        || Box::new(editor::ToggleBold),
+        &[all("secondary-b")],
+    ),
+    editor(
+        TextStyle,
+        "Italic",
+        || Box::new(editor::ToggleItalic),
+        &[all("secondary-i")],
+    ),
+    editor(
+        TextStyle,
+        "Underline",
+        || Box::new(editor::ToggleUnderline),
+        &[all("secondary-u")],
+    ),
+    editor(
+        TextStyle,
+        "Strikethrough",
         || Box::new(editor::ToggleStrikethrough),
         &[all("secondary-shift-s")],
     ),
-    editor(|| Box::new(editor::ToggleInlineCode), &[all("secondary-e")]),
-    // The link field with text selected, the search otherwise.
-    editor(|| Box::new(editor::EditLink), &[all("secondary-k")]),
     editor(
+        TextStyle,
+        "Inline code",
+        || Box::new(editor::ToggleInlineCode),
+        &[all("secondary-e")],
+    ),
+    editor(
+        TextStyle,
+        "Inline equation",
         || Box::new(editor::ToggleEquation),
         &[all("secondary-shift-e")],
     ),
-    // Back and forward between pages, as in web browsers.
-    editor(|| Box::new(editor::GoBack), &[all("secondary-[")]),
-    editor(|| Box::new(editor::GoForward), &[all("secondary-]")]),
-    // The window.
-    editor(|| Box::new(editor::ToggleSettings), &[all("secondary-,")]),
+    // The link field with text selected, the search otherwise.
     editor(
+        Navigation,
+        "Search, or link the selected text",
+        || Box::new(editor::EditLink),
+        &[all("secondary-k")],
+    ),
+    // Back and forward between pages, as in web browsers.
+    editor(
+        Navigation,
+        "Go back",
+        || Box::new(editor::GoBack),
+        &[all("secondary-[")],
+    )
+    .in_palette(),
+    editor(
+        Navigation,
+        "Go forward",
+        || Box::new(editor::GoForward),
+        &[all("secondary-]")],
+    )
+    .in_palette(),
+    // The window.
+    editor(
+        AppGroup,
+        "Settings",
+        || Box::new(editor::ToggleSettings),
+        &[all("secondary-,")],
+    )
+    .in_palette(),
+    editor(
+        AppGroup,
+        "Show or hide the sidebar",
         || Box::new(editor::ToggleSidebar),
         &[all("secondary-s"), all("secondary-\\")],
-    ),
-    Command {
-        action: || Box::new(Quit),
-        keys: &[all("secondary-q")],
-        scope: Scope::App,
-    },
+    )
+    .in_palette(),
+    editor(
+        AppGroup,
+        "Keyboard shortcuts",
+        || Box::new(editor::ShowKeyboardShortcuts),
+        &[],
+    )
+    .in_palette(),
+    editor(
+        AppGroup,
+        "Quit Atelier",
+        || Box::new(Quit),
+        &[all("secondary-q")],
+    )
+    .in_palette()
+    .app_wide(),
 ];
 
-/// The labels of the shortcuts bound by the last [`bind_keys`], by action
-/// name: what menus show beside their lines.
-#[derive(Default)]
-struct ShortcutLabels(HashMap<&'static str, SharedString>);
+/// The command whose action is `action`, if the registry has it.
+pub(crate) fn command_for(action: &dyn Action) -> Option<&'static Command> {
+    COMMANDS
+        .iter()
+        .find(|command| command.action_name() == action.name())
+}
 
-impl Global for ShortcutLabels {}
+/// What the last [`bind_keys`] bound: the labels of each action's
+/// shortcuts (by action name, the one to show first), and the keyboard
+/// they were adapted to.
+#[derive(Default)]
+struct BoundShortcuts {
+    labels: HashMap<&'static str, Vec<SharedString>>,
+    layout_name: String,
+}
+
+impl Global for BoundShortcuts {}
 
 /// Registers every shortcut of [`COMMANDS`], adapted to the user's keyboard
 /// layout. Runs again when the layout changes.
@@ -305,7 +639,7 @@ pub(crate) fn bind_keys_for(layout: &KeyboardLayout, cx: &mut App) {
             .expect("the context name is valid")
             .into();
     let mut bindings = Vec::new();
-    let mut labels = HashMap::new();
+    let mut labels: HashMap<&'static str, Vec<SharedString>> = HashMap::new();
     for command in COMMANDS {
         let context = match command.scope {
             Scope::App => None,
@@ -317,7 +651,8 @@ pub(crate) fn bind_keys_for(layout: &KeyboardLayout, cx: &mut App) {
                 .expect("the shortcuts of the registry are valid");
             labels
                 .entry(command.action_name())
-                .or_insert_with(|| SharedString::from(shortcut.label.clone()));
+                .or_default()
+                .push(shortcut.label.clone().into());
             // `false`: the keys are already adapted to the layout.
             let binding = KeyBinding::load(
                 &shortcut.keystroke.unparse(layout.os()),
@@ -332,15 +667,32 @@ pub(crate) fn bind_keys_for(layout: &KeyboardLayout, cx: &mut App) {
         }
     }
     cx.bind_keys(bindings);
-    cx.set_global(ShortcutLabels(labels));
+    cx.set_global(BoundShortcuts {
+        labels,
+        layout_name: layout.name().to_string(),
+    });
 }
 
-/// The shortcut of `action` as the user types it (`⌘:`), if it has one.
+/// The shortcut of `action` as the user types it (`⌘:`), if it has one:
+/// the first of its shortcuts.
 pub(crate) fn shortcut_label(action: &dyn Action, cx: &App) -> Option<SharedString> {
-    cx.try_global::<ShortcutLabels>()?
-        .0
-        .get(action.name())
+    shortcut_labels(action, cx).into_iter().next()
+}
+
+/// Every shortcut of `action` as the user types it, the main one first.
+pub(crate) fn shortcut_labels(action: &dyn Action, cx: &App) -> Vec<SharedString> {
+    cx.try_global::<BoundShortcuts>()
+        .and_then(|bound| bound.labels.get(action.name()))
         .cloned()
+        .unwrap_or_default()
+}
+
+/// The name of the keyboard layout the shortcuts are adapted to
+/// ("French"), empty before they are bound.
+pub(crate) fn layout_name(cx: &App) -> String {
+    cx.try_global::<BoundShortcuts>()
+        .map(|bound| bound.layout_name.clone())
+        .unwrap_or_default()
 }
 
 /// A French AZERTY keyboard on `os`, for the tests: Apple's layout on
@@ -422,6 +774,47 @@ mod tests {
         }
     }
 
+    fn named(name: &str) -> &'static Command {
+        COMMANDS
+            .iter()
+            .find(|command| command.name == name)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_command_is_found_by_the_starts_of_its_words() {
+        let heading = named("Turn into Heading 2");
+        assert!(heading.matches("turn head 2"));
+        assert!(heading.matches("HEADING"));
+        assert!(heading.matches("blocks head"), "by its group too");
+        assert!(heading.matches(""));
+        assert!(!heading.matches("eading"));
+        assert!(!heading.matches("turn h1"));
+    }
+
+    #[test]
+    fn the_palette_never_lists_two_commands_with_the_same_name() {
+        let mut names: Vec<&str> = COMMANDS
+            .iter()
+            .filter(|command| command.in_palette)
+            .map(|command| command.name)
+            .collect();
+        names.sort_unstable();
+        let count = names.len();
+        names.dedup();
+        assert_eq!(names.len(), count);
+    }
+
+    #[test]
+    fn every_group_has_commands() {
+        for group in CommandGroup::ALL {
+            assert!(
+                COMMANDS.iter().any(|command| command.group == group),
+                "{group:?}"
+            );
+        }
+    }
+
     #[test]
     fn each_action_has_one_command() {
         let mut names: Vec<&str> = COMMANDS.iter().map(Command::action_name).collect();
@@ -432,10 +825,10 @@ mod tests {
     }
 
     #[test]
-    fn every_command_has_a_shortcut() {
+    fn every_command_has_a_shortcut_or_is_in_the_palette() {
         // A few exist on macOS only: Cmd+Backspace and the character
-        // palette.
-        for command in COMMANDS {
+        // palette. "Keyboard shortcuts" has none: it opens from the palette.
+        for command in COMMANDS.iter().filter(|command| !command.in_palette) {
             let on_mac = command.keys_on(OperatingSystem::Mac).count();
             let on_linux = command.keys_on(OperatingSystem::Linux).count();
             assert!(on_mac + on_linux > 0, "{}", command.action_name());
