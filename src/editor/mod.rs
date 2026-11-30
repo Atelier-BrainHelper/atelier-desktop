@@ -145,11 +145,10 @@ use atelier_core::{
 use gpui::{
     Action, AnyElement, App, Bounds, BoxShadow, ClipboardItem, Context, CursorStyle,
     ElementInputHandler, EntityInputHandler, FocusHandle, Focusable, Font, FontStyle, FontWeight,
-    Hsla, KeyBinding, KeyBindingContextPredicate, ListAlignment, ListState, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, ScrollHandle,
-    SharedString, StrikethroughStyle, StyledText, Task, TextLayout, TextRun, UTF16Selection,
-    UnderlineStyle, Window, actions, anchored, canvas, deferred, div, fill, font, list, point,
-    prelude::*, px, size, svg,
+    Hsla, ListAlignment, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, Point, ScrollEvent, ScrollHandle, SharedString, StrikethroughStyle, StyledText, Task,
+    TextLayout, TextRun, UTF16Selection, UnderlineStyle, Window, actions, anchored, canvas,
+    deferred, div, fill, font, list, point, prelude::*, px, size, svg,
 };
 
 use crate::navigation::NavigationHistory;
@@ -237,138 +236,6 @@ actions!(
         ToggleSidebar,
     ]
 );
-
-/// Registers the editor's keyboard shortcuts.
-///
-/// Shortcuts use Cmd on macOS and Ctrl elsewhere; word-by-word movement and
-/// deletion use Option on macOS and Ctrl elsewhere. Since Ctrl+arrows move by
-/// word outside macOS, the start and end of a block are only reached with
-/// Home and End there (Cmd+arrows on macOS). They only apply inside
-/// the `"Editor"` key context (see [`Editor`]'s `render`).
-///
-/// Shortcuts are written for a US (QWERTY) keyboard and adapted to the
-/// user's keyboard layout the way macOS adapts menu shortcuts: on a French
-/// AZERTY keyboard, Cmd+Option+1 is typed on the `&` key (the one labelled
-/// 1), and Cmd+[ becomes Cmd+^. The bindings must be registered again when
-/// the layout changes (see `main.rs`).
-///
-/// Later, every command will live in a single command registry (name,
-/// shortcut, icon) so that menus, the command palette and hover tooltips are
-/// generated from one place, as planned in `architecture/desktop-interface.md`
-/// (docs repository).
-pub fn bind_keys(cx: &mut App) {
-    let (command_key, word_key) = if cfg!(target_os = "macos") {
-        ("cmd", "alt")
-    } else {
-        ("ctrl", "ctrl")
-    };
-    let editor_context: Rc<KeyBindingContextPredicate> =
-        KeyBindingContextPredicate::parse("Editor")
-            .expect("the context name is valid")
-            .into();
-    // `true`: adapt the shortcut to the keyboard layout (see above).
-    let shortcut = |keys: &str, action: Box<dyn Action>| {
-        KeyBinding::load(keys, action, Some(editor_context.clone()), true, None, cx)
-            .expect("the shortcuts below are valid")
-    };
-
-    let mut bindings = vec![
-        shortcut("backspace", Box::new(Backspace)),
-        shortcut("delete", Box::new(Delete)),
-        shortcut(
-            &format!("{word_key}-backspace"),
-            Box::new(DeleteWordBackward),
-        ),
-        shortcut(&format!("{word_key}-delete"), Box::new(DeleteWordForward)),
-        shortcut("left", Box::new(Left)),
-        shortcut("right", Box::new(Right)),
-        shortcut("up", Box::new(Up)),
-        shortcut("down", Box::new(Down)),
-        shortcut("shift-left", Box::new(SelectLeft)),
-        shortcut("shift-right", Box::new(SelectRight)),
-        shortcut(&format!("{word_key}-left"), Box::new(WordLeft)),
-        shortcut(&format!("{word_key}-right"), Box::new(WordRight)),
-        shortcut(&format!("{word_key}-shift-left"), Box::new(SelectWordLeft)),
-        shortcut(
-            &format!("{word_key}-shift-right"),
-            Box::new(SelectWordRight),
-        ),
-        shortcut("home", Box::new(BlockStart)),
-        shortcut("end", Box::new(BlockEnd)),
-        shortcut("shift-home", Box::new(SelectToBlockStart)),
-        shortcut("shift-end", Box::new(SelectToBlockEnd)),
-        shortcut(&format!("{command_key}-a"), Box::new(SelectAll)),
-        shortcut("enter", Box::new(Enter)),
-        shortcut("shift-enter", Box::new(InsertLineBreak)),
-        shortcut("escape", Box::new(Escape)),
-        shortcut(&format!("{command_key}-c"), Box::new(Copy)),
-        shortcut(&format!("{command_key}-x"), Box::new(Cut)),
-        shortcut(&format!("{command_key}-v"), Box::new(Paste)),
-        shortcut(&format!("{command_key}-enter"), Box::new(ToggleTodo)),
-        // Nesting blocks.
-        shortcut("tab", Box::new(Indent)),
-        shortcut("shift-tab", Box::new(Outdent)),
-        // Selecting whole blocks (ADR 0010).
-        shortcut("shift-up", Box::new(SelectBlockUp)),
-        shortcut("shift-down", Box::new(SelectBlockDown)),
-        shortcut(&format!("{command_key}-d"), Box::new(DuplicateBlocks)),
-        // The block menu, while typing: Cmd+/ on a US keyboard, which the
-        // layout adapts to Cmd+: on a French AZERTY one.
-        shortcut(&format!("{command_key}-/"), Box::new(OpenBlockMenu)),
-        // Text styles (Ctrl instead of Cmd outside macOS).
-        shortcut(&format!("{command_key}-b"), Box::new(ToggleBold)),
-        shortcut(&format!("{command_key}-i"), Box::new(ToggleItalic)),
-        shortcut(&format!("{command_key}-u"), Box::new(ToggleUnderline)),
-        shortcut(
-            &format!("{command_key}-shift-s"),
-            Box::new(ToggleStrikethrough),
-        ),
-        shortcut(&format!("{command_key}-e"), Box::new(ToggleInlineCode)),
-        shortcut(&format!("{command_key}-k"), Box::new(EditLink)),
-        shortcut(&format!("{command_key}-shift-e"), Box::new(ToggleEquation)),
-        shortcut(&format!("{command_key}-,"), Box::new(ToggleSettings)),
-        shortcut(&format!("{command_key}-s"), Box::new(ToggleSidebar)),
-        shortcut(&format!("{command_key}-\\"), Box::new(ToggleSidebar)),
-        // Moving blocks up and down, with their children.
-        shortcut(&format!("{command_key}-shift-up"), Box::new(MoveBlocksUp)),
-        shortcut(
-            &format!("{command_key}-shift-down"),
-            Box::new(MoveBlocksDown),
-        ),
-        // "Turn into…": Cmd+Alt and a digit.
-        shortcut(&format!("{command_key}-alt-0"), Box::new(TurnIntoText)),
-        shortcut(&format!("{command_key}-alt-1"), Box::new(TurnIntoHeading1)),
-        shortcut(&format!("{command_key}-alt-2"), Box::new(TurnIntoHeading2)),
-        shortcut(&format!("{command_key}-alt-3"), Box::new(TurnIntoHeading3)),
-        shortcut(&format!("{command_key}-alt-4"), Box::new(TurnIntoTodo)),
-        shortcut(&format!("{command_key}-alt-5"), Box::new(TurnIntoBulleted)),
-        shortcut(&format!("{command_key}-alt-6"), Box::new(TurnIntoNumbered)),
-        shortcut(&format!("{command_key}-alt-7"), Box::new(TurnIntoToggle)),
-        // Back and forward between pages, as in web browsers.
-        shortcut(&format!("{command_key}-["), Box::new(GoBack)),
-        shortcut(&format!("{command_key}-]"), Box::new(GoForward)),
-        shortcut(&format!("{command_key}-z"), Box::new(Undo)),
-        shortcut(&format!("{command_key}-shift-z"), Box::new(Redo)),
-    ];
-    if cfg!(target_os = "macos") {
-        bindings.extend([
-            // Cmd+arrows go to the start or end of the block, and
-            // Cmd+Backspace deletes to its start, as in every macOS text
-            // field. Elsewhere Ctrl+arrows and Ctrl+Backspace already work
-            // by word, and Home and End do the rest.
-            shortcut("cmd-left", Box::new(BlockStart)),
-            shortcut("cmd-right", Box::new(BlockEnd)),
-            shortcut("cmd-shift-left", Box::new(SelectToBlockStart)),
-            shortcut("cmd-shift-right", Box::new(SelectToBlockEnd)),
-            shortcut("cmd-backspace", Box::new(DeleteToBlockStart)),
-            shortcut("ctrl-cmd-space", Box::new(ShowCharacterPalette)),
-        ]);
-    } else {
-        // Ctrl+Y is the usual Redo on Windows and Linux.
-        bindings.push(shortcut("ctrl-y", Box::new(Redo)));
-    }
-    cx.bind_keys(bindings);
-}
 
 /// Text layout of each block from the last frame (`None` for blocks without
 /// text: dividers and page blocks).
@@ -4556,6 +4423,25 @@ mod tests {
     } else {
         "ctrl"
     };
+
+    #[gpui::test]
+    fn on_azerty_the_digit_keys_turn_blocks_into_headings(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 3));
+        cx.update(|_, cx| {
+            cx.clear_key_bindings();
+            let layout = crate::commands::french_azerty(cx.platform_info().os);
+            crate::commands::bind_keys_for(&layout, cx);
+        });
+        let second_block_kind = |editor: &gpui::Entity<super::Editor>,
+                                 cx: &mut gpui::VisualTestContext| {
+            editor.read_with(cx, |editor, _| editor.page().blocks[1].kind)
+        };
+        // The key labelled "1" types "&" on AZERTY.
+        cx.simulate_keystrokes("secondary-alt-&");
+        assert_eq!(second_block_kind(&editor, cx), BlockKind::Heading1);
+        cx.simulate_keystrokes("secondary-alt-0");
+        assert_eq!(second_block_kind(&editor, cx), BlockKind::Heading1);
+    }
 
     #[gpui::test]
     fn shift_enter_starts_a_new_line_in_the_same_block(cx: &mut TestAppContext) {

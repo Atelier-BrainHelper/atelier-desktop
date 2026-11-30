@@ -19,6 +19,7 @@
 
 mod app_log;
 mod assets;
+mod commands;
 mod editor;
 mod fonts;
 mod icon_search;
@@ -36,9 +37,9 @@ mod window_frame;
 use atelier_core::{DocumentId, Workspace};
 use editor::Editor;
 use gpui::{
-    App, Bounds, Context, Focusable, FontWeight, KeyBinding, Menu, MenuItem, QuitMode, Render,
-    SharedString, TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div, point,
-    prelude::*, px, size,
+    App, Bounds, Context, Focusable, FontWeight, Menu, MenuItem, QuitMode, Render, SharedString,
+    TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div, point, prelude::*, px,
+    size,
 };
 use startup::Startup;
 
@@ -80,12 +81,12 @@ fn main() {
             if let Ok(preferences_file) = preferences::PreferencesFile::in_app_data_folder() {
                 cx.set_global(preferences_file.load().window_buttons_side);
             }
-            bind_all_keys(cx);
-            // Shortcuts depend on the keyboard layout (see `editor::bind_keys`):
+            commands::bind_keys(cx);
+            // Shortcuts depend on the keyboard layout (see `commands`):
             // switching from AZERTY to QWERTY, for example, registers them again.
             cx.on_keyboard_layout_change(|cx| {
                 cx.clear_key_bindings();
-                bind_all_keys(cx);
+                commands::bind_keys(cx);
             })
             .detach();
             cx.on_action(|_: &Quit, cx| cx.quit());
@@ -335,15 +336,4 @@ impl Render for StartupMessage {
             );
         window_frame::frame(message, window)
     }
-}
-
-/// Registers every keyboard shortcut of the app: the editor's, then Quit.
-fn bind_all_keys(cx: &mut App) {
-    editor::bind_keys(cx);
-    let quit_keys = if cfg!(target_os = "macos") {
-        "cmd-q"
-    } else {
-        "ctrl-q"
-    };
-    cx.bind_keys([KeyBinding::new(quit_keys, Quit, None)]);
 }

@@ -4,7 +4,7 @@
 //! The window has no screen: GPUI lays the page out and runs the editor's
 //! real code, and a test sends it keys (`cx.simulate_keystrokes("escape")`)
 //! or mouse events, then checks the page and the editor's state. The
-//! shortcuts are those of the app ([`super::bind_keys`]).
+//! shortcuts are those of the app (`crate::commands::bind_keys`).
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -45,7 +45,7 @@ pub(super) fn open_editor_on(
     page_id: DocumentId,
     caret: Caret,
 ) -> (Entity<Editor>, &mut VisualTestContext) {
-    cx.update(super::bind_keys);
+    cx.update(crate::commands::bind_keys);
     let (editor, cx) = cx.add_window_view(|_, cx| Editor::new(workspace, page_id, cx));
     cx.update(|window, cx| {
         let focus_handle = editor.read(cx).focus_handle.clone();

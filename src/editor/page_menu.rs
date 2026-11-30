@@ -104,7 +104,7 @@ impl Editor {
             "page-menu-copy",
             "icons/copy.svg",
             "Copy",
-            Shortcut::Command("C"),
+            Shortcut::of(&super::Copy, cx),
         )
         .debug_selector(|| "page-menu-copy".to_string())
         .on_click(cx.listener(move |editor, _, _, cx| {
@@ -115,7 +115,7 @@ impl Editor {
             "page-menu-duplicate",
             "icons/copy-plus.svg",
             "Duplicate",
-            Shortcut::Command("D"),
+            Shortcut::of(&super::DuplicateBlocks, cx),
         )
         .debug_selector(|| "page-menu-duplicate".to_string())
         .on_click(cx.listener(move |editor, _, _, cx| {

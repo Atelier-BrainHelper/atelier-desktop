@@ -172,12 +172,12 @@ impl BlockMenuEntry {
         }
     }
 
-    fn shortcut(self) -> Shortcut {
+    fn shortcut(self, cx: &gpui::App) -> Shortcut {
         match self {
             BlockMenuEntry::TurnInto | BlockMenuEntry::Font => Shortcut::Hint("›"),
-            BlockMenuEntry::Copy => Shortcut::Command("C"),
-            BlockMenuEntry::Paste => Shortcut::Command("V"),
-            BlockMenuEntry::Duplicate => Shortcut::Command("D"),
+            BlockMenuEntry::Copy => Shortcut::of(&super::Copy, cx),
+            BlockMenuEntry::Paste => Shortcut::of(&super::Paste, cx),
+            BlockMenuEntry::Duplicate => Shortcut::of(&super::DuplicateBlocks, cx),
             BlockMenuEntry::Delete => Shortcut::Delete,
             BlockMenuEntry::Kind(kind) => kind
                 .markdown_shortcut()
@@ -1023,7 +1023,7 @@ impl Editor {
         let hover_amount = self.menu_hover_amount(hover_key);
         let shortcut = match entry {
             BlockMenuEntry::FontChoice(font) if current_font == Some(font) => Shortcut::Hint("✓"),
-            _ => entry.shortcut(),
+            _ => entry.shortcut(cx),
         };
         let font_family = match entry {
             BlockMenuEntry::FontChoice(font) => {
