@@ -450,11 +450,39 @@ fn default_export_folder() -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use atelier_core::{Caret, Workspace};
+    use atelier_core::{Block, BlockKind, Caret, Workspace};
     use gpui::TestAppContext;
 
     use super::*;
     use crate::editor::test_support::{click, is_drawn, open_editor_on};
+
+    #[gpui::test]
+    fn the_page_takes_no_typing_under_the_export_window(cx: &mut TestAppContext) {
+        let mut workspace = Workspace::new();
+        let trip = workspace.create_page("Trip");
+        workspace.edit_page(trip, |page| {
+            page.blocks[1] = Block::new(BlockKind::Paragraph, "text");
+        });
+        let (editor, cx) = open_editor_on(cx, workspace, trip, Caret::new(1, 4));
+        editor.update(cx, |editor, cx| {
+            editor.open_export_dialog_for_document(trip, cx)
+        });
+        cx.run_until_parked();
+        cx.simulate_input("abc");
+        cx.simulate_keystrokes("backspace enter secondary-alt-1");
+        editor.read_with(cx, |editor, _| {
+            let blocks = &editor.page().blocks;
+            assert_eq!(blocks.len(), 2);
+            assert_eq!(blocks[1].text, "text");
+            assert_eq!(blocks[1].kind, BlockKind::Paragraph);
+        });
+        cx.simulate_keystrokes("escape");
+        assert!(!is_drawn("export-dialog", cx), "Escape closes it");
+        cx.simulate_input("!");
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.page().blocks[1].text, "text!");
+        });
+    }
 
     #[gpui::test]
     fn the_export_window_says_the_files_are_not_encrypted(cx: &mut TestAppContext) {

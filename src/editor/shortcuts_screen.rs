@@ -53,16 +53,18 @@ impl Editor {
         cx.notify();
     }
 
-    /// Whether a screen covers the page: the list of shortcuts (later the
-    /// Settings page too). The page then takes no typing and no shortcut;
-    /// Escape closes the screen.
+    /// Whether a screen covers the page: the list of shortcuts or the
+    /// export window (later the Settings page too). The page then takes no
+    /// typing and no shortcut; Escape closes the screen.
     pub(super) fn screen_covers_the_page(&self) -> bool {
-        self.shortcuts_list_open
+        self.shortcuts_list_open || self.export_dialog.is_some()
     }
 
     /// Escape on a screen covering the page: closes it.
     pub(super) fn close_covering_screen(&mut self, cx: &mut Context<Self>) {
-        self.close_shortcuts_list(cx);
+        if !self.close_shortcuts_list(cx) {
+            self.close_export_dialog(cx);
+        }
     }
 
     /// Closes the list. Returns `false` when it wasn't open.
