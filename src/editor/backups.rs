@@ -300,12 +300,14 @@ impl Editor {
     }
 }
 
-/// "2026-11-29 14:30 · 12.4 MB", or "… · before restore".
+/// "2026-11-29 14:30 · 12.4 MB", or "… · before restore", or "… · before
+/// upgrade".
 pub(super) fn backup_label(backup: &BackupFile) -> String {
     let size = backup.size() as f64 / 1_000_000.0;
     let kind = match backup.kind() {
         BackupKind::Regular => String::new(),
         BackupKind::BeforeRestore => " · before restore".to_string(),
+        BackupKind::BeforeUpgrade { .. } => " · before upgrade".to_string(),
     };
     format!("{} · {size:.1} MB{kind}", backup.made_at_text())
 }
