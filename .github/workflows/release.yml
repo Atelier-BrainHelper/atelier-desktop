@@ -100,13 +100,37 @@ jobs:
           ATELIER_OFFICIAL_BUILD: "1"
         run: atelier-desktop/scripts/bundle-linux.sh "${TAG#v}"
 
+      # What the updater downloads on macOS: a .zip of the app made by
+      # ditto, which keeps Apple's signature (ADR 0038). Named after the
+      # processor the way the update feed names it (aarch64, not arm64).
+      - name: Make the macOS update archive
+        if: runner.os == 'macOS'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          cd atelier-desktop/target/bundle
+          arch="$(uname -m | sed 's/arm64/aarch64/')"
+          ditto -c -k --keepParent Atelier.app "Atelier-${TAG#v}-macos-${arch}.zip"
+
+      # The feed tells each app the workspace format of this version, so an
+      # app can say before installing that its workspace will be made ready
+      # for it (ADR 0037).
+      - name: Note the workspace format
+        if: runner.os == 'Linux'
+        run: |
+          sed -n 's/^pub const SCHEMA_VERSION: u32 = \([0-9]*\);/\1/p' \
+            atelier-core/src/storage/sqlite.rs > atelier-desktop/target/bundle/workspace-format.txt
+          grep -qE '^[0-9]+$' atelier-desktop/target/bundle/workspace-format.txt
+
       - name: Keep the result
         uses: actions/upload-artifact@v4
         with:
           name: dist-${{ runner.os }}
           path: |
             atelier-desktop/target/bundle/*.dmg
+            atelier-desktop/target/bundle/*.zip
             atelier-desktop/target/bundle/*.AppImage
+            atelier-desktop/target/bundle/workspace-format.txt
           if-no-files-found: error
 
   publish:
@@ -122,6 +146,10 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+
+      # Not a file of the release: only the feed below uses it.
+      - name: Keep the workspace format apart
+        run: mv dist/workspace-format.txt workspace-format.txt
 
       - name: Create the release
         env:
@@ -149,7 +177,8 @@ jobs:
           driver with Vulkan, and a Secret Service (GNOME Keyring or KWallet) to keep
           the workspace key. On recent Ubuntu, `libfuse2` may be needed.
 
-          `SHA256SUMS.txt` lists the checksum of each file.
+          `SHA256SUMS.txt` lists the checksum of each file. The `.zip` is what the
+          app's built-in updater downloads on macOS.
           NOTES
 
           gh release create "${TAG}" ./* \
@@ -157,3 +186,81 @@ jobs:
             --title "Atelier ${TAG#v}" \
             --notes-file ../notes.md \
             ${prerelease}
+
+      # The update feeds (ADR 0038): each download is signed with minisign,
+      # as "atelier <version> <system>-<processor>", then listed in the feed
+      # of its channel, itself signed as "atelier feed <channel>". The feeds
+      # are the assets of the release `update-feeds`, at an address every
+      # installed app reads. A pre-release (-rc.N, -alpha) goes to the
+      # candidates' feed; a release to both. Without the secret key, the
+      # release is published but no app is told about it.
+      - name: Install minisign
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y minisign
+
+      - name: Sign the updates and publish the feeds
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          # A key made with `minisign -G -W` (no password): it lives only in
+          # this secret and in Alexandre's offline copy.
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+        run: |
+          if [ -z "${MINISIGN_SECRET_KEY}" ]; then
+            echo "::warning::No MINISIGN_SECRET_KEY secret: no update feed was published for ${TAG}."
+            exit 0
+          fi
+          version="${TAG#v}"
+          format="$(cat workspace-format.txt)"
+          key="${RUNNER_TEMP}/minisign.key"
+          printf '%s\n' "${MINISIGN_SECRET_KEY}" > "${key}"
+          chmod 600 "${key}"
+
+          downloads='{}'
+          for file in dist/*.zip dist/*.AppImage; do
+            name="$(basename "${file}")"
+            case "${name}" in
+              *-macos-aarch64.zip) platform=macos-aarch64 ;;
+              *-macos-x86_64.zip) platform=macos-x86_64 ;;
+              *-linux-x86_64.AppImage) platform=linux-x86_64 ;;
+              *-linux-aarch64.AppImage) platform=linux-aarch64 ;;
+              *) continue ;;
+            esac
+            minisign -S -s "${key}" -m "${file}" -t "atelier ${version} ${platform}" < /dev/null
+            downloads="$(jq \
+              --arg platform "${platform}" \
+              --arg path "/${GITHUB_REPOSITORY}/releases/download/${TAG}/${name}" \
+              --argjson size "$(stat -c %s "${file}")" \
+              --rawfile signature "${file}.minisig" \
+              '. + {($platform): {path: $path, size: $size, signature: $signature}}' <<< "${downloads}")"
+          done
+          [ "${downloads}" != '{}' ] || { echo "error: nothing to put in the feeds" >&2; exit 1; }
+          # The signatures go with the release too, for anyone who checks by hand.
+          gh release upload "${TAG}" dist/*.minisig --repo "${GITHUB_REPOSITORY}"
+
+          channels="candidates"
+          if [[ "${TAG}" != *-* ]]; then channels="stable candidates"; fi
+          mkdir feeds
+          for channel in ${channels}; do
+            jq -n \
+              --arg version "${version}" \
+              --arg date "$(date -u +%F)" \
+              --arg notes "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}" \
+              --argjson format "${format}" \
+              --argjson downloads "${downloads}" \
+              '{version: $version, date: $date, notes: $notes, format: $format, downloads: $downloads}' \
+              > "feeds/${channel}.json"
+            minisign -S -s "${key}" -m "feeds/${channel}.json" -t "atelier feed ${channel}" < /dev/null
+          done
+          rm -f "${key}"
+
+          # Made once; never the "latest" release, which the download
+          # links point to.
+          if ! gh release view update-feeds --repo "${GITHUB_REPOSITORY}" > /dev/null 2>&1; then
+            gh release create update-feeds --repo "${GITHUB_REPOSITORY}" \
+              --title "Update feeds" --prerelease --latest=false \
+              --notes "The files the app's updater reads (ADR 0038). Rewritten by each release."
+          fi
+          gh release upload update-feeds feeds/* --clobber --repo "${GITHUB_REPOSITORY}"
+          echo "Feeds published: ${channels}"
