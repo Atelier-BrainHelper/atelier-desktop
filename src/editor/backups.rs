@@ -23,7 +23,7 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use atelier_core::{
-    BACKUP_EXTENSION, BackupError, BackupFile, BackupFolder, BackupKind, BackupSource,
+    BACKUP_EXTENSION, BackupError, BackupFile, BackupFolder, BackupKind, BackupSource, WorkspaceId,
     restore_backup,
 };
 use gpui::{Context, PathPromptOptions, Task};
@@ -58,11 +58,15 @@ pub(super) struct Backups {
 
 /// Where the backups of `source`'s workspace go: `<app data>/backups/<id>`.
 pub fn backup_folder_for(source: &BackupSource) -> Result<BackupFolder, String> {
+    backup_folder_of(source.workspace_id())
+}
+
+/// Where the backups of the workspace `workspace_id` go:
+/// `<app data>/backups/<id>`.
+pub(crate) fn backup_folder_of(workspace_id: WorkspaceId) -> Result<BackupFolder, String> {
     let app_data = crate::startup::app_data_folder()?;
     Ok(BackupFolder::new(
-        app_data
-            .join("backups")
-            .join(source.workspace_id().0.to_string()),
+        app_data.join("backups").join(workspace_id.0.to_string()),
     ))
 }
 

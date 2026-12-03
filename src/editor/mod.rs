@@ -131,6 +131,7 @@ mod view_sorts;
 mod whiteboard_view;
 mod workspace_name;
 
+pub(crate) use backups::backup_folder_of;
 pub(crate) use page_cover::read_image_file;
 
 use std::{

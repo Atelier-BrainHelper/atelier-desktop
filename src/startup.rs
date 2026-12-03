@@ -17,9 +17,12 @@
 
 use std::path::{Path, PathBuf};
 
+use std::time::SystemTime;
+
 use atelier_core::{
     DocumentId, InsecureFileKeyVault, KeyVault, LockedFolder, MissingDatabase, OpenedFolder,
-    RecoveryPhrase, StoreError, SystemKeyVault, Workspace, open_workspace_folder,
+    OpenedWorkspace, PendingUpgrade, RecoveryPhrase, StoreError, SystemKeyVault, Workspace,
+    open_workspace_folder,
 };
 
 use crate::sample;
@@ -113,7 +116,34 @@ fn open_folder(folder: &Path, mut vault: Box<dyn KeyVault>) -> Startup {
         OpenedFolder::DatabaseMissing(missing) => {
             Startup::DatabaseMissing(Box::new(missing), vault)
         }
+        OpenedFolder::NeedsUpgrade(pending) => match upgrade_workspace(pending) {
+            Ok(workspace) => match ready_to_show(workspace) {
+                Ok((workspace, start_page)) => Startup::Ready(Box::new(workspace), start_page),
+                Err(message) => Startup::Failed(message),
+            },
+            Err(message) => Startup::Failed(message),
+        },
     }
+}
+
+/// The workspace of `opened`, upgraded first if an older release saved it.
+pub fn upgraded_if_needed(opened: OpenedWorkspace) -> Result<Workspace, String> {
+    match opened {
+        OpenedWorkspace::Ready(workspace) => Ok(*workspace),
+        OpenedWorkspace::NeedsUpgrade(pending) => upgrade_workspace(pending),
+    }
+}
+
+/// Upgrades a workspace saved by an older release (ADR 0037): a backup
+/// into its backups folder first, then the upgrade, in one transaction.
+/// For now it runs where it is called, with no screen: the
+/// "Upgrading your workspace…" screen comes next. Until the first release,
+/// no workspace needs it.
+fn upgrade_workspace(mut pending: PendingUpgrade) -> Result<Workspace, String> {
+    let backups = crate::editor::backup_folder_of(pending.workspace_id())?;
+    pending
+        .upgrade(&backups, SystemTime::now())
+        .map_err(|error| format!("The workspace could not be upgraded, nothing changed: {error}"))
 }
 
 /// Gets an opened workspace ready to show: a new, empty one receives the
