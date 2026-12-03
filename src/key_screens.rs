@@ -24,7 +24,7 @@ use gpui::{
 };
 use zeroize::Zeroizing;
 
-use crate::startup::{ready_to_show, upgraded_if_needed};
+use crate::startup::ready_to_show;
 use crate::{theme, window_frame};
 
 // --- The phrase to keep ---------------------------------------------------------
@@ -268,19 +268,16 @@ impl UnlockScreen {
             }
         };
         let opened = match &mut self.target {
-            PhraseTarget::Unlock(locked) => locked
-                .unlock(&phrase, self.vault.as_mut())
-                .and_then(upgraded_or_error),
-            PhraseTarget::StartOver(missing) => {
-                missing.start_over(Some(&phrase), self.vault.as_mut())
-            }
+            PhraseTarget::Unlock(locked) => locked.unlock(&phrase, self.vault.as_mut()),
+            PhraseTarget::StartOver(missing) => missing
+                .start_over(Some(&phrase), self.vault.as_mut())
+                .map(|workspace| OpenedWorkspace::Ready(Box::new(workspace))),
             PhraseTarget::RestoreBackup(missing, backup) => missing
                 .restore_backup(backup, Some(&phrase), self.vault.as_mut())
-                .map_err(store_error_of)
-                .and_then(upgraded_or_error),
+                .map_err(store_error_of),
         };
         match opened {
-            Ok(workspace) => return open_workspace_and_close(workspace, window, cx),
+            Ok(opened) => return open_opened_and_close(opened, window, cx),
             Err(StoreError::Key(KeyError::WrongPhrase)) => {
                 self.error = Some("This phrase doesn't open this workspace.".into());
             }
@@ -443,10 +440,9 @@ impl MissingDatabaseScreen {
         }
         let restored = missing
             .restore_backup(&backup, None, vault.as_mut())
-            .map_err(store_error_of)
-            .and_then(upgraded_or_error);
+            .map_err(store_error_of);
         match restored {
-            Ok(workspace) => open_workspace_and_close(workspace, window, cx),
+            Ok(opened) => open_opened_and_close(opened, window, cx),
             Err(error) => {
                 self.error = Some(sentence(&error.to_string()).into());
                 self.missing = Some(missing);
@@ -457,10 +453,17 @@ impl MissingDatabaseScreen {
     }
 }
 
-/// The workspace of `opened`, upgraded first if an older release saved it;
-/// a failed upgrade as an error the screens show.
-fn upgraded_or_error(opened: OpenedWorkspace) -> Result<Workspace, StoreError> {
-    upgraded_if_needed(opened).map_err(StoreError::Database)
+/// Opens what was just unlocked or restored: the editor, or first the
+/// screen that makes a workspace saved by an older release ready. Closes
+/// the current window either way.
+fn open_opened_and_close(opened: OpenedWorkspace, window: &mut Window, cx: &mut gpui::App) {
+    match opened {
+        OpenedWorkspace::Ready(workspace) => open_workspace_and_close(*workspace, window, cx),
+        OpenedWorkspace::NeedsUpgrade(pending) => {
+            crate::open_upgrade_window(Box::new(pending), cx);
+            window.remove_window();
+        }
+    }
 }
 
 /// A backup error as the phrase screen shows it: a wrong phrase as such,

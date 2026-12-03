@@ -9,6 +9,7 @@
 //! - [`theme`]: colors and typography (design tokens);
 //! - [`startup`]: which workspace opens at launch, and where it is saved;
 //! - [`key_screens`]: the recovery phrase to keep, or to type;
+//! - [`upgrade_screen`]: a workspace saved by an older release made ready;
 //! - [`sample`]: the welcome pages, and big generated workspaces;
 //! - [`perf`]: timings printed with `--timings`;
 //! - [`fonts`]: the fonts shipped with the app;
@@ -34,6 +35,7 @@ mod sample;
 mod startup;
 mod stress_databases;
 mod theme;
+mod upgrade_screen;
 mod window_frame;
 
 use atelier_core::{DocumentId, Workspace};
@@ -123,6 +125,7 @@ fn main() {
                     Some(folder),
                     cx,
                 ),
+                Startup::NeedsUpgrade(pending) => open_upgrade_window(pending, cx),
                 Startup::AlreadyOpen => open_message_window(
                     "Atelier is already open",
                     "This workspace is already open in another window. Use that window, or quit it before opening Atelier again.",
@@ -245,6 +248,14 @@ fn open_message_window(
         folder,
     };
     open_small_window(size(px(520.), px(260.)), cx, |_, cx| cx.new(|_| message));
+}
+
+/// Opens the short window that makes a workspace saved by an older release
+/// ready (see `upgrade_screen`); it opens the editor when done.
+fn open_upgrade_window(pending: Box<atelier_core::PendingUpgrade>, cx: &mut App) {
+    open_small_window(size(px(520.), px(300.)), cx, |window, cx| {
+        cx.new(|cx| upgrade_screen::UpgradeScreen::new(pending, window, cx))
+    });
 }
 
 /// Opens the window that asks for the recovery phrase, ready to type.
