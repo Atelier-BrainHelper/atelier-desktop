@@ -993,6 +993,7 @@ impl Editor {
         #[cfg(not(test))]
         cx.hide();
         file_blocks::forget_opened_files();
+        self.log_page_repairs();
         // The editor goes right after: it keeps an empty workspace meanwhile.
         let workspace = std::mem::replace(&mut self.workspace, Workspace::new());
         // A save that fails gives the workspace back: tried once more (a
@@ -1048,6 +1049,19 @@ impl Editor {
         }
         for error in self.workspace.take_load_errors() {
             self.show_notice(error.to_string());
+        }
+        self.log_page_repairs();
+    }
+
+    /// Logs the pages repaired as they opened (ADR 0026). Nothing was lost,
+    /// so the user isn't told; each repair means an editing operation has
+    /// a bug, which the log helps find.
+    fn log_page_repairs(&mut self) {
+        for (page_id, broken_rule) in self.workspace.take_page_repairs() {
+            log::error!(
+                "page {} was repaired as it opened: {broken_rule}",
+                page_id.0
+            );
         }
     }
 
