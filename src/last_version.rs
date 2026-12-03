@@ -24,6 +24,11 @@ const LAST_VERSION_FILE_NAME: &str = "last-version.txt";
 const RELEASE_NOTES_ADDRESS: &str =
     "https://github.com/Atelier-BrainHelper/atelier-desktop/releases/tag/v";
 
+/// Where the newest version of Atelier is downloaded ("Update Atelier"),
+/// until the built-in updater exists.
+pub const LATEST_RELEASE_ADDRESS: &str =
+    "https://github.com/Atelier-BrainHelper/atelier-desktop/releases/latest";
+
 /// The address of the release notes of `version` ("What's new").
 pub fn release_notes_address(version: &str) -> String {
     format!("{RELEASE_NOTES_ADDRESS}{version}")

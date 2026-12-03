@@ -15,6 +15,9 @@
 //!   aren't official only): the workspace opens as if a newer version
 //!   were making it ready, to see the short screen, then the card of an
 //!   update (or the failure screen). Nothing is changed on disk.
+//! - `--simulate-newer-workspace` (builds that aren't official only): the
+//!   screen of a workspace a newer Atelier updated; "Restore" opens the
+//!   workspace as it is. Nothing is changed on disk.
 //!
 //! Workspaces on disk are encrypted. Their key is kept in the OS keychain,
 //! or, with `--insecure-dev-keys`, in a plain file of the workspace folder:
@@ -23,8 +26,9 @@
 use std::path::{Path, PathBuf};
 
 use atelier_core::{
-    DocumentId, InsecureFileKeyVault, KeyVault, LockedFolder, MissingDatabase, OpenedFolder,
-    PendingUpgrade, RecoveryPhrase, StoreError, SystemKeyVault, Workspace, open_workspace_folder,
+    DocumentId, InsecureFileKeyVault, KeyVault, LockedFolder, MissingDatabase, NewerWorkspace,
+    OpenedFolder, PendingUpgrade, RecoveryPhrase, StoreError, SystemKeyVault, Workspace,
+    open_workspace_folder,
 };
 
 use crate::sample;
@@ -51,6 +55,12 @@ pub enum Startup {
     /// A workspace ready to show, opened as if Atelier had just been
     /// updated (`--simulate-update`, `--simulate-failed-update`).
     SimulatedUpdate(Box<Workspace>, DocumentId, UpdateSimulation),
+    /// The workspace was updated by a newer Atelier: this version can't
+    /// open it (`newer_workspace_screen`).
+    Newer(Box<NewerWorkspace>),
+    /// A workspace ready to show, shown as if a newer Atelier had updated
+    /// it (`--simulate-newer-workspace`).
+    SimulatedNewer(Box<Workspace>, DocumentId),
     /// The workspace is already open in another copy of the app.
     AlreadyOpen,
     /// The workspace could not be opened: what went wrong, for the user.
@@ -84,8 +94,13 @@ pub fn open_from_args() -> Startup {
             }
             "--workspace" => workspace_folder = args.next().map(PathBuf::from),
             "--insecure-dev-keys" => insecure_dev_keys = true,
-            "--simulate-update" => simulation = Some(UpdateSimulation::Succeeds),
-            "--simulate-failed-update" => simulation = Some(UpdateSimulation::Fails),
+            "--simulate-update" => {
+                simulation = Some(Simulation::Update(UpdateSimulation::Succeeds));
+            }
+            "--simulate-failed-update" => {
+                simulation = Some(Simulation::Update(UpdateSimulation::Fails));
+            }
+            "--simulate-newer-workspace" => simulation = Some(Simulation::NewerWorkspace),
             _ => {}
         }
     }
@@ -104,10 +119,24 @@ pub fn open_from_args() -> Startup {
     let startup = open_folder(&folder, vault);
     match (startup, simulation) {
         (Startup::Ready(workspace, start_page), Some(simulation)) if !OFFICIAL_BUILD => {
-            Startup::SimulatedUpdate(workspace, start_page, simulation)
+            match simulation {
+                Simulation::Update(update) => {
+                    Startup::SimulatedUpdate(workspace, start_page, update)
+                }
+                Simulation::NewerWorkspace => Startup::SimulatedNewer(workspace, start_page),
+            }
         }
         (startup, _) => startup,
     }
+}
+
+/// What a `--simulate-…` flag asks to see.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Simulation {
+    /// `--simulate-update`, `--simulate-failed-update`.
+    Update(UpdateSimulation),
+    /// `--simulate-newer-workspace`.
+    NewerWorkspace,
 }
 
 /// What `--simulate-update` (it succeeds) or `--simulate-failed-update`
@@ -147,6 +176,7 @@ fn open_folder(folder: &Path, mut vault: Box<dyn KeyVault>) -> Startup {
             Startup::DatabaseMissing(Box::new(missing), vault)
         }
         OpenedFolder::NeedsUpgrade(pending) => Startup::NeedsUpgrade(Box::new(pending)),
+        OpenedFolder::Newer(newer) => Startup::Newer(Box::new(newer)),
     }
 }
 

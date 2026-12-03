@@ -454,13 +454,22 @@ impl MissingDatabaseScreen {
 }
 
 /// Opens what was just unlocked or restored: the editor, or first the
-/// screen that makes a workspace saved by an older release ready. Closes
-/// the current window either way.
-fn open_opened_and_close(opened: OpenedWorkspace, window: &mut Window, cx: &mut gpui::App) {
+/// screen that makes a workspace saved by an older release ready, or the
+/// screen of a workspace a newer Atelier updated. Closes the current
+/// window either way.
+pub(crate) fn open_opened_and_close(
+    opened: OpenedWorkspace,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) {
     match opened {
         OpenedWorkspace::Ready(workspace) => open_workspace_and_close(*workspace, window, cx),
         OpenedWorkspace::NeedsUpgrade(pending) => {
             crate::open_upgrade_window(Box::new(pending), cx);
+            window.remove_window();
+        }
+        OpenedWorkspace::Newer(newer) => {
+            crate::open_newer_workspace_window(Box::new(newer), cx);
             window.remove_window();
         }
     }
@@ -534,7 +543,11 @@ impl Render for MissingDatabaseScreen {
 
 /// Opens the editor on a workspace just unlocked or started over (with the
 /// welcome pages if it is empty), and closes the current window.
-fn open_workspace_and_close(workspace: Workspace, window: &mut Window, cx: &mut gpui::App) {
+pub(crate) fn open_workspace_and_close(
+    workspace: Workspace,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) {
     match ready_to_show(workspace) {
         Ok((workspace, start_page)) => {
             crate::open_editor_window(workspace, start_page, cx);
@@ -561,7 +574,7 @@ pub fn sentence(message: &str) -> String {
 
 /// The background and margins of every screen, with the window's title
 /// strip on Linux (see `window_frame`).
-fn screen_frame(window: &mut Window, cx: &mut App) -> gpui::Div {
+pub(crate) fn screen_frame(window: &mut Window, cx: &mut App) -> gpui::Div {
     let corners = window_frame::corner_radii(window);
     window_frame::round_like_window(div(), corners)
         .relative()
@@ -580,7 +593,7 @@ fn screen_frame(window: &mut Window, cx: &mut App) -> gpui::Div {
         .line_height(px(20.))
 }
 
-fn title(text: &'static str) -> impl IntoElement {
+pub(crate) fn title(text: &'static str) -> impl IntoElement {
     div()
         .text_size(px(20.))
         .line_height(px(26.))
@@ -604,9 +617,14 @@ pub fn show_folder_label() -> &'static str {
 
 /// A button: filled with the accent color when `primary`, outlined
 /// otherwise.
-fn button(id: &'static str, label: &'static str, primary: bool) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn button(
+    id: &'static str,
+    label: &'static str,
+    primary: bool,
+) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
+        .debug_selector(move || id.to_string())
         .px(px(14.))
         .py(px(6.))
         .rounded(px(6.))

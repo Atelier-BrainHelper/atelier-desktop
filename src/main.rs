@@ -30,6 +30,7 @@ mod icon_search;
 mod key_screens;
 mod last_version;
 mod navigation;
+mod newer_workspace_screen;
 mod page_icons;
 mod perf;
 mod preferences;
@@ -128,6 +129,16 @@ fn main() {
                     cx,
                 ),
                 Startup::NeedsUpgrade(pending) => open_upgrade_window(pending, cx),
+                Startup::Newer(newer) => open_newer_workspace_window(newer, cx),
+                Startup::SimulatedNewer(workspace, start_page) => {
+                    open_small_window(NEWER_WORKSPACE_WINDOW_SIZE, cx, |_, cx| {
+                        cx.new(|_| {
+                            newer_workspace_screen::NewerWorkspaceScreen::simulated(
+                                workspace, start_page,
+                            )
+                        })
+                    });
+                }
                 Startup::SimulatedUpdate(workspace, start_page, simulation) => {
                     open_small_window(size(px(520.), px(300.)), cx, |window, cx| {
                         cx.new(|cx| {
@@ -288,6 +299,17 @@ fn open_message_window(
 fn open_upgrade_window(pending: Box<atelier_core::PendingUpgrade>, cx: &mut App) {
     open_small_window(size(px(520.), px(300.)), cx, |window, cx| {
         cx.new(|cx| upgrade_screen::UpgradeScreen::new(pending, window, cx))
+    });
+}
+
+/// The size of the window of a workspace a newer Atelier updated.
+const NEWER_WORKSPACE_WINDOW_SIZE: gpui::Size<gpui::Pixels> = size(px(600.), px(340.));
+
+/// Opens the window of a workspace a newer Atelier updated (see
+/// `newer_workspace_screen`); it opens the editor if a backup is restored.
+fn open_newer_workspace_window(newer: Box<atelier_core::NewerWorkspace>, cx: &mut App) {
+    open_small_window(NEWER_WORKSPACE_WINDOW_SIZE, cx, |_, cx| {
+        cx.new(|_| newer_workspace_screen::NewerWorkspaceScreen::new(newer))
     });
 }
 
