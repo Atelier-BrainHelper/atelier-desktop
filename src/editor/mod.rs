@@ -2706,7 +2706,9 @@ impl Editor {
                         index,
                     }),
             );
-            items.push(ListItem::NewTableRow(page.id));
+            if !self.is_read_only() {
+                items.push(ListItem::NewTableRow(page.id));
+            }
         }
         let backlink_count = self.backlink_count();
         if backlink_count > 0 {

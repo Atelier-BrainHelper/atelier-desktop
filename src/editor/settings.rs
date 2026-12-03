@@ -280,22 +280,24 @@ impl Editor {
                         .child("A workspace exported from Notion as HTML (.zip)"),
                 ),
             )
-            .child(
-                div()
-                    .id("settings-import-workspace")
-                    .debug_selector(|| "settings-import-workspace".to_string())
-                    .px(px(8.))
-                    .py(px(4.))
-                    .rounded(px(4.))
-                    .bg(theme::hover())
-                    .cursor(CursorStyle::PointingHand)
-                    .hover(|style| style.bg(theme::border()))
-                    .child("Import a Notion workspace…")
-                    .on_click(cx.listener(|editor, _, _, cx| {
-                        editor.close_settings(cx);
-                        editor.choose_import_files(ImportDestination::TopLevel, cx);
-                    })),
-            )
+            .when(!self.is_read_only(), |section| {
+                section.child(
+                    div()
+                        .id("settings-import-workspace")
+                        .debug_selector(|| "settings-import-workspace".to_string())
+                        .px(px(8.))
+                        .py(px(4.))
+                        .rounded(px(4.))
+                        .bg(theme::hover())
+                        .cursor(CursorStyle::PointingHand)
+                        .hover(|style| style.bg(theme::border()))
+                        .child("Import a Notion workspace…")
+                        .on_click(cx.listener(|editor, _, _, cx| {
+                            editor.close_settings(cx);
+                            editor.choose_import_files(ImportDestination::TopLevel, cx);
+                        })),
+                )
+            })
     }
 
     /// The "Export" section: the whole workspace, as Markdown or HTML.

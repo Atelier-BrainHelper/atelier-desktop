@@ -121,6 +121,10 @@ impl Editor {
         if self.view_menu.is_some() {
             return self.close_view_menu(cx);
         }
+        // Every page of the view menu changes the view.
+        if self.is_read_only() {
+            return;
+        }
         self.close_fields(cx);
         let Some(database) = self.workspace.database(database_id) else {
             return;
@@ -184,6 +188,9 @@ impl Editor {
         position: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
+        if self.is_read_only() {
+            return;
+        }
         self.close_fields(cx);
         self.view_tab_menu = Some(ViewTabMenu {
             owner,

@@ -77,7 +77,7 @@ mod tests {
 
     use super::*;
     use crate::commands::COMMANDS;
-    use crate::editor::test_support::{is_drawn, open_editor_on, point_in_block};
+    use crate::editor::test_support::{click, is_drawn, open_editor_on, point_in_block};
 
     /// A read-only workspace with one page of a few blocks, and the page.
     fn read_only_workspace() -> (Workspace, atelier_core::DocumentId) {
@@ -171,6 +171,8 @@ mod tests {
     #[derive(Clone, Copy)]
     struct Sample {
         notes: DocumentId,
+        books: DocumentId,
+        board: DocumentId,
     }
 
     /// "Notes" (a page of two paragraphs, with neither icon nor cover),
@@ -194,7 +196,14 @@ mod tests {
             .unwrap();
         let old = workspace.create_page("Old");
         workspace.move_to_trash(old).unwrap();
-        (workspace, Sample { notes })
+        (
+            workspace,
+            Sample {
+                notes,
+                books,
+                board,
+            },
+        )
     }
 
     /// Opens the sample workspace (made read-only when `read_only`), lets
@@ -234,6 +243,11 @@ mod tests {
             drawn_controls(cx, true, selectors, show),
             Vec::<&str>::new()
         );
+    }
+
+    fn open_document(editor: &Entity<Editor>, cx: &mut VisualTestContext, document: DocumentId) {
+        editor.update(cx, |editor, cx| editor.open_document(document, cx));
+        cx.run_until_parked();
     }
 
     fn right_click(selector: &'static str, cx: &mut VisualTestContext) {
@@ -285,6 +299,75 @@ mod tests {
         );
         let kept = ["page-menu-copy", "page-menu-export"];
         assert_eq!(drawn_controls(cx, true, &kept, show), kept);
+    }
+
+    #[gpui::test]
+    fn a_read_only_bin_offers_neither_restore_nor_delete(cx: &mut TestAppContext) {
+        assert_hidden_when_read_only(
+            cx,
+            &["trash-restore-0", "trash-delete-0", "empty-trash"],
+            |_, cx, _| click("trash-entry", cx),
+        );
+    }
+
+    #[gpui::test]
+    fn a_read_only_database_adds_nothing_and_keeps_its_views(cx: &mut TestAppContext) {
+        assert_hidden_when_read_only(
+            cx,
+            &[
+                "table-new-row",
+                "new-row-button",
+                "add-view",
+                "view-settings",
+                "row-handle-0",
+                "column-resize-0",
+            ],
+            |editor, cx, sample| open_document(editor, cx, sample.books),
+        );
+    }
+
+    #[gpui::test]
+    fn a_read_only_whiteboard_has_no_tools(cx: &mut TestAppContext) {
+        assert_hidden_when_read_only(cx, &["whiteboard-new-page"], |editor, cx, sample| {
+            open_document(editor, cx, sample.board)
+        });
+    }
+
+    #[gpui::test]
+    fn a_read_only_card_has_no_menu(cx: &mut TestAppContext) {
+        assert_hidden_when_read_only(cx, &["card-menu"], |editor, cx, sample| {
+            open_document(editor, cx, sample.board);
+            right_click("whiteboard-card-0", cx);
+        });
+    }
+
+    #[gpui::test]
+    fn a_card_of_a_read_only_whiteboard_stays_put_when_dragged(cx: &mut TestAppContext) {
+        let (workspace, sample) = sample_workspace();
+        let (editor, cx) = open_editor_on(
+            cx,
+            workspace.into_read_only().unwrap(),
+            sample.notes,
+            Caret::new(1, 0),
+        );
+        open_document(&editor, cx, sample.board);
+        let card = cx
+            .debug_bounds("whiteboard-card-0")
+            .expect("drawn")
+            .center();
+        let away = card + gpui::point(gpui::px(200.), gpui::px(120.));
+
+        cx.simulate_mouse_down(card, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(away, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+
+        editor.read_with(cx, |editor, _| {
+            assert!(
+                editor.card_press_documents().is_empty(),
+                "no card follows the mouse"
+            );
+        });
+        cx.simulate_mouse_up(away, MouseButton::Left, Modifiers::none());
     }
 
     #[test]

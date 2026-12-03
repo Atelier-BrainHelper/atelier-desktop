@@ -128,6 +128,11 @@ impl Editor {
     /// The mouse moved with the button held: updates where the card would
     /// land.
     pub(super) fn update_card_drag(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        // A read-only workspace keeps its cards in place: the press stays a
+        // click, which opens the card when released.
+        if self.is_read_only() {
+            return;
+        }
         let Some((database, row)) = self.card_drag.as_ref().map(|drag| (drag.owner, drag.row))
         else {
             return;

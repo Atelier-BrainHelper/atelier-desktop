@@ -415,6 +415,9 @@ impl Editor {
 
     /// Turns the board's title into a field, its whole text selected.
     pub(super) fn start_renaming_whiteboard(&mut self, cx: &mut Context<Self>) {
+        if self.is_read_only() {
+            return;
+        }
         let Some(board) = self.whiteboard.as_ref().map(|view| view.id) else {
             return;
         };
@@ -562,11 +565,17 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         self.close_fields(cx);
+        // Every line of the cards' menu but "Export…" changes the board:
+        // a read-only workspace only selects the card.
+        let read_only = self.is_read_only();
         if let Some(view) = &mut self.whiteboard {
             if !view.selected_cards.contains(&document) {
                 view.selected_cards = vec![document];
             }
             view.press = None;
+            if read_only {
+                return cx.notify();
+            }
             view.card_menu = Some(CardMenu {
                 position: event.position,
                 highlighted_line: None,
@@ -726,6 +735,9 @@ impl Editor {
         let Some(position) = self.card_menu_position_under_selection() else {
             return;
         };
+        if self.is_read_only() {
+            return;
+        }
         if let Some(view) = &mut self.whiteboard {
             view.card_menu = Some(CardMenu {
                 position,
@@ -945,6 +957,11 @@ impl Editor {
     /// moved far enough to be a drag. Over the sidebar, its document would
     /// land in the tree instead.
     pub(super) fn update_card_press(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        // A read-only workspace keeps its cards in place: the press stays a
+        // click.
+        if self.is_read_only() {
+            return;
+        }
         let over_sidebar = self.pointer_is_on_sidebar(event.position);
         let Some(view) = &mut self.whiteboard else {
             return;
@@ -1123,7 +1140,10 @@ impl Editor {
             .children(self.render_card_drop_outline(view))
             .children(render_card_marquee(view))
             .child(self.render_whiteboard_title(board, view, free_left, cx))
-            .child(self.render_whiteboard_toolbar(free_left, cx))
+            // Every tool adds a document.
+            .when(!self.is_read_only(), |board| {
+                board.child(self.render_whiteboard_toolbar(free_left, cx))
+            })
             .children(self.render_zoom_menu(cx))
             .into_any_element()
     }

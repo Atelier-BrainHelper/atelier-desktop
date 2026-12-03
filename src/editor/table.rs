@@ -435,6 +435,9 @@ impl Editor {
                 editor.add_table_row(owner, cx);
             }));
         let selected_count = self.selected_rows_in(database_id).len();
+        // A read-only workspace keeps its views, rows and properties as
+        // they are.
+        let read_only = self.is_read_only();
         let bar = div()
             .flex()
             .flex_row()
@@ -444,15 +447,17 @@ impl Editor {
             .when(selected_count == 0, |bar| {
                 bar.children(tabs)
                     .children(self.render_view_tab_menu(cx))
-                    .child(add_view_button)
+                    .when(!read_only, |bar| bar.child(add_view_button))
             })
             .when(selected_count > 0, |bar| {
                 bar.child(self.render_selection_actions(selected_count, cx))
             })
             .child(div().flex_1())
-            .child(settings_button)
-            .child(div().w(px(8.)))
-            .child(new_row_button);
+            .when(!read_only, |bar| {
+                bar.child(settings_button)
+                    .child(div().w(px(8.)))
+                    .child(new_row_button)
+            });
         let chips_row = (!setting_chips.is_empty()).then(|| {
             div()
                 .mt(px(8.))
@@ -550,7 +555,7 @@ impl Editor {
                         editor.open_property_menu(owner, property_id, cx);
                     }))
                     .when(has_menu, |cell| cell.child(self.render_menu_below(cx)))
-                    .child(resize_edge)
+                    .when(!self.is_read_only(), |cell| cell.child(resize_edge))
                     .into_any_element()
             })
             .collect();
@@ -601,7 +606,7 @@ impl Editor {
                     .border_b_1()
                     .border_color(theme::border())
                     .children(cells)
-                    .child(add_column),
+                    .when(!self.is_read_only(), |header| header.child(add_column)),
             )
             .into_any_element()
     }
@@ -662,9 +667,10 @@ impl Editor {
 
         let is_selected = self.is_row_selected(row_id);
         let any_selected = !self.selected_rows.is_empty();
-        // A sorted view decides the order: no handle to drag the rows.
+        // A sorted view decides the order: no handle to drag the rows. Nor
+        // does a read-only workspace have one.
         let handle_slot = div().w(px(18.)).h(px(24.)).flex_none();
-        let handle = if !shown_view.sorts.is_empty() {
+        let handle = if !shown_view.sorts.is_empty() || self.is_read_only() {
             handle_slot.into_any_element()
         } else {
             div()
@@ -1142,26 +1148,28 @@ impl Editor {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(label),
             )
-            .child(
-                div()
-                    .id("delete-selected-rows")
-                    .debug_selector(|| "delete-selected-rows".into())
-                    .h(px(VIEW_TAB_HEIGHT))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .px(px(10.))
-                    .rounded(px(8.))
-                    .text_color(theme::danger())
-                    .cursor(CursorStyle::PointingHand)
-                    .hover(|style| style.bg(theme::hover()))
-                    .child(ui_icon("icons/trash-2.svg", 16.).text_color(theme::danger()))
-                    .child("Delete")
-                    .on_click(cx.listener(|editor, _, window, cx| {
-                        window.focus(&editor.focus_handle, cx);
-                        editor.delete_selected_rows(cx);
-                    })),
-            )
+            .when(!self.is_read_only(), |actions| {
+                actions.child(
+                    div()
+                        .id("delete-selected-rows")
+                        .debug_selector(|| "delete-selected-rows".into())
+                        .h(px(VIEW_TAB_HEIGHT))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .px(px(10.))
+                        .rounded(px(8.))
+                        .text_color(theme::danger())
+                        .cursor(CursorStyle::PointingHand)
+                        .hover(|style| style.bg(theme::hover()))
+                        .child(ui_icon("icons/trash-2.svg", 16.).text_color(theme::danger()))
+                        .child("Delete")
+                        .on_click(cx.listener(|editor, _, window, cx| {
+                            window.focus(&editor.focus_handle, cx);
+                            editor.delete_selected_rows(cx);
+                        })),
+                )
+            })
             .into_any_element()
     }
 }

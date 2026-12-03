@@ -161,6 +161,10 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         let database = owner.database();
+        // Sorting, filtering, hiding and editing all change the database.
+        if self.is_read_only() {
+            return;
+        }
         self.close_fields(cx);
         let Some(definition) = self
             .workspace

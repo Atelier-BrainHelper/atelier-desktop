@@ -427,8 +427,12 @@ impl Editor {
             .into_any_element()
     }
 
-    /// The "+ New page" card ending a gallery: adds a row and opens it.
+    /// The "+ New page" card ending a gallery: adds a row and opens it. A
+    /// read-only workspace leaves its place empty.
     fn render_new_gallery_card(&self, owner: ViewsOwner, cx: &mut Context<Self>) -> AnyElement {
+        if self.is_read_only() {
+            return div().w(px(CARD_WIDTH)).into_any_element();
+        }
         new_page_card("gallery-new-card")
             .debug_selector(|| "gallery-new-card".to_string())
             .w(px(CARD_WIDTH))

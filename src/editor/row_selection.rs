@@ -164,8 +164,9 @@ impl Editor {
         event: &MouseDownEvent,
         cx: &mut Context<Self>,
     ) {
-        // A sorted view decides the order (its handles are hidden anyway).
-        if self.view_is_sorted(owner) {
+        // A sorted view decides the order (its handles are hidden anyway),
+        // and a read-only workspace keeps it.
+        if self.view_is_sorted(owner) || self.is_read_only() {
             return;
         }
         self.close_fields(cx);

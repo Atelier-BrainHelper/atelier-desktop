@@ -490,7 +490,7 @@ impl Editor {
         property: PropertyId,
         cx: &mut Context<Self>,
     ) {
-        if self.is_editing(row, property) {
+        if self.is_editing(row, property) || self.is_read_only() {
             return;
         }
         self.close_fields(cx);

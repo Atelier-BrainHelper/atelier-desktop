@@ -262,7 +262,7 @@ impl Editor {
                 )
             })
             .children(rows)
-            .when(!trashed.is_empty(), |panel| {
+            .when(!trashed.is_empty() && !self.is_read_only(), |panel| {
                 panel.child(
                     div()
                         .id("empty-trash")
@@ -341,22 +341,24 @@ impl Editor {
                             .child(trashed_ago),
                     ),
             )
-            .child(
-                small_button("trash-restore", "Restore").on_click(cx.listener(
-                    move |editor, _, _, cx| {
-                        cx.stop_propagation();
-                        editor.restore_page(page_id, cx);
-                    },
-                )),
-            )
-            .child(
-                small_button("trash-delete", "Delete forever")
-                    .text_color(theme::danger())
-                    .on_click(cx.listener(move |editor, _, _, cx| {
-                        cx.stop_propagation();
-                        editor.ask_to_confirm(Confirmation::DeleteForever(page_id), cx);
-                    })),
-            )
+            .when(!self.is_read_only(), |row| {
+                row.child(
+                    small_button("trash-restore", "Restore").on_click(cx.listener(
+                        move |editor, _, _, cx| {
+                            cx.stop_propagation();
+                            editor.restore_page(page_id, cx);
+                        },
+                    )),
+                )
+                .child(
+                    small_button("trash-delete", "Delete forever")
+                        .text_color(theme::danger())
+                        .on_click(cx.listener(move |editor, _, _, cx| {
+                            cx.stop_propagation();
+                            editor.ask_to_confirm(Confirmation::DeleteForever(page_id), cx);
+                        })),
+                )
+            })
             .on_click(cx.listener(move |editor, _, window, cx| {
                 window.focus(&editor.focus_handle, cx);
                 editor.trash_panel_open = false;
@@ -410,16 +412,19 @@ impl Editor {
                 .text_color(theme::trash_bar_text())
                 .text_size(px(14.))
                 .child(div().flex_1().child(message))
-                .child(bar_button("restore-from-bar", "Restore").on_click(
-                    cx.listener(move |editor, _, _, cx| editor.restore_page(trashed_page, cx)),
-                ))
-                .child(
-                    bar_button("delete-from-bar", "Delete forever").on_click(cx.listener(
-                        move |editor, _, _, cx| {
-                            editor.ask_to_confirm(Confirmation::DeleteForever(trashed_page), cx);
-                        },
-                    )),
-                )
+                .when(!self.is_read_only(), |bar| {
+                    bar.child(bar_button("restore-from-bar", "Restore").on_click(
+                        cx.listener(move |editor, _, _, cx| editor.restore_page(trashed_page, cx)),
+                    ))
+                    .child(
+                        bar_button("delete-from-bar", "Delete forever").on_click(cx.listener(
+                            move |editor, _, _, cx| {
+                                editor
+                                    .ask_to_confirm(Confirmation::DeleteForever(trashed_page), cx);
+                            },
+                        )),
+                    )
+                })
                 .into_any_element(),
         )
     }

@@ -277,7 +277,9 @@ impl Editor {
                     .enumerate()
                     .map(|(index, &row)| self.render_table_row(owner, index, row, cx)),
             );
-            table_parts.push(self.render_new_table_row(owner, cx));
+            if !self.is_read_only() {
+                table_parts.push(self.render_new_table_row(owner, cx));
+            }
             table_parts.extend(self.render_more_rows_line(block_index, owner, rows.len(), cx));
             table_parts
         };

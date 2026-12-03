@@ -315,7 +315,7 @@ impl Editor {
                             ),
                     )
                     .children(cards)
-                    .child(new_card)
+                    .when(!self.is_read_only(), |column| column.child(new_card))
                     .relative()
                     .child(
                         canvas(
