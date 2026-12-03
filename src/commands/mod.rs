@@ -48,6 +48,12 @@ pub(crate) struct Command {
     /// cursor or deleting a character are not listed: they only make
     /// sense from the keyboard.
     pub(crate) in_palette: bool,
+    /// Whether it changes the workspace (typing, the clipboard's cut and
+    /// paste, undo, the blocks' type and place, text styles). In a
+    /// read-only workspace (ADR 0039) the palette doesn't list it, and the
+    /// editor refuses what it would do to the page. Its shortcut stays
+    /// bound: Backspace, Enter or Tab still work in a search field.
+    pub(crate) changes_workspace: bool,
 }
 
 /// The sections of the list of shortcuts, in their order.
@@ -166,6 +172,7 @@ const fn editor(
         keys,
         scope: Scope::Editor,
         in_palette: false,
+        changes_workspace: false,
     }
 }
 
@@ -173,6 +180,12 @@ impl Command {
     /// The same command, listed in the Cmd+K palette.
     const fn in_palette(mut self) -> Command {
         self.in_palette = true;
+        self
+    }
+
+    /// The same command, changing the workspace: off in a read-only one.
+    const fn changes_workspace(mut self) -> Command {
+        self.changes_workspace = true;
         self
     }
 
@@ -227,32 +240,37 @@ pub(crate) static COMMANDS: &[Command] = &[
         "Delete the previous character",
         || Box::new(editor::Backspace),
         &[all("backspace")],
-    ),
+    )
+    .changes_workspace(),
     editor(
         Writing,
         "Delete the next character",
         || Box::new(editor::Delete),
         &[all("delete")],
-    ),
+    )
+    .changes_workspace(),
     editor(
         Writing,
         "Delete the previous word",
         || Box::new(editor::DeleteWordBackward),
         &[mac("alt-backspace"), linux("ctrl-backspace")],
-    ),
+    )
+    .changes_workspace(),
     editor(
         Writing,
         "Delete the next word",
         || Box::new(editor::DeleteWordForward),
         &[mac("alt-delete"), linux("ctrl-delete")],
-    ),
+    )
+    .changes_workspace(),
     // As in every macOS text field.
     editor(
         Writing,
         "Delete to the start of the block",
         || Box::new(editor::DeleteToBlockStart),
         &[mac("cmd-backspace")],
-    ),
+    )
+    .changes_workspace(),
     editor(
         Writing,
         "Move left",
@@ -343,13 +361,15 @@ pub(crate) static COMMANDS: &[Command] = &[
         "New block",
         || Box::new(editor::Enter),
         &[all("enter")],
-    ),
+    )
+    .changes_workspace(),
     editor(
         Writing,
         "New line in the block",
         || Box::new(editor::InsertLineBreak),
         &[all("shift-enter")],
-    ),
+    )
+    .changes_workspace(),
     editor(
         Writing,
         "Select the block, or close",
@@ -362,6 +382,7 @@ pub(crate) static COMMANDS: &[Command] = &[
         || Box::new(editor::ShowCharacterPalette),
         &[mac("ctrl-cmd-space")],
     )
+    .changes_workspace()
     .in_palette(),
     // The clipboard and history.
     editor(
@@ -375,19 +396,22 @@ pub(crate) static COMMANDS: &[Command] = &[
         "Cut",
         || Box::new(editor::Cut),
         &[all("secondary-x")],
-    ),
+    )
+    .changes_workspace(),
     editor(
         Editing,
         "Paste",
         || Box::new(editor::Paste),
         &[all("secondary-v")],
-    ),
+    )
+    .changes_workspace(),
     editor(
         Editing,
         "Undo",
         || Box::new(editor::Undo),
         &[all("secondary-z")],
     )
+    .changes_workspace()
     .in_palette(),
     // Ctrl+Y is the usual Redo on Linux too.
     editor(
@@ -396,6 +420,7 @@ pub(crate) static COMMANDS: &[Command] = &[
         || Box::new(editor::Redo),
         &[all("secondary-shift-z"), linux("ctrl-y")],
     )
+    .changes_workspace()
     .in_palette(),
     // Blocks: nesting, selecting whole blocks (ADR 0010), moving them with
     // their children.
@@ -404,14 +429,17 @@ pub(crate) static COMMANDS: &[Command] = &[
         "Tick or untick a to-do",
         || Box::new(editor::ToggleTodo),
         &[all("secondary-enter")],
-    ),
+    )
+    .changes_workspace(),
     editor(Blocks, "Indent", || Box::new(editor::Indent), &[all("tab")]),
     editor(
         Blocks,
         "Outdent",
         || Box::new(editor::Outdent),
         &[all("shift-tab")],
-    ),
+    )
+    .changes_workspace()
+    .changes_workspace(),
     editor(
         Blocks,
         "Select the block above too",
@@ -430,6 +458,7 @@ pub(crate) static COMMANDS: &[Command] = &[
         || Box::new(editor::DuplicateBlocks),
         &[all("secondary-d")],
     )
+    .changes_workspace()
     .in_palette(),
     // The block menu while typing (ADR 0030): Cmd+: on a French AZERTY
     // keyboard.
@@ -439,6 +468,7 @@ pub(crate) static COMMANDS: &[Command] = &[
         || Box::new(editor::OpenBlockMenu),
         &[all("secondary-/")],
     )
+    .changes_workspace()
     .in_palette(),
     editor(
         Blocks,
@@ -446,6 +476,7 @@ pub(crate) static COMMANDS: &[Command] = &[
         || Box::new(editor::MoveBlocksUp),
         &[all("secondary-shift-up")],
     )
+    .changes_workspace()
     .in_palette(),
     editor(
         Blocks,
@@ -453,6 +484,7 @@ pub(crate) static COMMANDS: &[Command] = &[
         || Box::new(editor::MoveBlocksDown),
         &[all("secondary-shift-down")],
     )
+    .changes_workspace()
     .in_palette(),
     // "Turn into…": Cmd+Option and a digit.
     editor(
@@ -461,6 +493,7 @@ pub(crate) static COMMANDS: &[Command] = &[
         || Box::new(editor::TurnIntoText),
         &[all("secondary-alt-0")],
     )
+    .changes_workspace()
     .in_palette(),
     editor(
         Blocks,
@@ -468,6 +501,7 @@ pub(crate) static COMMANDS: &[Command] = &[
         || Box::new(editor::TurnIntoHeading1),
         &[all("secondary-alt-1")],
     )
+    .changes_workspace()
     .in_palette(),
     editor(
         Blocks,
@@ -475,6 +509,7 @@ pub(crate) static COMMANDS: &[Command] = &[
         || Box::new(editor::TurnIntoHeading2),
         &[all("secondary-alt-2")],
     )
+    .changes_workspace()
     .in_palette(),
     editor(
         Blocks,
@@ -482,6 +517,7 @@ pub(crate) static COMMANDS: &[Command] = &[
         || Box::new(editor::TurnIntoHeading3),
         &[all("secondary-alt-3")],
     )
+    .changes_workspace()
     .in_palette(),
     editor(
         Blocks,
@@ -489,6 +525,7 @@ pub(crate) static COMMANDS: &[Command] = &[
         || Box::new(editor::TurnIntoTodo),
         &[all("secondary-alt-4")],
     )
+    .changes_workspace()
     .in_palette(),
     editor(
         Blocks,
@@ -496,6 +533,7 @@ pub(crate) static COMMANDS: &[Command] = &[
         || Box::new(editor::TurnIntoBulleted),
         &[all("secondary-alt-5")],
     )
+    .changes_workspace()
     .in_palette(),
     editor(
         Blocks,
@@ -503,6 +541,7 @@ pub(crate) static COMMANDS: &[Command] = &[
         || Box::new(editor::TurnIntoNumbered),
         &[all("secondary-alt-6")],
     )
+    .changes_workspace()
     .in_palette(),
     editor(
         Blocks,
@@ -510,6 +549,7 @@ pub(crate) static COMMANDS: &[Command] = &[
         || Box::new(editor::TurnIntoToggle),
         &[all("secondary-alt-7")],
     )
+    .changes_workspace()
     .in_palette(),
     // Text styles: they act on the selected text, so the palette (which
     // takes the keyboard) doesn't list them.
@@ -518,37 +558,43 @@ pub(crate) static COMMANDS: &[Command] = &[
         "Bold",
         || Box::new(editor::ToggleBold),
         &[all("secondary-b")],
-    ),
+    )
+    .changes_workspace(),
     editor(
         TextStyle,
         "Italic",
         || Box::new(editor::ToggleItalic),
         &[all("secondary-i")],
-    ),
+    )
+    .changes_workspace(),
     editor(
         TextStyle,
         "Underline",
         || Box::new(editor::ToggleUnderline),
         &[all("secondary-u")],
-    ),
+    )
+    .changes_workspace(),
     editor(
         TextStyle,
         "Strikethrough",
         || Box::new(editor::ToggleStrikethrough),
         &[all("secondary-shift-s")],
-    ),
+    )
+    .changes_workspace(),
     editor(
         TextStyle,
         "Inline code",
         || Box::new(editor::ToggleInlineCode),
         &[all("secondary-e")],
-    ),
+    )
+    .changes_workspace(),
     editor(
         TextStyle,
         "Inline equation",
         || Box::new(editor::ToggleEquation),
         &[all("secondary-shift-e")],
-    ),
+    )
+    .changes_workspace(),
     // The link field with text selected, the search otherwise.
     editor(
         Navigation,

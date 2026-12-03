@@ -1,0 +1,185 @@
+//! The bar shown at the top of the page area when the workspace is
+//! read-only (ADR 0039 in the docs repository): a newer Atelier updated it,
+//! in a way this version can still read but must not write.
+//!
+//! It says which version updated the workspace and that this copy can
+//! only read it, and offers "Update Atelier" (the page of the newest
+//! release, until the built-in updater exists). It can't be closed: the
+//! whole window stays read-only.
+//!
+//! Like the other screens about versions, the words never say "upgrade",
+//! "layout" or "migration".
+
+use gpui::{AnyElement, SharedString, div, prelude::*, px};
+
+use super::Editor;
+use crate::key_screens::button;
+use crate::last_version::LATEST_RELEASE_ADDRESS;
+use crate::theme;
+
+/// What the bar says, for the version that updated the workspace (if the
+/// workspace says) and the version running.
+pub(super) fn read_only_message(updated_by: Option<&str>, running: &str) -> String {
+    let updater = match updated_by {
+        Some(version) => format!("Atelier {version}"),
+        None => "a newer Atelier".to_string(),
+    };
+    format!(
+        "This workspace was updated by {updater}. This copy of Atelier ({running}) can only read it."
+    )
+}
+
+impl Editor {
+    /// The bar, when the workspace is read-only.
+    pub(super) fn render_read_only_banner(&self) -> Option<AnyElement> {
+        if !self.workspace.is_read_only() {
+            return None;
+        }
+        let updated_by = self
+            .workspace
+            .versions()
+            .last_upgrade
+            .as_ref()
+            .map(|upgrade| upgrade.by.as_str());
+        let message: SharedString = read_only_message(updated_by, env!("CARGO_PKG_VERSION")).into();
+        Some(
+            div()
+                .debug_selector(|| "read-only-banner".to_string())
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .px(px(16.))
+                .py(px(10.))
+                .bg(theme::notice_background())
+                .text_color(theme::notice_text())
+                .text_size(px(14.))
+                .child(div().flex_1().child(message))
+                .child(
+                    button("update-atelier", "Update Atelier", true)
+                        .on_click(|_, _, cx| cx.open_url(LATEST_RELEASE_ADDRESS)),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// Whether the workspace refuses every change: what the editor checks
+    /// before an edit the keyboard shortcuts don't cover (typing, the
+    /// mouse).
+    pub(super) fn is_read_only(&self) -> bool {
+        self.workspace.is_read_only()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use atelier_core::{Block, BlockKind, Caret, Workspace};
+    use gpui::TestAppContext;
+
+    use super::*;
+    use crate::commands::COMMANDS;
+    use crate::editor::test_support::{is_drawn, open_editor_on};
+
+    /// A read-only workspace with one page of a few blocks, and the page.
+    fn read_only_workspace() -> (Workspace, atelier_core::DocumentId) {
+        let mut workspace = Workspace::new();
+        let page_id = workspace.create_page("Kept");
+        workspace.edit_page(page_id, |page| {
+            page.blocks = vec![
+                Block::new(BlockKind::Title, "Kept"),
+                Block::new(BlockKind::Paragraph, "First"),
+                Block::new(BlockKind::Quote, "Second"),
+                Block::new(BlockKind::Bulleted, "Third"),
+            ];
+        });
+        (workspace.into_read_only().unwrap(), page_id)
+    }
+
+    #[gpui::test]
+    fn a_read_only_workspace_shows_the_bar(cx: &mut TestAppContext) {
+        let (workspace, page_id) = read_only_workspace();
+        let (_, cx) = open_editor_on(cx, workspace, page_id, Caret::new(1, 0));
+
+        assert!(is_drawn("read-only-banner", cx));
+    }
+
+    #[gpui::test]
+    fn a_writable_workspace_has_no_bar(cx: &mut TestAppContext) {
+        let mut workspace = Workspace::new();
+        let page_id = workspace.create_page("Notes");
+        let (_, cx) = open_editor_on(cx, workspace, page_id, Caret::new(1, 0));
+
+        assert!(!is_drawn("read-only-banner", cx));
+    }
+
+    #[gpui::test]
+    fn typing_and_every_command_that_edits_change_nothing(cx: &mut TestAppContext) {
+        let (workspace, page_id) = read_only_workspace();
+        let (editor, cx) = open_editor_on(cx, workspace, page_id, Caret::new(1, 2));
+        let page_before = editor.read_with(cx, |editor, _| editor.page().clone());
+        let revision_before = editor.read_with(cx, |editor, _| editor.workspace.revision());
+
+        cx.simulate_input("typed");
+        cx.simulate_keystrokes("backspace delete enter tab shift-tab secondary-b secondary-z");
+        // The system's emoji panel can't open in a test window.
+        let commands = COMMANDS
+            .iter()
+            .filter(|command| command.changes_workspace && command.name != "Emoji and symbols");
+        for command in commands {
+            // Straight to the action, as a menu or the palette would: the
+            // editor must still change nothing, and never stop.
+            cx.update(|window, cx| window.dispatch_action((command.action)(), cx));
+            cx.run_until_parked();
+            cx.simulate_keystrokes("escape");
+        }
+
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.workspace.page(page_id), Some(&page_before));
+            assert_eq!(editor.workspace.revision(), revision_before);
+            assert_eq!(editor.workspace.document_count(), 1);
+        });
+    }
+
+    #[gpui::test]
+    fn the_palette_lists_no_command_that_edits(cx: &mut TestAppContext) {
+        let (workspace, page_id) = read_only_workspace();
+        let (editor, cx) = open_editor_on(cx, workspace, page_id, Caret::new(1, 0));
+
+        cx.simulate_keystrokes("secondary-k");
+        cx.simulate_input("cmd");
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+
+        editor.read_with(cx, |editor, _| {
+            let choices = editor.page_palette_choices();
+            assert!(
+                !choices.is_empty(),
+                "the commands that only read are listed"
+            );
+            for choice in choices {
+                if let super::super::page_palette::PaletteChoice::Command(index) = choice {
+                    assert!(
+                        !COMMANDS[index].changes_workspace,
+                        "{}",
+                        COMMANDS[index].name
+                    );
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn the_bar_names_both_versions() {
+        assert_eq!(
+            read_only_message(Some("0.3.0"), "0.2.0"),
+            "This workspace was updated by Atelier 0.3.0. This copy of Atelier (0.2.0) can only read it."
+        );
+    }
+
+    #[test]
+    fn the_bar_still_reads_well_without_the_newer_version() {
+        assert!(
+            read_only_message(None, "0.2.0")
+                .starts_with("This workspace was updated by a newer Atelier.")
+        );
+    }
+}

@@ -225,7 +225,11 @@ impl Editor {
             PalettePurpose::Search if palette.omnisearch.lists_commands => COMMANDS
                 .iter()
                 .enumerate()
-                .filter(|(_, command)| command.in_palette && command.matches(query))
+                .filter(|(_, command)| {
+                    command.in_palette
+                        && command.matches(query)
+                        && !(command.changes_workspace && self.workspace.is_read_only())
+                })
                 .map(|(index, _)| PaletteChoice::Command(index))
                 .collect(),
             PalettePurpose::Search => palette

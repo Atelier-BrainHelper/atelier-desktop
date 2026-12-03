@@ -455,8 +455,9 @@ impl MissingDatabaseScreen {
 
 /// Opens what was just unlocked or restored: the editor, or first the
 /// screen that makes a workspace saved by an older release ready, or the
-/// screen of a workspace a newer Atelier updated. Closes the current
-/// window either way.
+/// screen of a workspace a newer Atelier updated (the editor, read-only,
+/// if this version can still read it). Closes the current window either
+/// way.
 pub(crate) fn open_opened_and_close(
     opened: OpenedWorkspace,
     window: &mut Window,
@@ -468,6 +469,20 @@ pub(crate) fn open_opened_and_close(
             crate::open_upgrade_window(Box::new(pending), cx);
             window.remove_window();
         }
+        // A newer Atelier's workspace this version can still read opens
+        // read-only (ADR 0039).
+        OpenedWorkspace::Newer(mut newer) if newer.can_be_read() => match newer.open_read_only() {
+            Ok(workspace) => open_workspace_and_close(workspace, window, cx),
+            Err(error) => {
+                crate::open_message_window(
+                    "Atelier can't open your workspace",
+                    format!("{} Nothing was changed.", sentence(&error.to_string())),
+                    None,
+                    cx,
+                );
+                window.remove_window();
+            }
+        },
         OpenedWorkspace::Newer(newer) => {
             crate::open_newer_workspace_window(Box::new(newer), cx);
             window.remove_window();

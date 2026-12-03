@@ -18,6 +18,13 @@
 //! - `--simulate-newer-workspace` (builds that aren't official only): the
 //!   screen of a workspace a newer Atelier updated; "Restore" opens the
 //!   workspace as it is. Nothing is changed on disk.
+//! - `--simulate-read-only-workspace` (builds that aren't official only):
+//!   the workspace opens read-only, as when a newer Atelier updated it in
+//!   a way this version can still read (ADR 0039). Nothing is written.
+//!
+//! A workspace a newer Atelier updated opens read-only when this version
+//! can still read it, with a bar saying so; otherwise its own screen
+//! explains (`newer_workspace_screen`).
 //!
 //! Workspaces on disk are encrypted. Their key is kept in the OS keychain,
 //! or, with `--insecure-dev-keys`, in a plain file of the workspace folder:
@@ -101,6 +108,9 @@ pub fn open_from_args() -> Startup {
                 simulation = Some(Simulation::Update(UpdateSimulation::Fails));
             }
             "--simulate-newer-workspace" => simulation = Some(Simulation::NewerWorkspace),
+            "--simulate-read-only-workspace" => {
+                simulation = Some(Simulation::ReadOnlyWorkspace);
+            }
             _ => {}
         }
     }
@@ -124,6 +134,10 @@ pub fn open_from_args() -> Startup {
                     Startup::SimulatedUpdate(workspace, start_page, update)
                 }
                 Simulation::NewerWorkspace => Startup::SimulatedNewer(workspace, start_page),
+                Simulation::ReadOnlyWorkspace => match workspace.into_read_only() {
+                    Ok(workspace) => Startup::Ready(Box::new(workspace), start_page),
+                    Err(error) => Startup::Failed(error.to_string()),
+                },
             }
         }
         (startup, _) => startup,
@@ -137,6 +151,8 @@ enum Simulation {
     Update(UpdateSimulation),
     /// `--simulate-newer-workspace`.
     NewerWorkspace,
+    /// `--simulate-read-only-workspace`.
+    ReadOnlyWorkspace,
 }
 
 /// What `--simulate-update` (it succeeds) or `--simulate-failed-update`
@@ -176,7 +192,27 @@ fn open_folder(folder: &Path, mut vault: Box<dyn KeyVault>) -> Startup {
             Startup::DatabaseMissing(Box::new(missing), vault)
         }
         OpenedFolder::NeedsUpgrade(pending) => Startup::NeedsUpgrade(Box::new(pending)),
-        OpenedFolder::Newer(newer) => Startup::Newer(Box::new(newer)),
+        OpenedFolder::Newer(newer) => open_newer(newer),
+    }
+}
+
+/// A workspace a newer Atelier updated: opened read-only when this
+/// version can still read it, otherwise its screen.
+fn open_newer(mut newer: NewerWorkspace) -> Startup {
+    if !newer.can_be_read() {
+        return Startup::Newer(Box::new(newer));
+    }
+    log::info!(
+        "the workspace was updated by Atelier {}: opened read-only",
+        newer.written_by().unwrap_or("?")
+    );
+    match newer
+        .open_read_only()
+        .map_err(|error| error.to_string())
+        .and_then(ready_to_show)
+    {
+        Ok((workspace, start_page)) => Startup::Ready(Box::new(workspace), start_page),
+        Err(message) => Startup::Failed(message),
     }
 }
 
@@ -184,7 +220,8 @@ fn open_folder(folder: &Path, mut vault: Box<dyn KeyVault>) -> Startup {
 /// welcome pages (saved at once). Returns it with the page to show first,
 /// the first top-level page.
 pub fn ready_to_show(mut workspace: Workspace) -> Result<(Workspace, DocumentId), String> {
-    if workspace.document_count() == 0 {
+    // A read-only workspace takes nothing, not even the welcome pages.
+    if workspace.document_count() == 0 && !workspace.is_read_only() {
         sample::fill_welcome(&mut workspace);
         workspace
             .save_changes()

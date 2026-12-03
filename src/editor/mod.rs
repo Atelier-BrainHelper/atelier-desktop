@@ -26,6 +26,8 @@
 //!   forward buttons;
 //! - `block_menu`: the menu of a ⋮⋮ click or a right-click on a block;
 //! - `notice`: the bar that shows errors (a page that can't be opened…);
+//! - `read_only_banner`: the bar of a read-only workspace (a newer
+//!   Atelier's, ADR 0039), whose edits are all refused;
 //! - `notification_card`: a card in the corner that tells about something
 //!   new ("Atelier was updated", with "What's new");
 //! - `text_styles`: Cmd+B, Cmd+I, Cmd+U, Cmd+Shift+S and Cmd+E on text;
@@ -111,6 +113,7 @@ mod page_cover;
 mod page_menu;
 mod page_palette;
 mod property_menu;
+mod read_only_banner;
 mod row_selection;
 mod settings;
 mod shortcuts_screen;
@@ -1082,7 +1085,16 @@ impl Editor {
 
     /// Changes the open page through the workspace, which then updates its
     /// index (titles and sub-pages shown in the sidebar and page blocks).
+    ///
+    /// A read-only workspace refuses the change: `edit` then runs on a
+    /// copy of the page, thrown away, so a way to edit the editor doesn't
+    /// block yet changes nothing instead of stopping the app.
     fn edit_page<R>(&mut self, edit: impl FnOnce(&mut Page) -> R) -> R {
+        if self.is_read_only() {
+            log::warn!("an edit reached a read-only workspace: ignored");
+            let mut thrown_away = self.page().clone();
+            return edit(&mut thrown_away);
+        }
         self.workspace
             .edit_page(self.shown_page, edit)
             .expect("the open page belongs to the workspace")
@@ -1472,6 +1484,9 @@ impl Editor {
         if self.field_key(FieldKey::Backspace, cx) {
             return;
         }
+        if self.is_read_only() {
+            return;
+        }
         if self.trash_page_of_open_menu(cx) || self.trash_sidebar_page(cx) {
             return;
         }
@@ -1491,6 +1506,9 @@ impl Editor {
         if self.field_key(FieldKey::DeleteWordBackward, cx) {
             return;
         }
+        if self.is_read_only() {
+            return;
+        }
         if self.delete_selected_blocks(cx) {
             return;
         }
@@ -1506,6 +1524,9 @@ impl Editor {
         if self.field_key(FieldKey::DeleteToStart, cx) {
             return;
         }
+        if self.is_read_only() {
+            return;
+        }
         if self.delete_selected_blocks(cx) {
             return;
         }
@@ -1514,6 +1535,9 @@ impl Editor {
 
     fn delete(&mut self, _: &Delete, _: &mut Window, cx: &mut Context<Self>) {
         if self.field_key(FieldKey::Delete, cx) {
+            return;
+        }
+        if self.is_read_only() {
             return;
         }
         if self.trash_page_of_open_menu(cx) || self.trash_sidebar_page(cx) {
@@ -1533,6 +1557,9 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         if self.field_key(FieldKey::DeleteWordForward, cx) {
+            return;
+        }
+        if self.is_read_only() {
             return;
         }
         if self.delete_selected_blocks(cx) {
@@ -1614,6 +1641,9 @@ impl Editor {
         if self.block_menu.is_none() && self.enter_page_from_sidebar(cx) {
             return;
         }
+        if self.is_read_only() {
+            return;
+        }
         if self.slash_menu.is_some() {
             return self.confirm_slash_menu(None, cx);
         }
@@ -1648,6 +1678,9 @@ impl Editor {
             || self.sidebar_keyboard_page.is_some();
         if enter_does_it {
             return self.enter(&Enter, window, cx);
+        }
+        if self.is_read_only() {
+            return;
         }
         let caret_block = self.caret.block;
         if !self.page().blocks[caret_block].kind.holds_line_breaks() {
@@ -1726,6 +1759,10 @@ impl Editor {
         if self.has_focused_field() {
             return self.field_cut(cx);
         }
+        // A read-only workspace keeps what is cut: it is only copied.
+        if self.is_read_only() {
+            return self.copy(&Copy, window, cx);
+        }
         if self.copy_selected_blocks(cx) {
             self.delete_selected_blocks(cx);
             return;
@@ -1740,6 +1777,9 @@ impl Editor {
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
         if self.has_focused_field() {
             return self.field_paste(cx);
+        }
+        if self.is_read_only() {
+            return;
         }
         self.paste_clipboard(cx);
     }
@@ -1836,6 +1876,9 @@ impl Editor {
             || self.has_focused_field()
             || self.indent_selected_blocks(false, cx)
         {
+            return;
+        }
+        if self.is_read_only() {
             return;
         }
         // In a code block, Tab types four spaces (the core's rule).
@@ -3988,8 +4031,12 @@ impl EntityInputHandler for Editor {
             return self.field_replace_text(range, new_text, false, cx);
         }
         // Typing does nothing while blocks are selected, while a
-        // confirmation waits, or on a whiteboard (outside its title).
-        if self.block_selection.is_some() || self.confirmation.is_some() || self.shows_whiteboard()
+        // confirmation waits, on a whiteboard (outside its title), or in a
+        // read-only workspace.
+        if self.block_selection.is_some()
+            || self.confirmation.is_some()
+            || self.shows_whiteboard()
+            || self.is_read_only()
         {
             return;
         }
@@ -4011,7 +4058,7 @@ impl EntityInputHandler for Editor {
             let range = range_utf16.map(|utf16_range| self.field_range_from_utf16(&utf16_range));
             return self.field_replace_text(range, new_text, true, cx);
         }
-        if self.block_selection.is_some() || self.shows_whiteboard() {
+        if self.block_selection.is_some() || self.shows_whiteboard() || self.is_read_only() {
             return;
         }
         if !self.page().blocks[self.caret.block].kind.has_text() {
@@ -4437,6 +4484,7 @@ impl Render for Editor {
                             .flex()
                             .flex_col()
                             .child(self.render_top_bar(window, cx))
+                            .children(self.render_read_only_banner())
                             .children(self.render_notice(cx))
                             .children(self.render_trash_bar(cx)),
                     )
@@ -4463,6 +4511,7 @@ impl Render for Editor {
                     .flex()
                     .flex_col()
                     .child(self.render_top_bar(window, cx))
+                    .children(self.render_read_only_banner())
                     .children(self.render_notice(cx))
                     .children(self.render_trash_bar(cx))
                     .child(
