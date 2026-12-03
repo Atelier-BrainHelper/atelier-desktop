@@ -305,13 +305,14 @@ impl Editor {
 }
 
 /// "2026-11-29 14:30 · 12.4 MB", or "… · before restore", or "… · before
-/// upgrade".
+/// updating Atelier" (the copy made before a new version changed the
+/// workspace: the user's word is "update", never "upgrade" or "layout").
 pub(super) fn backup_label(backup: &BackupFile) -> String {
     let size = backup.size() as f64 / 1_000_000.0;
     let kind = match backup.kind() {
         BackupKind::Regular => String::new(),
         BackupKind::BeforeRestore => " · before restore".to_string(),
-        BackupKind::BeforeUpgrade { .. } => " · before upgrade".to_string(),
+        BackupKind::BeforeUpgrade { .. } => " · before updating Atelier".to_string(),
     };
     format!("{} · {size:.1} MB{kind}", backup.made_at_text())
 }
@@ -323,6 +324,23 @@ mod tests {
 
     use super::*;
     use crate::editor::test_support::open_editor_on;
+
+    #[test]
+    fn the_backup_before_an_update_is_labelled_in_the_users_words() {
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(
+            folder
+                .path()
+                .join("Atelier 2026-12-14 09-30-12 before upgrade from layout 11.atelierbackup"),
+            b"",
+        )
+        .unwrap();
+        let backups = BackupFolder::new(folder.path());
+        let listed = backups.list().unwrap();
+        let label = backup_label(&listed[0]);
+        assert!(label.ends_with(" · before updating Atelier"), "{label}");
+        assert!(!label.contains("upgrade") && !label.contains("layout"));
+    }
 
     /// A workspace saved in a file, so it can be backed up.
     fn workspace_in(folder: &std::path::Path) -> (Workspace, atelier_core::DocumentId) {

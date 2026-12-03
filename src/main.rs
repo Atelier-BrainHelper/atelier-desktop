@@ -9,6 +9,7 @@
 //! - [`theme`]: colors and typography (design tokens);
 //! - [`startup`]: which workspace opens at launch, and where it is saved;
 //! - [`key_screens`]: the recovery phrase to keep, or to type;
+//! - [`last_version`]: which version last ran here, to tell about an update;
 //! - [`upgrade_screen`]: a workspace saved by an older release made ready;
 //! - [`sample`]: the welcome pages, and big generated workspaces;
 //! - [`perf`]: timings printed with `--timings`;
@@ -27,6 +28,7 @@ mod fonts;
 mod haptics;
 mod icon_search;
 mod key_screens;
+mod last_version;
 mod navigation;
 mod page_icons;
 mod perf;
@@ -176,6 +178,9 @@ fn open_editor_window(workspace: Workspace, start_page: DocumentId, cx: &mut App
                     if app_log::crashed_last_time() {
                         editor.report_previous_crash();
                     }
+                    if let Some(previous_version) = updated_from() {
+                        editor.announce_update(&previous_version, cx);
+                    }
                     // Without a home folder, the app only keeps its default look.
                     if let Ok(preferences_file) = preferences::PreferencesFile::in_app_data_folder()
                     {
@@ -198,6 +203,13 @@ fn open_editor_window(workspace: Workspace, start_page: DocumentId, cx: &mut App
             cx.activate(true);
         })
         .expect("the main window closed during startup");
+}
+
+/// The version that ran on this device before this one, if Atelier was
+/// updated since (read once: the next launch says nothing).
+fn updated_from() -> Option<String> {
+    let file = last_version::LastVersionFile::in_app_data_folder().ok()?;
+    file.record_launch(env!("CARGO_PKG_VERSION"))
 }
 
 /// Opens a small window (the recovery phrase screens, messages) with the

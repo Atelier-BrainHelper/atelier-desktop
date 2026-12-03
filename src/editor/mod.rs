@@ -26,6 +26,8 @@
 //!   forward buttons;
 //! - `block_menu`: the menu of a ⋮⋮ click or a right-click on a block;
 //! - `notice`: the bar that shows errors (a page that can't be opened…);
+//! - `notification_card`: a card in the corner that tells about something
+//!   new ("Atelier was updated", with "What's new");
 //! - `text_styles`: Cmd+B, Cmd+I, Cmd+U, Cmd+Shift+S and Cmd+E on text;
 //! - `link_editor`: web links (Cmd+K, pasting an address, Cmd+click);
 //! - `page_palette`: the search of pages (Cmd+K) and "Move to";
@@ -103,6 +105,7 @@ mod mentions;
 mod menu;
 mod navigation_gestures;
 mod notice;
+mod notification_card;
 mod omnisearch;
 mod page_cover;
 mod page_menu;
@@ -554,6 +557,8 @@ pub struct Editor {
     today: CalendarDate,
     /// The message of the notice bar (an error), if any.
     notice: Option<SharedString>,
+    /// The notification card shown in the window's corner, if any.
+    notification_card: Option<notification_card::NotificationCard>,
     /// Whether the trash panel (from the bottom of the sidebar) is open.
     trash_panel_open: bool,
     /// A deletion for good waiting for the user's yes, if any.
@@ -822,6 +827,7 @@ impl Editor {
             preferences_file: None,
             today: CalendarDate::today(),
             notice: None,
+            notification_card: None,
             trash_panel_open: false,
             confirmation: None,
             import: None,
@@ -4473,6 +4479,7 @@ impl Render for Editor {
             .children(self.render_import_report(cx))
             .children(self.render_export_dialog(cx))
             .children(self.render_shortcuts_list(cx))
+            .children(self.render_notification_card(cx))
             .children(self.render_confirmation(window_corners, cx));
         window_frame::frame(content, window)
     }

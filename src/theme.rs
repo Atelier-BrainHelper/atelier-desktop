@@ -934,6 +934,13 @@ pub const TEXT_MENU_HEIGHT: f32 = 2. * TEXT_MENU_PADDING
     + TEXT_MENU_GRID_ROW_GAP;
 /// How long a menu takes to fade in when it opens.
 pub const MENU_FADE_IN_MS: u64 = 120;
+/// How long a notification card stays before it goes by itself, if the
+/// pointer never came on it.
+pub const NOTIFICATION_CARD_SHOWN_FOR_MS: u64 = 30_000;
+/// Space between a notification card and the window's bottom-right corner.
+pub const NOTIFICATION_CARD_MARGIN: f32 = 20.;
+/// The width of a notification card; a longer text wraps.
+pub const NOTIFICATION_CARD_WIDTH: f32 = 300.;
 /// Space kept between a menu and the window's edges.
 pub const MENU_WINDOW_MARGIN: f32 = 8.;
 /// How visible a button is when it can't be used yet. Not in the Figma
