@@ -4,7 +4,8 @@
 //! - By default, the user's workspace, in the app's data folder:
 //!   `~/Library/Application Support/Atelier/workspaces/<id>/` on macOS. The
 //!   first launch creates it with the welcome pages; the next ones open it
-//!   again, with everything written since.
+//!   again, with everything written since. Only an official build uses
+//!   that folder; every other build uses "Atelier Dev" (`OFFICIAL_BUILD`).
 //! - `--workspace <folder>`: the workspace in that folder (created if
 //!   needed). Useful to try things without touching one's real notes.
 //! - `--stress`, `--bench <n>` and `--stress-databases [n]` (see
@@ -203,17 +204,40 @@ fn default_workspace_folder() -> Result<PathBuf, String> {
     Ok(workspaces.join(DocumentId::new().0.to_string()))
 }
 
-/// Where each OS expects an app to keep its data.
+/// Whether this is an official build: one made by the release workflow
+/// (`.github/workflows/release.yml`), which sets `ATELIER_OFFICIAL_BUILD`
+/// when it compiles the app. Every other build (`cargo run`,
+/// `scripts/run.sh`, a disk image made on a laptop, the tests) is not, and
+/// keeps its data in a folder of its own, so it can never change the
+/// workspace of the installed app (ADR 0039 in the docs repository).
+pub(crate) const OFFICIAL_BUILD: bool = option_env!("ATELIER_OFFICIAL_BUILD").is_some();
+
+/// Where this build keeps its data (workspaces, backups, preferences): the
+/// folder each OS expects, named "Atelier" for an official build and
+/// "Atelier Dev" for every other one.
 pub(crate) fn app_data_folder() -> Result<PathBuf, String> {
-    let environment = |name: &str| std::env::var_os(name).map(PathBuf::from);
+    data_folder(OFFICIAL_BUILD, |name| {
+        std::env::var_os(name).map(PathBuf::from)
+    })
+}
+
+/// The data folder of an official build or not, read from `environment`
+/// (the process's variables, or fake ones in the tests).
+fn data_folder(
+    official: bool,
+    environment: impl Fn(&str) -> Option<PathBuf>,
+) -> Result<PathBuf, String> {
     let folder = if cfg!(target_os = "macos") {
-        environment("HOME").map(|home| home.join("Library/Application Support/Atelier"))
+        let name = if official { "Atelier" } else { "Atelier Dev" };
+        environment("HOME").map(|home| home.join("Library/Application Support").join(name))
     } else if cfg!(target_os = "windows") {
-        environment("APPDATA").map(|app_data| app_data.join("Atelier"))
+        let name = if official { "Atelier" } else { "Atelier Dev" };
+        environment("APPDATA").map(|app_data| app_data.join(name))
     } else {
+        let name = if official { "atelier" } else { "atelier-dev" };
         environment("XDG_DATA_HOME")
             .or_else(|| environment("HOME").map(|home| home.join(".local/share")))
-            .map(|data| data.join("atelier"))
+            .map(|data| data.join(name))
     };
     folder.ok_or_else(|| "the home folder could not be found".to_string())
 }
@@ -221,6 +245,78 @@ pub(crate) fn app_data_folder() -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A fake environment where only `HOME` is set.
+    fn home_only(name: &str) -> Option<PathBuf> {
+        (name == "HOME").then(|| PathBuf::from("/home/someone"))
+    }
+
+    #[test]
+    fn the_tests_are_not_an_official_build() {
+        // Guards the real data folder: `cargo test` must never write there.
+        const { assert!(!OFFICIAL_BUILD) };
+    }
+
+    #[test]
+    fn a_build_that_is_not_official_keeps_its_data_apart() {
+        let folder = data_folder(false, home_only).unwrap();
+        let name = folder.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(
+            name == "Atelier Dev" || name == "atelier-dev",
+            "unexpected folder {folder:?}"
+        );
+        assert_eq!(
+            folder.parent(),
+            data_folder(true, home_only).unwrap().parent(),
+            "both live where the OS expects app data"
+        );
+    }
+
+    #[test]
+    fn an_official_build_uses_the_atelier_folder() {
+        let folder = data_folder(true, home_only).unwrap();
+        let name = folder.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(
+            name == "Atelier" || name == "atelier",
+            "unexpected folder {folder:?}"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn on_macos_the_data_folder_is_in_application_support() {
+        assert_eq!(
+            data_folder(false, home_only).unwrap(),
+            PathBuf::from("/home/someone/Library/Application Support/Atelier Dev")
+        );
+        assert_eq!(
+            data_folder(true, home_only).unwrap(),
+            PathBuf::from("/home/someone/Library/Application Support/Atelier")
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn on_linux_the_data_folder_follows_xdg_data_home() {
+        let environment = |name: &str| match name {
+            "XDG_DATA_HOME" => Some(PathBuf::from("/data")),
+            "HOME" => Some(PathBuf::from("/home/someone")),
+            _ => None,
+        };
+        assert_eq!(
+            data_folder(false, environment).unwrap(),
+            PathBuf::from("/data/atelier-dev")
+        );
+        assert_eq!(
+            data_folder(true, home_only).unwrap(),
+            PathBuf::from("/home/someone/.local/share/atelier")
+        );
+    }
+
+    #[test]
+    fn without_a_home_folder_there_is_no_data_folder() {
+        assert!(data_folder(false, |_| None).is_err());
+    }
 
     #[test]
     fn the_app_starts_on_the_first_page_that_can_be_read() {

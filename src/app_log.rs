@@ -3,7 +3,8 @@
 //!
 //! - **Where**: `~/Library/Logs/Atelier/atelier.log` on macOS (where the
 //!   Console app finds it), `$XDG_STATE_HOME/atelier/atelier.log` (or
-//!   `~/.local/state/atelier/atelier.log`) elsewhere.
+//!   `~/.local/state/atelier/atelier.log`) elsewhere; "Atelier Dev" and
+//!   `atelier-dev` for a build that isn't official.
 //! - **How much**: past [`MAX_LOG_BYTES`] at launch, the file becomes
 //!   `atelier.old.log` (replacing the older one) and a new one starts: at
 //!   most two files.
@@ -44,16 +45,21 @@ static LOG_PATH: OnceLock<PathBuf> = OnceLock::new();
 static CRASHED_LAST_TIME: AtomicBool = AtomicBool::new(false);
 
 /// The folder of the log on this system, `None` without a home folder.
+/// Like the data folder, a build that isn't official logs apart ("Atelier
+/// Dev"), so its crashes never make the installed app say it crashed.
 pub fn log_folder() -> Option<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
+    let official = crate::startup::OFFICIAL_BUILD;
     if cfg!(target_os = "macos") {
-        return home.map(|home| home.join("Library/Logs/Atelier"));
+        let name = if official { "Atelier" } else { "Atelier Dev" };
+        return home.map(|home| home.join("Library/Logs").join(name));
     }
+    let name = if official { "atelier" } else { "atelier-dev" };
     std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .filter(|state| state.is_absolute())
         .or_else(|| home.map(|home| home.join(".local/state")))
-        .map(|state| state.join("atelier"))
+        .map(|state| state.join(name))
 }
 
 /// Starts the log in `folder`: sets the file aside if it is too large,

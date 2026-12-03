@@ -88,12 +88,16 @@ jobs:
         if: runner.os == 'macOS'
         env:
           TAG: ${{ github.ref_name }}
+          # Only this workflow makes official builds: they keep their data
+          # in "Atelier"; every other build uses "Atelier Dev" (ADR 0039).
+          ATELIER_OFFICIAL_BUILD: "1"
         run: atelier-desktop/scripts/bundle-macos.sh "${TAG#v}"
 
       - name: Build the Linux AppImage
         if: runner.os == 'Linux'
         env:
           TAG: ${{ github.ref_name }}
+          ATELIER_OFFICIAL_BUILD: "1"
         run: atelier-desktop/scripts/bundle-linux.sh "${TAG#v}"
 
       - name: Keep the result

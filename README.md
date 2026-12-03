@@ -185,10 +185,16 @@ On Linux it runs the app without signing.
 
 Without `--workspace`, the app uses the first workspace of its data folder:
 
-| System | Folder |
-|---|---|
-| macOS | `~/Library/Application Support/Atelier/workspaces/<id>/` |
-| Linux | `$XDG_DATA_HOME/atelier/workspaces/<id>/`, usually `~/.local/share/atelier/workspaces/<id>/` |
+| System | Official build (a release) | Every other build (`cargo run`, `scripts/run.sh`, tests) |
+|---|---|---|
+| macOS | `~/Library/Application Support/Atelier/workspaces/<id>/` | `~/Library/Application Support/Atelier Dev/workspaces/<id>/` |
+| Linux | `$XDG_DATA_HOME/atelier/workspaces/<id>/`, usually `~/.local/share/atelier/workspaces/<id>/` | the same, in `atelier-dev` |
+
+Only the release workflow makes official builds (it sets
+`ATELIER_OFFICIAL_BUILD` at compile time), so nothing built from this
+folder touches the notes of the installed app. To try a build on real
+notes, copy the workspace folder and open the copy with `--workspace`;
+the key is found in the keychain, which both share.
 
 A workspace folder holds `workspace.db` (the pages, encrypted with
 SQLCipher), `keys` (the workspace key, locked by the recovery phrase) and
@@ -201,7 +207,8 @@ there.
 data folder (daily, kept 7 days, 4 weeks and 6 months; "Back up now" and
 restoring are in Settings). **The log** is
 `~/Library/Logs/Atelier/atelier.log` on macOS,
-`~/.local/state/atelier/atelier.log` on Linux: it never holds the
+`~/.local/state/atelier/atelier.log` on Linux (`Atelier Dev` and
+`atelier-dev` for a build that isn't official): it never holds the
 content of pages.
 
 **Starting over** (a workspace from an older prototype can't be opened, see
