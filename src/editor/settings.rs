@@ -229,6 +229,7 @@ impl Editor {
                 .child(self.render_shortcuts_row(cx))
                 .child(self.render_export_row(cx))
                 .children(self.render_backups_rows(cx))
+                .children(self.render_updates_rows(cx))
                 .child(self.render_about_row()),
         )
     }
@@ -563,7 +564,7 @@ fn about_lines(
     (app_line, workspace_lines)
 }
 
-fn settings_button(
+pub(super) fn settings_button(
     id: impl Into<gpui::ElementId>,
     label: &'static str,
 ) -> gpui::Stateful<gpui::Div> {

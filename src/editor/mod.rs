@@ -127,6 +127,7 @@ mod text_menu;
 mod text_styles;
 mod tooltip;
 mod trash;
+mod updates_settings;
 mod view_cache;
 mod view_filters;
 mod view_menu;
@@ -770,6 +771,10 @@ impl Editor {
             async {}
         })
         .detach();
+        // Settings shows what the updater does as it happens.
+        if let Some(updater) = crate::updates::Updater::global(cx) {
+            cx.observe(&updater, |_, _, cx| cx.notify()).detach();
+        }
         Self {
             workspace,
             history: NavigationHistory::new(start_page),
