@@ -79,7 +79,8 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         self.sidebar_press_dragged = false;
-        if event.modifiers.modified() {
+        // The tree's order is the workspace's: it stays put when read-only.
+        if event.modifiers.modified() || self.is_read_only() {
             return;
         }
         self.sidebar_drag = Some(SidebarDrag {

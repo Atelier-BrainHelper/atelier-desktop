@@ -58,6 +58,10 @@ impl Editor {
         let Some(menu) = self.page_menu else {
             return false;
         };
+        // The menu shows no "Move to Bin" then: Delete only closes it.
+        if self.is_read_only() {
+            return self.close_page_menu(cx);
+        }
         self.move_page_to_trash(menu.page, cx);
         true
     }
@@ -187,6 +191,7 @@ impl Editor {
         let move_to = self.with_menu_hover(move_to, ("page-menu", 3), cx);
         let move_to_bin = self.with_menu_hover(move_to_bin, ("page-menu", 4), cx);
 
+        let read_only = self.is_read_only();
         let panel = menu::panel("page-menu")
             .debug_selector(|| "page-menu".to_string())
             .child(self.popover_layers())
@@ -197,14 +202,20 @@ impl Editor {
             .child(
                 menu::group()
                     .child(copy)
-                    .child(duplicate)
-                    .child(rename)
-                    .child(move_to)
-                    .child(import_here)
+                    .when(!read_only, |group| {
+                        group
+                            .child(duplicate)
+                            .child(rename)
+                            .child(move_to)
+                            .child(import_here)
+                    })
                     .child(export),
             )
-            .child(menu::separator())
-            .child(menu::group().child(move_to_bin));
+            .when(!read_only, |panel| {
+                panel
+                    .child(menu::separator())
+                    .child(menu::group().child(move_to_bin))
+            });
         Some(menu::at_position(position, menu::fade_in("page-menu-fade", panel)).into_any_element())
     }
 }

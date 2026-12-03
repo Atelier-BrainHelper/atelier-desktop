@@ -527,14 +527,16 @@ impl Editor {
                     .flex()
                     .items_center()
                     .gap(px(12.))
-                    .child(
-                        sidebar_icon_button("new-page", "icons/square-pen.svg", 18.)
-                            .tooltip(tooltip::plain("New page"))
-                            .on_click(cx.listener(|editor, _, window, cx| {
-                                window.focus(&editor.focus_handle, cx);
-                                editor.create_top_level_page(cx);
-                            })),
-                    )
+                    .when(!self.is_read_only(), |footer| {
+                        footer.child(
+                            sidebar_icon_button("new-page", "icons/square-pen.svg", 18.)
+                                .tooltip(tooltip::plain("New page"))
+                                .on_click(cx.listener(|editor, _, window, cx| {
+                                    window.focus(&editor.focus_handle, cx);
+                                    editor.create_top_level_page(cx);
+                                })),
+                        )
+                    })
                     .child(self.render_settings_entry(cx))
                     .child(div().flex_1())
                     .child(

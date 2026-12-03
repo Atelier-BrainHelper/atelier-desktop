@@ -254,6 +254,11 @@ impl Editor {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        // Every button formats the text: none applies to a read-only
+        // workspace.
+        if self.is_read_only() {
+            return None;
+        }
         let (block_index, selected_range) = self.text_menu_target()?;
         let selection = (block_index, selected_range.clone());
         let measure = self.measure_selection(selection.clone());

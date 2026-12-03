@@ -3015,13 +3015,16 @@ impl Editor {
                     .group(DRAG_HANDLE_GROUP)
                     // Image files dropped on a block go below it (the
                     // title's area makes them the cover instead).
-                    .when(item_index > 0 && item_index < block_count, |column| {
-                        column.on_drop(cx.listener(
-                            move |editor, paths: &gpui::ExternalPaths, _, cx| {
-                                editor.drop_files(item_index, paths, cx);
-                            },
-                        ))
-                    })
+                    .when(
+                        item_index > 0 && item_index < block_count && !self.is_read_only(),
+                        |column| {
+                            column.on_drop(cx.listener(
+                                move |editor, paths: &gpui::ExternalPaths, _, cx| {
+                                    editor.drop_files(item_index, paths, cx);
+                                },
+                            ))
+                        },
+                    )
                     .w(px(theme::PAGE_WIDTH))
                     .max_w_full()
                     .px(px(theme::PAGE_SIDE_PADDING))

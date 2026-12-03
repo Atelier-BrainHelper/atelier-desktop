@@ -24,6 +24,9 @@ impl Editor {
 
     /// Turns the name into a text field, its whole text selected.
     pub(super) fn start_renaming_workspace(&mut self, cx: &mut Context<Self>) {
+        if self.is_read_only() {
+            return;
+        }
         self.close_fields(cx);
         let current_name = self.displayed_workspace_name().to_string();
         self.workspace_name_field = Some(TextField::all_selected(current_name));

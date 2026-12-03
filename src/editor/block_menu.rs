@@ -405,14 +405,16 @@ impl Editor {
     }
 
     /// Opens the block menu for the selected blocks; closing it puts the
-    /// text cursor back at `return_to`, when given.
+    /// text cursor back at `return_to`, when given. A read-only workspace
+    /// has no block menu: every line but "Copy" changes the page, and
+    /// Cmd+C still copies.
     fn open_block_menu_returning(
         &mut self,
         anchor: BlockMenuAnchor,
         return_to: Option<TextPlace>,
         cx: &mut Context<Self>,
     ) {
-        if self.selected_group().is_none() {
+        if self.selected_group().is_none() || self.is_read_only() {
             return;
         }
         self.close_fields(cx);

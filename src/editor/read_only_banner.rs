@@ -72,12 +72,12 @@ impl Editor {
 
 #[cfg(test)]
 mod tests {
-    use atelier_core::{Block, BlockKind, Caret, Workspace};
-    use gpui::TestAppContext;
+    use atelier_core::{Block, BlockKind, CanvasPoint, Caret, DocumentId, DocumentKind, Workspace};
+    use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext};
 
     use super::*;
     use crate::commands::COMMANDS;
-    use crate::editor::test_support::{is_drawn, open_editor_on};
+    use crate::editor::test_support::{is_drawn, open_editor_on, point_in_block};
 
     /// A read-only workspace with one page of a few blocks, and the page.
     fn read_only_workspace() -> (Workspace, atelier_core::DocumentId) {
@@ -165,6 +165,126 @@ mod tests {
                 }
             }
         });
+    }
+
+    /// The documents of [`sample_workspace`].
+    #[derive(Clone, Copy)]
+    struct Sample {
+        notes: DocumentId,
+    }
+
+    /// "Notes" (a page of two paragraphs, with neither icon nor cover),
+    /// "Books" (a database of one row), "Board" (a whiteboard of one card)
+    /// and "Old" in the Bin: something for every control that edits.
+    fn sample_workspace() -> (Workspace, Sample) {
+        let mut workspace = Workspace::new();
+        let notes = workspace.create_page("Notes");
+        workspace.edit_page(notes, |page| {
+            page.blocks = vec![
+                Block::new(BlockKind::Title, "Notes"),
+                Block::new(BlockKind::Paragraph, "First"),
+                Block::new(BlockKind::Paragraph, "Second"),
+            ];
+        });
+        let books = workspace.create_database("Books");
+        workspace.add_database_row(books, "Dune").unwrap();
+        let board = workspace.create_whiteboard("Board");
+        workspace
+            .create_on_whiteboard(board, DocumentKind::Page, "Kyoto", CanvasPoint::default())
+            .unwrap();
+        let old = workspace.create_page("Old");
+        workspace.move_to_trash(old).unwrap();
+        (workspace, Sample { notes })
+    }
+
+    /// Opens the sample workspace (made read-only when `read_only`), lets
+    /// `show` reach the controls, and returns which of `selectors` are
+    /// drawn.
+    fn drawn_controls(
+        cx: &mut TestAppContext,
+        read_only: bool,
+        selectors: &[&'static str],
+        show: impl Fn(&Entity<Editor>, &mut VisualTestContext, Sample),
+    ) -> Vec<&'static str> {
+        let (workspace, sample) = sample_workspace();
+        let workspace = if read_only {
+            workspace.into_read_only().unwrap()
+        } else {
+            workspace
+        };
+        let (editor, cx) = open_editor_on(cx, workspace, sample.notes, Caret::new(1, 0));
+        show(&editor, cx, sample);
+        selectors
+            .iter()
+            .copied()
+            .filter(|selector| is_drawn(selector, cx))
+            .collect()
+    }
+
+    /// Checks that every one of `selectors` is drawn in a workspace that
+    /// can be changed (so the test looks at the right places), and none in
+    /// a read-only one.
+    fn assert_hidden_when_read_only(
+        cx: &mut TestAppContext,
+        selectors: &[&'static str],
+        show: impl Fn(&Entity<Editor>, &mut VisualTestContext, Sample) + Copy,
+    ) {
+        assert_eq!(drawn_controls(cx, false, selectors, show), selectors);
+        assert_eq!(
+            drawn_controls(cx, true, selectors, show),
+            Vec::<&str>::new()
+        );
+    }
+
+    fn right_click(selector: &'static str, cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        let bounds = cx.debug_bounds(selector).expect("drawn");
+        cx.simulate_mouse_down(bounds.center(), MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(bounds.center(), MouseButton::Right, Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_read_only_page_has_no_handles_nor_icon_and_cover_buttons(cx: &mut TestAppContext) {
+        assert_hidden_when_read_only(
+            cx,
+            &[
+                "drag-handle-1",
+                "add-page-icon",
+                "add-page-cover",
+                "new-page",
+            ],
+            |_, _, _| {},
+        );
+    }
+
+    #[gpui::test]
+    fn a_read_only_block_has_no_menu(cx: &mut TestAppContext) {
+        assert_hidden_when_read_only(cx, &["block-menu"], |editor, cx, _| {
+            let position = point_in_block(editor, 1, 2., cx);
+            cx.simulate_mouse_down(position, MouseButton::Right, Modifiers::none());
+            cx.simulate_mouse_up(position, MouseButton::Right, Modifiers::none());
+        });
+    }
+
+    #[gpui::test]
+    fn the_page_menu_of_a_read_only_workspace_only_copies_and_exports(cx: &mut TestAppContext) {
+        let show = |_: &Entity<Editor>, cx: &mut VisualTestContext, _| {
+            right_click("sidebar-row-0", cx);
+        };
+        assert_hidden_when_read_only(
+            cx,
+            &[
+                "page-menu-duplicate",
+                "page-menu-rename",
+                "page-menu-move-to",
+                "page-menu-import",
+                "move-to-trash",
+            ],
+            show,
+        );
+        let kept = ["page-menu-copy", "page-menu-export"];
+        assert_eq!(drawn_controls(cx, true, &kept, show), kept);
     }
 
     #[test]

@@ -120,6 +120,9 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.is_read_only() {
+            return;
+        }
         window.focus(&self.focus_handle, cx);
         let already_selected = self
             .selected_group()
@@ -368,9 +371,11 @@ impl Editor {
     }
 
     /// Whether a block has a drag handle: every block of an ordinary page
-    /// but the title (a database page holds only its title).
+    /// but the title (a database page holds only its title), unless the
+    /// workspace can only be read.
     pub(super) fn has_drag_handle(&self, block_index: usize) -> bool {
-        block_index > 0
+        !self.is_read_only()
+            && block_index > 0
             && !self.page().is_database()
             && self.page().blocks[block_index].kind != BlockKind::Title
     }
