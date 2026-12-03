@@ -322,8 +322,10 @@ pub const SCROLL_FADE_HEIGHT: f32 = 28.;
 pub const SCROLL_FADE_RAMP: f32 = 24.;
 /// How many bands draw that fade (GPUI's gradients have two stops).
 pub const SCROLL_FADE_BANDS: usize = 7;
-/// Diameter of a dot of the app's background.
-pub const BACKGROUND_DOT_DIAMETER: f32 = 1.7;
+/// Diameter of a dot of the app's background, and of a whiteboard. Drawn
+/// at a whole number of device pixels (4 on a Retina screen, 2 otherwise),
+/// so every dot looks the same.
+pub const BACKGROUND_DOT_DIAMETER: f32 = 2.;
 
 /// The paper's tint, over the softened content under it.
 pub fn paper_tint(paper_color: PaperColor) -> Hsla {
@@ -1060,9 +1062,14 @@ pub fn metrics(kind: BlockKind) -> BlockMetrics {
 // and dots ([`DOT_PITCH`], [`background_dot`]), the dots following the
 // board's zoom.
 
-/// The dots never come closer than this on screen, in pixels: zoomed out,
-/// every other dot goes.
-pub const WHITEBOARD_MIN_DOT_SPACING: f32 = 9.;
+/// The board's dots stay between this spacing on screen, in pixels, and
+/// twice it, whatever the zoom: zooming out, every other dot fades away;
+/// zooming in, new dots fade in between. The screen keeps about the same
+/// number of dots.
+pub const WHITEBOARD_MIN_DOT_SPACING: f32 = 12.;
+/// Over how many pixels of spacing above [`WHITEBOARD_MIN_DOT_SPACING`]
+/// the dots in between fade in: at 100 % (18 pixels) they are all there.
+pub const WHITEBOARD_DOT_FADE_SPAN: f32 = 6.;
 
 /// Closest and farthest zoom of a whiteboard.
 pub const WHITEBOARD_ZOOM_RANGE: (f32, f32) = (0.1, 4.);

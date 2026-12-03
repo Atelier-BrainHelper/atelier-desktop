@@ -49,12 +49,13 @@ use atelier_core::{
 };
 use gpui::{
     AnyElement, Bounds, BoxShadow, Context, CursorStyle, MouseButton, MouseDownEvent,
-    MouseMoveEvent, PinchEvent, Pixels, Point, ScrollDelta, ScrollEvent, Window, canvas, div, fill,
-    point, prelude::*, px, size,
+    MouseMoveEvent, PinchEvent, Pixels, Point, ScrollDelta, ScrollEvent, Window, canvas, div,
+    point, prelude::*, px,
 };
 
 use super::document_drop::DocumentDrop;
 use super::icon_picker::displayed_icon;
+use super::material;
 use super::menu::{self, Shortcut};
 use super::page_palette::PalettePurpose;
 use super::text_field::TextField;
@@ -1521,35 +1522,75 @@ fn render_card_marquee(view: &WhiteboardView) -> Option<AnyElement> {
     )
 }
 
+/// How the board's dots are spread at a zoom: the canvas distance between
+/// two dots, and how visible the dots in between are.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct DotSpacing {
+    /// Canvas units between two dots: [`theme::DOT_PITCH`] doubled or halved
+    /// until it lies between [`theme::WHITEBOARD_MIN_DOT_SPACING`] and twice
+    /// it on screen.
+    pitch: f32,
+    /// Opacity, 0 to 1, of the dots that are not on the grid twice as wide.
+    /// They fade out as zooming out brings them closer, so the switch to
+    /// the next spacing never shows.
+    in_between_opacity: f32,
+}
+
+impl DotSpacing {
+    /// The spacing at `zoom`. The screen keeps about the same number of
+    /// dots, whatever the zoom.
+    fn at_zoom(zoom: f32) -> Self {
+        let min_spacing = theme::WHITEBOARD_MIN_DOT_SPACING;
+        let mut pitch = theme::DOT_PITCH;
+        while pitch * zoom < min_spacing {
+            pitch *= 2.;
+        }
+        while pitch * zoom >= 2. * min_spacing {
+            pitch /= 2.;
+        }
+        let in_between_opacity =
+            ((pitch * zoom - min_spacing) / theme::WHITEBOARD_DOT_FADE_SPAN).clamp(0., 1.);
+        Self {
+            pitch,
+            in_between_opacity,
+        }
+    }
+}
+
 /// The canvas's dots, the app background's own, following the camera; and
 /// the canvas's place on screen, kept in `canvas_bounds` for the mouse.
-/// Zoomed out, every other dot goes, so they never crowd. The grain is the
-/// app background's, under the board.
+/// The dots keep about the same spacing on screen (see [`DotSpacing`]). The
+/// grain is the app background's, under the board.
 fn dot_grid(camera: Camera, canvas_bounds: Rc<Cell<Option<Bounds<Pixels>>>>) -> impl IntoElement {
     canvas(
         move |bounds, _, _| canvas_bounds.set(Some(bounds)),
         move |bounds, _, window, _| {
-            let mut pitch = theme::DOT_PITCH;
-            while pitch * camera.zoom < theme::WHITEBOARD_MIN_DOT_SPACING {
-                pitch *= 2.;
-            }
-            let diameter = theme::BACKGROUND_DOT_DIAMETER;
-            let dot_size = size(px(diameter), px(diameter));
+            let spacing = DotSpacing::at_zoom(camera.zoom);
+            let pitch = spacing.pitch;
             let last = camera.to_canvas(bounds.bottom_right(), bounds);
-            let mut canvas_y = (camera.origin.y / pitch).ceil() * pitch;
-            while canvas_y <= last.y {
-                let mut canvas_x = (camera.origin.x / pitch).ceil() * pitch;
-                while canvas_x <= last.x {
-                    let on_screen =
-                        bounds.origin + camera.to_view(CanvasPoint::new(canvas_x, canvas_y));
-                    let corner = on_screen - point(px(diameter / 2.), px(diameter / 2.));
-                    window.paint_quad(
-                        fill(Bounds::new(corner, dot_size), theme::background_dot())
-                            .corner_radii(px(diameter / 2.)),
+            let first_row = (camera.origin.y / pitch).ceil() as i64;
+            let last_row = (last.y / pitch).floor() as i64;
+            let first_column = (camera.origin.x / pitch).ceil() as i64;
+            let last_column = (last.x / pitch).floor() as i64;
+            for row in first_row..=last_row {
+                for column in first_column..=last_column {
+                    // The dots of the grid twice as wide are always there.
+                    let on_wider_grid = row.rem_euclid(2) == 0 && column.rem_euclid(2) == 0;
+                    let opacity = if on_wider_grid {
+                        1.
+                    } else {
+                        spacing.in_between_opacity
+                    };
+                    if opacity <= 0. {
+                        continue;
+                    }
+                    let canvas_point = CanvasPoint::new(column as f32 * pitch, row as f32 * pitch);
+                    material::paint_background_dot(
+                        bounds.origin + camera.to_view(canvas_point),
+                        opacity,
+                        window,
                     );
-                    canvas_x += pitch;
                 }
-                canvas_y += pitch;
             }
         },
     )
@@ -1564,7 +1605,7 @@ mod tests {
     use atelier_core::{BlockKind, Workspace};
     use gpui::{
         Entity, Modifiers, MouseDownEvent, MouseUpEvent, TestAppContext, TouchPhase,
-        VisualTestContext,
+        VisualTestContext, size,
     };
 
     use super::*;
@@ -1572,6 +1613,51 @@ mod tests {
 
     fn view() -> Bounds<Pixels> {
         Bounds::new(point(px(100.), px(50.)), size(px(800.), px(600.)))
+    }
+
+    #[test]
+    fn at_full_size_the_board_has_the_page_background_dots() {
+        assert_eq!(
+            DotSpacing::at_zoom(1.),
+            DotSpacing {
+                pitch: theme::DOT_PITCH,
+                in_between_opacity: 1.
+            }
+        );
+    }
+
+    #[test]
+    fn the_dots_keep_about_the_same_spacing_on_screen_at_any_zoom() {
+        let (closest, farthest) = theme::WHITEBOARD_ZOOM_RANGE;
+        let mut zoom = closest;
+        while zoom <= farthest {
+            let spacing = DotSpacing::at_zoom(zoom);
+            let on_screen = spacing.pitch * zoom;
+            assert!(
+                (theme::WHITEBOARD_MIN_DOT_SPACING..2. * theme::WHITEBOARD_MIN_DOT_SPACING)
+                    .contains(&on_screen),
+                "{on_screen} pixels apart at zoom {zoom}"
+            );
+            // Always the page's dots, doubled or halved: they line up with
+            // them at every zoom.
+            let doublings = (spacing.pitch / theme::DOT_PITCH).log2();
+            assert!((doublings - doublings.round()).abs() < 1e-4);
+            zoom *= 1.01;
+        }
+    }
+
+    #[test]
+    fn the_dots_in_between_fade_out_before_the_spacing_doubles() {
+        let min_spacing = theme::WHITEBOARD_MIN_DOT_SPACING;
+        // Just before the switch, the dots in between are gone...
+        let before = DotSpacing::at_zoom(min_spacing / theme::DOT_PITCH + 1e-4);
+        assert_eq!(before.pitch, theme::DOT_PITCH);
+        assert!(before.in_between_opacity < 0.01);
+        // ...and just after it, the new grid's dots in between are the
+        // old ones, all there: nothing pops.
+        let after = DotSpacing::at_zoom(min_spacing / theme::DOT_PITCH - 1e-4);
+        assert_eq!(after.pitch, 2. * theme::DOT_PITCH);
+        assert_eq!(after.in_between_opacity, 1.);
     }
 
     #[test]
