@@ -8,7 +8,7 @@
 //! `7:30 pm`, `17:45`), Enter to apply, Escape to close without changing
 //! it.
 
-use atelier_core::{ImportDestination, TimeOfDay, WorkspaceSettings};
+use atelier_core::{ImportDestination, TimeOfDay, WorkspaceSettings, WorkspaceVersions};
 use gpui::{
     Context, CursorStyle, FontWeight, IntoElement, MouseButton, anchored, deferred, div,
     prelude::*, px,
@@ -225,8 +225,35 @@ impl Editor {
                 .child(self.render_import_row(cx))
                 .child(self.render_shortcuts_row(cx))
                 .child(self.render_export_row(cx))
-                .children(self.render_backups_rows(cx)),
+                .children(self.render_backups_rows(cx))
+                .child(self.render_about_row()),
         )
+    }
+
+    /// The "About" section: this version of Atelier, and the versions
+    /// behind the workspace (ADR 0039): its format, and which version
+    /// created it or last updated it, when and from which.
+    fn render_about_row(&self) -> impl IntoElement {
+        let (app_line, workspace_lines) = about_lines(
+            env!("CARGO_PKG_VERSION"),
+            crate::startup::OFFICIAL_BUILD,
+            self.workspace.versions(),
+        );
+        div()
+            .id("settings-about")
+            .debug_selector(|| "settings-about".to_string())
+            .mt(px(12.))
+            .pt(px(12.))
+            .border_t_1()
+            .border_color(theme::border())
+            .child(div().child("About"))
+            .child(div().child(app_line))
+            .children(workspace_lines.into_iter().map(|line| {
+                div()
+                    .text_size(px(12.))
+                    .text_color(theme::text_muted())
+                    .child(line)
+            }))
     }
 
     /// The "Import" section: a whole workspace exported from another app,
@@ -503,6 +530,36 @@ impl Editor {
 }
 
 /// A small button of the Settings panel.
+/// The lines of the "About" section: "Atelier 0.2.0" (and whether this is
+/// a development build), then the workspace's format and where it comes
+/// from. The user's word for a new format is "updated".
+fn about_lines(
+    app_version: &str,
+    official_build: bool,
+    versions: &WorkspaceVersions,
+) -> (String, Vec<String>) {
+    let app_line = if official_build {
+        format!("Atelier {app_version}")
+    } else {
+        format!("Atelier {app_version} · development build")
+    };
+    let mut workspace_lines = vec![format!("Workspace format {}", versions.format)];
+    if let Some(upgrade) = &versions.last_upgrade {
+        let mut line = format!("Updated by Atelier {}", upgrade.by);
+        if let Some(date) = upgrade.date_text() {
+            line.push_str(&format!(" on {date}"));
+        }
+        if let Some(from) = &upgrade.from {
+            line.push_str(&format!(", from {from}"));
+        }
+        workspace_lines.push(line);
+    }
+    if let Some(created_by) = &versions.created_by {
+        workspace_lines.push(format!("Created by Atelier {created_by}"));
+    }
+    (app_line, workspace_lines)
+}
+
 fn settings_button(
     id: impl Into<gpui::ElementId>,
     label: &'static str,
@@ -535,6 +592,49 @@ mod tests {
         editor.read_with(cx, |editor, _| {
             editor.workspace.settings().default_reminder_time
         })
+    }
+
+    #[test]
+    fn about_says_which_versions_made_and_updated_the_workspace() {
+        let versions = atelier_core::WorkspaceVersions {
+            format: 11,
+            created_by: Some("0.1.0".to_string()),
+            last_upgrade: Some(atelier_core::WorkspaceUpgrade {
+                by: "0.2.0".to_string(),
+                from: Some("0.1.0".to_string()),
+                at: None,
+            }),
+        };
+        let (app_line, workspace_lines) = about_lines("0.2.0", true, &versions);
+        assert_eq!(app_line, "Atelier 0.2.0");
+        assert_eq!(
+            workspace_lines,
+            [
+                "Workspace format 11",
+                "Updated by Atelier 0.2.0, from 0.1.0",
+                "Created by Atelier 0.1.0",
+            ]
+        );
+    }
+
+    #[test]
+    fn about_tells_a_development_build_and_a_workspace_without_history() {
+        let (app_line, workspace_lines) =
+            about_lines("0.2.0", false, &atelier_core::WorkspaceVersions::default());
+        assert_eq!(app_line, "Atelier 0.2.0 · development build");
+        assert_eq!(workspace_lines.len(), 1, "only its format");
+        for line in workspace_lines.iter().chain([&app_line]) {
+            let lowercase = line.to_lowercase();
+            assert!(!lowercase.contains("upgrade") && !lowercase.contains("layout"));
+        }
+    }
+
+    #[gpui::test]
+    fn the_settings_show_the_about_section(cx: &mut TestAppContext) {
+        let (_, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
+        cx.simulate_keystrokes("secondary-,");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("settings-about").is_some());
     }
 
     #[gpui::test]
