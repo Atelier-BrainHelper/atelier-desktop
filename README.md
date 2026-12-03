@@ -96,6 +96,8 @@ scripts/run.sh                              # the same, signed on macOS (see bel
 | `--stress-databases [row count]` | A generated workspace to measure databases and images, in memory, nothing saved: a database of 10,000 rows by default, inline databases, a page of photos, a gallery with covers. Prints timings. Its own options are [below](#databases-and-images---stress-databases). |
 | `--timings` | Prints timings in the terminal: time to the first frame, to open a page, to show a key… |
 | `--typing-test` | Types by itself, like a fast typist, then prints how long keys took to handle and to show, and how long saves took. Use it on a throwaway workspace: `--workspace /tmp/try --typing-test`. |
+| `--simulate-update` | Opens the workspace as if Atelier had just been updated, changing nothing: the short "Getting your workspace ready…" screen for 3 seconds, then the editor with the "Atelier was updated" card. Ignored in official builds. |
+| `--simulate-failed-update` | The same, but the short screen ends on the failure screen; "Try again" then succeeds. Ignored in official builds. |
 | `--scroll-test` | Scrolls the open page by itself, then prints how regular the frames were. Pairs with `--bench`. |
 
 Options combine, for example:

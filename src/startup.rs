@@ -11,6 +11,10 @@
 //! - `--stress`, `--bench <n>` and `--stress-databases [n]` (see
 //!   `stress_databases`): generated workspaces, in memory only, so they
 //!   never mix with real notes.
+//! - `--simulate-update` and `--simulate-failed-update` (builds that
+//!   aren't official only): the workspace opens as if a newer version
+//!   were making it ready, to see the short screen, then the card of an
+//!   update (or the failure screen). Nothing is changed on disk.
 //!
 //! Workspaces on disk are encrypted. Their key is kept in the OS keychain,
 //! or, with `--insecure-dev-keys`, in a plain file of the workspace folder:
@@ -44,6 +48,9 @@ pub enum Startup {
     /// The workspace was saved by an older release: it is made ready for
     /// this one (`upgrade_screen`) before the editor opens.
     NeedsUpgrade(Box<PendingUpgrade>),
+    /// A workspace ready to show, opened as if Atelier had just been
+    /// updated (`--simulate-update`, `--simulate-failed-update`).
+    SimulatedUpdate(Box<Workspace>, DocumentId, UpdateSimulation),
     /// The workspace is already open in another copy of the app.
     AlreadyOpen,
     /// The workspace could not be opened: what went wrong, for the user.
@@ -60,6 +67,7 @@ pub fn open_from_args() -> Startup {
     let mut args = std::env::args().skip(1);
     let mut workspace_folder = None;
     let mut insecure_dev_keys = false;
+    let mut simulation = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--stress" => {
@@ -76,6 +84,8 @@ pub fn open_from_args() -> Startup {
             }
             "--workspace" => workspace_folder = args.next().map(PathBuf::from),
             "--insecure-dev-keys" => insecure_dev_keys = true,
+            "--simulate-update" => simulation = Some(UpdateSimulation::Succeeds),
+            "--simulate-failed-update" => simulation = Some(UpdateSimulation::Fails),
             _ => {}
         }
     }
@@ -91,8 +101,27 @@ pub fn open_from_args() -> Startup {
     } else {
         Box::new(SystemKeyVault)
     };
-    open_folder(&folder, vault)
+    let startup = open_folder(&folder, vault);
+    match (startup, simulation) {
+        (Startup::Ready(workspace, start_page), Some(simulation)) if !OFFICIAL_BUILD => {
+            Startup::SimulatedUpdate(workspace, start_page, simulation)
+        }
+        (startup, _) => startup,
+    }
 }
+
+/// What `--simulate-update` (it succeeds) or `--simulate-failed-update`
+/// (it fails, then succeeds on "Try again") shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpdateSimulation {
+    /// The short screen, then the editor with the card of an update.
+    Succeeds,
+    /// The short screen, then the failure screen.
+    Fails,
+}
+
+/// The version a simulated update comes from.
+pub const SIMULATED_PREVIOUS_VERSION: &str = "0.0.0";
 
 /// Opens the encrypted workspace in `folder` with the keys of `vault`.
 fn open_folder(folder: &Path, mut vault: Box<dyn KeyVault>) -> Startup {

@@ -16,14 +16,17 @@
 
 use std::time::{Duration, SystemTime};
 
-use atelier_core::{BackupError, FailedUpgrade, PendingUpgrade, StoreError, UpgradedWorkspace};
+use atelier_core::{
+    BackupError, DocumentId, FailedUpgrade, PendingUpgrade, StoreError, UpgradedWorkspace,
+    Workspace,
+};
 use gpui::{
     Animation, AnimationExt, Context, FontWeight, IntoElement, Render, SharedString, Task, Window,
     div, prelude::*, px, relative,
 };
 
 use crate::key_screens::sentence;
-use crate::startup::ready_to_show;
+use crate::startup::{SIMULATED_PREVIOUS_VERSION, UpdateSimulation, ready_to_show};
 use crate::{app_log, theme, window_frame};
 
 /// How long the moving bar takes to cross the track once.
@@ -39,13 +42,19 @@ enum UpgradeState {
     /// The work runs in the background; the task opens the editor when it
     /// is done. Kept only so it runs: dropping it would cancel it.
     Running { _work: Task<()> },
-    /// It failed. `pending` is kept to try again (`None` when the
-    /// workspace was made ready but can't be shown: trying again would
-    /// change nothing).
-    Failed {
-        pending: Option<Box<PendingUpgrade>>,
-        reason: SharedString,
-    },
+    /// It failed: what "Try again" would do, and why it failed.
+    Failed { retry: Retry, reason: SharedString },
+}
+
+/// What "Try again" does after a failure.
+enum Retry {
+    /// The upgrade again: the workspace is untouched.
+    Upgrade(Box<PendingUpgrade>),
+    /// The simulation again, which then succeeds (`--simulate-failed-update`).
+    Simulation(Box<Workspace>, DocumentId),
+    /// Nothing: the workspace was made ready but can't be shown, so trying
+    /// again would change nothing. No "Try again" button.
+    Nothing,
 }
 
 impl UpgradeScreen {
@@ -59,17 +68,43 @@ impl UpgradeScreen {
         }
     }
 
+    /// Shows the screen as if a newer version were making the workspace
+    /// ready, for `SIMULATED_TIME`, without changing anything; then the
+    /// editor opens with the card of an update from
+    /// [`SIMULATED_PREVIOUS_VERSION`], or the failure screen shows
+    /// (`--simulate-update`, `--simulate-failed-update`, development builds
+    /// only: see `startup`).
+    pub fn simulated(
+        workspace: Box<Workspace>,
+        start_page: DocumentId,
+        simulation: UpdateSimulation,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self {
+            state: UpgradeState::Running {
+                _work: simulate(workspace, start_page, simulation, window, cx),
+            },
+        }
+    }
+
     /// "Try again": starts again with the same workspace.
     fn try_again(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let UpgradeState::Failed { pending, .. } = &mut self.state else {
+        let UpgradeState::Failed { retry, .. } = &mut self.state else {
             return;
         };
-        let Some(pending) = pending.take() else {
-            return;
+        let work = match std::mem::replace(retry, Retry::Nothing) {
+            Retry::Upgrade(pending) => start(pending, window, cx),
+            Retry::Simulation(workspace, start_page) => simulate(
+                workspace,
+                start_page,
+                UpdateSimulation::Succeeds,
+                window,
+                cx,
+            ),
+            Retry::Nothing => return,
         };
-        self.state = UpgradeState::Running {
-            _work: start(pending, window, cx),
-        };
+        self.state = UpgradeState::Running { _work: work };
         cx.notify();
     }
 
@@ -81,10 +116,10 @@ impl UpgradeScreen {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (pending, failure) = match result {
+        let (retry, failure) = match result {
             Err(failed) => {
                 let FailedUpgrade { pending, error } = *failed;
-                (Some(Box::new(pending)), error.to_string())
+                (Retry::Upgrade(Box::new(pending)), error.to_string())
             }
             // Made ready: from now on the workspace is in this version's
             // format, so trying again would change nothing.
@@ -98,16 +133,56 @@ impl UpgradeScreen {
                     window.remove_window();
                     return;
                 }
-                Err(reason) => (None, reason),
+                Err(reason) => (Retry::Nothing, reason),
             },
         };
         log::error!("the workspace could not be made ready: {failure}");
         self.state = UpgradeState::Failed {
-            pending,
+            retry,
             reason: sentence(&failure).into(),
         };
         cx.notify();
     }
+}
+
+/// How long a simulated upgrade shows its screen: long enough to look at.
+const SIMULATED_TIME: Duration = Duration::from_secs(3);
+
+/// Waits [`SIMULATED_TIME`], then opens the editor with the card of an
+/// update, or shows the failure screen. Changes nothing on disk.
+fn simulate(
+    workspace: Box<Workspace>,
+    start_page: DocumentId,
+    simulation: UpdateSimulation,
+    window: &Window,
+    cx: &mut Context<UpgradeScreen>,
+) -> Task<()> {
+    log::info!("simulating an update ({simulation:?}): nothing is changed");
+    cx.spawn_in(window, async move |screen, cx| {
+        cx.background_executor().timer(SIMULATED_TIME).await;
+        screen
+            .update_in(cx, |screen, window, cx| match simulation {
+                UpdateSimulation::Succeeds => {
+                    crate::open_editor_window_after_update(
+                        *workspace,
+                        start_page,
+                        Some(SIMULATED_PREVIOUS_VERSION.to_string()),
+                        cx,
+                    );
+                    window.remove_window();
+                }
+                UpdateSimulation::Fails => {
+                    screen.state = UpgradeState::Failed {
+                        retry: Retry::Simulation(workspace, start_page),
+                        reason: "A simulated failure (--simulate-failed-update): nothing was \
+                                 changed. Try again to see the update succeed."
+                            .into(),
+                    };
+                    cx.notify();
+                }
+            })
+            .ok();
+    })
 }
 
 /// Runs the upgrade of `pending` on a background thread, then hands the
@@ -185,8 +260,8 @@ impl Render for UpgradeScreen {
             UpgradeState::Running { .. } => {
                 screen.child(title(running_title())).child(moving_bar())
             }
-            UpgradeState::Failed { pending, reason } => {
-                let can_try_again = pending.is_some();
+            UpgradeState::Failed { retry, reason } => {
+                let can_try_again = !matches!(retry, Retry::Nothing);
                 screen
                     .child(title(FAILED_TITLE))
                     .child(
@@ -342,12 +417,35 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_simulated_failure_shows_the_failure_screen_with_try_again(cx: &mut gpui::TestAppContext) {
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            UpgradeScreen::simulated(
+                Box::new(Workspace::new()),
+                DocumentId::new(),
+                UpdateSimulation::Fails,
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("moving-bar").is_some(),
+            "first the short screen"
+        );
+        cx.executor()
+            .advance_clock(SIMULATED_TIME + Duration::from_millis(100));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("moving-bar").is_none());
+        assert!(cx.debug_bounds("try-again").is_some());
+    }
+
+    #[gpui::test]
     fn when_opening_failed_after_the_change_only_quit_is_offered(cx: &mut gpui::TestAppContext) {
         // The workspace was made ready but can't be shown: trying again
         // would change nothing.
         let cx = draw(
             UpgradeState::Failed {
-                pending: None,
+                retry: Retry::Nothing,
                 reason: "The workspace has no top-level page.".into(),
             },
             cx,

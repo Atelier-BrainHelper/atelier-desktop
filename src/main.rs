@@ -128,6 +128,15 @@ fn main() {
                     cx,
                 ),
                 Startup::NeedsUpgrade(pending) => open_upgrade_window(pending, cx),
+                Startup::SimulatedUpdate(workspace, start_page, simulation) => {
+                    open_small_window(size(px(520.), px(300.)), cx, |window, cx| {
+                        cx.new(|cx| {
+                            upgrade_screen::UpgradeScreen::simulated(
+                                workspace, start_page, simulation, window, cx,
+                            )
+                        })
+                    });
+                }
                 Startup::AlreadyOpen => open_message_window(
                     "Atelier is already open",
                     "This workspace is already open in another window. Use that window, or quit it before opening Atelier again.",
@@ -144,8 +153,20 @@ fn main() {
         });
 }
 
-/// Opens the main window, showing `start_page` of `workspace`.
+/// Opens the main window, showing `start_page` of `workspace`, with the
+/// card of an update if Atelier was updated since it last ran here.
 fn open_editor_window(workspace: Workspace, start_page: DocumentId, cx: &mut App) {
+    open_editor_window_after_update(workspace, start_page, updated_from(), cx);
+}
+
+/// Opens the main window; `previous_version`, if any, is the version
+/// Atelier was just updated from (the card says so).
+fn open_editor_window_after_update(
+    workspace: Workspace,
+    start_page: DocumentId,
+    previous_version: Option<String>,
+    cx: &mut App,
+) {
     let bounds = Bounds::centered(None, size(px(1200.), px(800.)), cx);
     let window = cx
         .open_window(
@@ -178,8 +199,8 @@ fn open_editor_window(workspace: Workspace, start_page: DocumentId, cx: &mut App
                     if app_log::crashed_last_time() {
                         editor.report_previous_crash();
                     }
-                    if let Some(previous_version) = updated_from() {
-                        editor.announce_update(&previous_version, cx);
+                    if let Some(previous_version) = &previous_version {
+                        editor.announce_update(previous_version, cx);
                     }
                     // Without a home folder, the app only keeps its default look.
                     if let Ok(preferences_file) = preferences::PreferencesFile::in_app_data_folder()
