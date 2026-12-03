@@ -17,7 +17,15 @@ use minisign_verify::{PublicKey, Signature};
 /// The official public keys, in minisign's format (the second line of a
 /// `.pub` file): the current one, then the spare kept offline, so the key
 /// can be changed without stranding the apps already installed (ADR 0038).
-const OFFICIAL_PUBLIC_KEYS: [&str; 0] = [];
+/// Made by Alexandre on 2026-12-03 with `minisign -G`: the current key
+/// signs in the release workflow (`MINISIGN_SECRET_KEY`), the spare is
+/// kept offline with its password.
+const OFFICIAL_PUBLIC_KEYS: [&str; 2] = [
+    // Current.
+    "RWT0wPYOcHC1PSfdbIa+aHLSEe2y+e/R/IBVfjFSzHB0SFjwBOrP5Wrp",
+    // Spare, offline.
+    "RWRK77Krj61F1AOQROCPC32Md53yMeyktoSLbzoJE3ipKfpvT2VedwmL",
+];
 
 /// The test key of `tests/fixtures/updates/`, trusted only by builds that
 /// aren't official, and only with `--update-feed` (see `updates::Updater`).
@@ -304,7 +312,7 @@ mod tests {
     }
 
     #[test]
-    fn no_official_key_trusts_nothing() {
+    fn the_official_keys_refuse_a_test_signature() {
         let error = TrustedKeys::official()
             .verify_bytes(
                 &read("update.bin"),
@@ -313,6 +321,32 @@ mod tests {
             )
             .unwrap_err();
         assert!(matches!(error, SignatureError::UnknownKey), "{error:?}");
+    }
+
+    #[test]
+    fn the_official_keys_are_two_different_valid_keys() {
+        assert_eq!(TrustedKeys::official().keys.len(), 2);
+        assert_ne!(OFFICIAL_PUBLIC_KEYS[0], OFFICIAL_PUBLIC_KEYS[1]);
+    }
+
+    #[test]
+    fn a_signature_of_the_real_minisign_tool_is_accepted() {
+        // The release workflow signs with the `minisign` tool, not with
+        // the test signer: this fixture was made by it, with a throwaway
+        // key, so the two formats can't drift apart.
+        let keys = TrustedKeys::from_base64(&[&public_key_line("real-minisign-key.pub")]).unwrap();
+        keys.verify_bytes(
+            &read("real-minisign.bin"),
+            &read_text("real-minisign.bin.minisig"),
+            "atelier 0.2.0 linux-x86_64",
+        )
+        .unwrap();
+        keys.verify_file(
+            &fixture("real-minisign.bin"),
+            &read_text("real-minisign.bin.minisig"),
+            "atelier 0.2.0 linux-x86_64",
+        )
+        .unwrap();
     }
 
     #[test]
