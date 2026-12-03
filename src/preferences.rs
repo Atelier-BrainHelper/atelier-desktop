@@ -13,19 +13,39 @@ use std::{
 
 use crate::startup::app_data_folder;
 use crate::theme::PaperColor;
+use crate::updates::feed::Channel;
 use crate::window_frame::WindowButtonsSide;
 
 const PREFERENCES_FILE_NAME: &str = "preferences.txt";
 const PAPER_COLOR_NAME: &str = "paper_color";
 const WINDOW_BUTTONS_SIDE_NAME: &str = "window_buttons_side";
+const AUTOMATIC_UPDATES_NAME: &str = "automatic_updates";
+const UPDATE_CHANNEL_NAME: &str = "update_channel";
 
 /// What the user chose for this device.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DevicePreferences {
     /// The color tinting the app's paper.
     pub paper_color: PaperColor,
     /// Where the window buttons go (only used on Linux).
     pub window_buttons_side: WindowButtonsSide,
+    /// Whether the app checks for, downloads and installs updates by
+    /// itself ("Update automatically", on by default, ADR 0038). Off, it
+    /// sends no request unless asked ("Check now").
+    pub automatic_updates: bool,
+    /// Which releases the updater follows.
+    pub update_channel: Channel,
+}
+
+impl Default for DevicePreferences {
+    fn default() -> Self {
+        Self {
+            paper_color: PaperColor::default(),
+            window_buttons_side: WindowButtonsSide::default(),
+            automatic_updates: true,
+            update_channel: Channel::default(),
+        }
+    }
 }
 
 impl DevicePreferences {
@@ -48,6 +68,16 @@ impl DevicePreferences {
                         preferences.window_buttons_side = side;
                     }
                 }
+                AUTOMATIC_UPDATES_NAME => match value.trim() {
+                    "on" => preferences.automatic_updates = true,
+                    "off" => preferences.automatic_updates = false,
+                    _ => {}
+                },
+                UPDATE_CHANNEL_NAME => {
+                    if let Some(channel) = Channel::from_preference_name(value.trim()) {
+                        preferences.update_channel = channel;
+                    }
+                }
                 _ => {}
             }
         }
@@ -56,9 +86,12 @@ impl DevicePreferences {
 
     fn to_text(self) -> String {
         format!(
-            "{PAPER_COLOR_NAME} = {}\n{WINDOW_BUTTONS_SIDE_NAME} = {}\n",
+            "{PAPER_COLOR_NAME} = {}\n{WINDOW_BUTTONS_SIDE_NAME} = {}\n\
+             {AUTOMATIC_UPDATES_NAME} = {}\n{UPDATE_CHANNEL_NAME} = {}\n",
             self.paper_color.storage_key(),
-            self.window_buttons_side.storage_key()
+            self.window_buttons_side.storage_key(),
+            if self.automatic_updates { "on" } else { "off" },
+            self.update_channel.preference_name(),
         )
     }
 }
@@ -163,12 +196,34 @@ mod tests {
             let preferences = DevicePreferences {
                 paper_color: PaperColor::Lilac,
                 window_buttons_side,
+                ..DevicePreferences::default()
             };
             assert_eq!(
                 DevicePreferences::from_text(&preferences.to_text()),
                 preferences
             );
         }
+    }
+
+    #[test]
+    fn the_update_choices_survive_a_save() {
+        let preferences = DevicePreferences {
+            automatic_updates: false,
+            update_channel: Channel::ReleaseCandidates,
+            ..DevicePreferences::default()
+        };
+        assert_eq!(
+            DevicePreferences::from_text(&preferences.to_text()),
+            preferences
+        );
+    }
+
+    #[test]
+    fn updates_are_automatic_and_stable_by_default() {
+        let preferences = DevicePreferences::from_text("paper_color = sage\n");
+        assert!(preferences.automatic_updates);
+        assert_eq!(preferences.update_channel, Channel::Stable);
+        assert!(DevicePreferences::from_text("automatic_updates = maybe").automatic_updates);
     }
 
     #[test]

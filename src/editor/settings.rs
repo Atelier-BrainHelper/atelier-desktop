@@ -84,9 +84,12 @@ impl Editor {
         let Some(preferences_file) = &self.preferences_file else {
             return;
         };
+        // Read first: the file also holds choices made elsewhere (the
+        // updater's), which this panel must keep.
         let preferences = DevicePreferences {
             paper_color: self.paper_color,
             window_buttons_side: WindowButtonsSide::current(cx),
+            ..preferences_file.load()
         };
         if let Err(error) = preferences_file.save(preferences) {
             log::warn!("the device's preferences weren't saved: {error}");

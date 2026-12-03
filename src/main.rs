@@ -93,6 +93,8 @@ fn main() {
                 cx.set_global(preferences_file.load().window_buttons_side);
             }
             haptics::install_system_haptics(cx);
+            // Before any window: Settings reads it (ADR 0038).
+            updates::Updater::start(updates::UpdaterSetup::of_running_app(), cx);
             commands::bind_keys(cx);
             // Shortcuts depend on the keyboard layout (see `commands`):
             // switching from AZERTY to QWERTY, for example, registers them again.
