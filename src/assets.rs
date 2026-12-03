@@ -181,6 +181,10 @@ const ICONS: &[(&str, &[u8])] = &[
         include_bytes!("../assets/icons/message-square-text.svg"),
     ),
     (
+        "icons/locate-fixed.svg",
+        include_bytes!("../assets/icons/locate-fixed.svg"),
+    ),
+    (
         "icons/minus.svg",
         include_bytes!("../assets/icons/minus.svg"),
     ),

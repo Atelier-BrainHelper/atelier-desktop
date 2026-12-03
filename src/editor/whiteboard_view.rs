@@ -18,6 +18,9 @@
 //!   where it is dropped, an outline showing where its card would go.
 //! - The toolbar at the bottom adds a page, a database or a whiteboard at
 //!   the centre of the view, and opens it, ready for its title.
+//! - The zoom menu in the bottom-right corner sets the zoom and brings the
+//!   view back to the board centre, marked by a small cross (see
+//!   `whiteboard_zoom`).
 //! - A click on the title renames the board in place; a click on its icon
 //!   opens the icon picker.
 //! - Dragging on the empty canvas draws a rectangle that selects the cards
@@ -59,6 +62,7 @@ use super::material;
 use super::menu::{self, Shortcut};
 use super::page_palette::PalettePurpose;
 use super::text_field::TextField;
+use super::whiteboard_zoom::{ZoomMenu, board_centre_cross};
 use super::{Editor, displayed_title};
 use crate::theme;
 
@@ -221,6 +225,8 @@ pub(super) struct WhiteboardView {
     pub(super) selected_cards: Vec<DocumentId>,
     /// The cards' menu, while it is open.
     card_menu: Option<CardMenu>,
+    /// The zoom menu in the bottom-right corner.
+    pub(super) zoom_menu: ZoomMenu,
 }
 
 /// The menu of the selected cards, while it is open.
@@ -289,6 +295,7 @@ impl WhiteboardView {
             title_field: None,
             selected_cards: Vec::new(),
             card_menu: None,
+            zoom_menu: ZoomMenu::default(),
         }
     }
 }
@@ -469,6 +476,7 @@ impl Editor {
                 lines.y * PIXELS_PER_SCROLL_LINE,
             ),
         };
+        view.zoom_menu.stop_glide();
         if event.modifiers.platform {
             let factor = (delta.y * SCROLL_ZOOM_SPEED).exp();
             view.camera.zoom_around(factor, event.position, bounds);
@@ -491,6 +499,7 @@ impl Editor {
         let Some(bounds) = view.canvas_bounds.get() else {
             return;
         };
+        view.zoom_menu.stop_glide();
         view.camera
             .zoom_around(1. + event.delta, event.position, bounds);
         cx.notify();
@@ -1031,6 +1040,7 @@ impl Editor {
     /// with it, stay where they were dropped, in one undo step. A rectangle
     /// goes away, its cards selected.
     fn on_whiteboard_mouse_up(&mut self, cx: &mut Context<Self>) {
+        self.release_zoom_slider(cx);
         self.finish_card_marquee(cx);
         let Some(view) = &mut self.whiteboard else {
             return;
@@ -1105,11 +1115,16 @@ impl Editor {
                 cx.listener(|editor, _, _, cx| editor.on_whiteboard_mouse_up(cx)),
             )
             .child(dot_grid(camera, canvas_bounds))
+            .children(
+                self.board_centre()
+                    .map(|centre| board_centre_cross(camera, centre)),
+            )
             .children(self.render_cards(board, view, cx))
             .children(self.render_card_drop_outline(view))
             .children(render_card_marquee(view))
             .child(self.render_whiteboard_title(board, view, free_left, cx))
             .child(self.render_whiteboard_toolbar(free_left, cx))
+            .children(self.render_zoom_menu(cx))
             .into_any_element()
     }
 

@@ -132,6 +132,7 @@ mod view_filters;
 mod view_menu;
 mod view_sorts;
 mod whiteboard_view;
+mod whiteboard_zoom;
 mod workspace_name;
 
 pub(crate) use backups::backup_folder_of;
@@ -2395,6 +2396,9 @@ impl Editor {
             cx.notify();
         }
         let button_is_held = event.pressed_button == Some(MouseButton::Left);
+        if self.drag_zoom_slider(event.position, cx) {
+            return;
+        }
         if self.follow_pending_marquee(event.position, button_is_held, cx) {
             return;
         }
@@ -4116,6 +4120,7 @@ impl Render for Editor {
         if let Some(view) = &self.whiteboard {
             // Neither the board nor the page under it may leave memory.
             self.workspace.set_pages_in_view([view.id, self.shown_page]);
+            self.advance_whiteboard_glide(window);
         } else {
             self.sync_block_list();
             self.prepare_caret_reveal();

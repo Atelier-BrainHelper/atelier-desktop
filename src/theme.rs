@@ -1071,6 +1071,30 @@ pub const WHITEBOARD_MIN_DOT_SPACING: f32 = 12.;
 /// the dots in between fade in: at 100 % (18 pixels) they are all there.
 pub const WHITEBOARD_DOT_FADE_SPAN: f32 = 6.;
 
+/// Width of the zoom menu's slider, in the bottom-right corner of a board.
+pub const WHITEBOARD_ZOOM_SLIDER_WIDTH: f32 = 120.;
+/// Thickness of the slider's track.
+pub const WHITEBOARD_ZOOM_TRACK_HEIGHT: f32 = 2.;
+/// Diameter of the slider's knob.
+pub const WHITEBOARD_ZOOM_KNOB_SIZE: f32 = 12.;
+/// The slider snaps to 100 % when this close to it, as a share of its
+/// track.
+pub const WHITEBOARD_ZOOM_SNAP: f32 = 0.03;
+/// How long the view takes to glide back to the board centre.
+pub const WHITEBOARD_CENTRE_GLIDE_MILLIS: u64 = 280;
+/// Size of the cross marking the board centre, on screen whatever the zoom.
+pub const WHITEBOARD_CENTRE_CROSS_SIZE: f32 = 9.;
+
+/// The zoom slider's track.
+pub fn whiteboard_zoom_track() -> Hsla {
+    border()
+}
+
+/// The cross marking the board centre: the accent, barely there.
+pub fn whiteboard_centre_cross() -> Hsla {
+    accent().opacity(0.35)
+}
+
 /// Closest and farthest zoom of a whiteboard.
 pub const WHITEBOARD_ZOOM_RANGE: (f32, f32) = (0.1, 4.);
 /// Size of a document's card on a whiteboard, in canvas units.

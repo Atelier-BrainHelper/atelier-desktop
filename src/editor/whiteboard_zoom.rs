@@ -1,0 +1,599 @@
+//! A whiteboard's zoom menu and its board centre (ADR 0025).
+//!
+//! - In the bottom-right corner, a small button shows the zoom ("100%").
+//!   The pointer on it opens the menu: a button that brings the view back
+//!   to the board centre, a slider for the zoom, and the zoom itself. A
+//!   click on the zoom sets it back to 100 %.
+//! - The slider goes from the closest to the farthest zoom on a logarithmic
+//!   scale, so zooming out takes as much room as zooming in, and it snaps
+//!   to 100 %. It zooms around the middle of the free part of the window.
+//! - The board centre (`Whiteboard::centre`, in the core: the middle of the
+//!   part holding the most cards) is marked by a small cross in the accent
+//!   colour. Going back to it glides there at 100 %.
+
+use std::{
+    cell::Cell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+use atelier_core::{CanvasOffset, CanvasPoint};
+use gpui::{
+    AnyElement, Bounds, BoxShadow, Context, CursorStyle, MouseButton, Pixels, Point, Size, Window,
+    canvas, div, fill, point, prelude::*, px, size,
+};
+
+use super::Editor;
+use super::tooltip;
+use super::whiteboard_view::Camera;
+use crate::theme;
+
+/// The zoom menu's state, part of the board's view.
+#[derive(Debug, Default)]
+pub(super) struct ZoomMenu {
+    /// Whether the pointer is on the menu (or its button).
+    is_hovered: bool,
+    /// Whether the slider's knob is held: the menu stays open and the mouse
+    /// sets the zoom until it is released.
+    slider_is_held: bool,
+    /// Where the slider was drawn last, on screen.
+    slider_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// The view gliding to the board centre, if it is.
+    glide: Option<CameraGlide>,
+}
+
+impl ZoomMenu {
+    /// Whether the menu shows its slider and buttons, not only the zoom.
+    fn is_open(&self) -> bool {
+        self.is_hovered || self.slider_is_held
+    }
+
+    /// Stops a glide to the board centre: the user moved the view.
+    pub(super) fn stop_glide(&mut self) {
+        self.glide = None;
+    }
+}
+
+/// The view moving to another framing, from `from` to `to`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct CameraGlide {
+    from: Camera,
+    to: Camera,
+    /// The view's point that the glide keeps steady, on screen from the
+    /// view's corner: the middle of the free part of the window.
+    focus: Point<Pixels>,
+    /// When it started; `None` until its first frame.
+    started: Option<Instant>,
+}
+
+impl CameraGlide {
+    /// The framing `progress` (0 to 1) of the way: the point under the focus
+    /// moves in a straight line, and the zoom changes by the same factor at
+    /// each step, so zooming in and out feel alike.
+    fn camera_at(&self, progress: f32) -> Camera {
+        let progress = ease_out(progress);
+        let from_point = self.from.canvas_point_at(self.focus);
+        let to_point = self.to.canvas_point_at(self.focus);
+        let focus_point = CanvasPoint::new(
+            from_point.x + (to_point.x - from_point.x) * progress,
+            from_point.y + (to_point.y - from_point.y) * progress,
+        );
+        let zoom = self.from.zoom * (self.to.zoom / self.from.zoom).powf(progress);
+        Camera::centred_on(focus_point, zoom, self.focus)
+    }
+}
+
+/// Starts fast and settles gently.
+fn ease_out(amount: f32) -> f32 {
+    1. - (1. - amount.clamp(0., 1.)).powi(3)
+}
+
+/// Where `zoom` sits on the slider, from 0 (farthest out) to 1 (closest in).
+fn slider_share(zoom: f32) -> f32 {
+    let (closest, farthest) = theme::WHITEBOARD_ZOOM_RANGE;
+    ((zoom / closest).ln() / (farthest / closest).ln()).clamp(0., 1.)
+}
+
+/// The zoom at `share` (0 to 1) of the slider, snapped to 100 % when close
+/// to it.
+fn zoom_at_slider_share(share: f32) -> f32 {
+    let share = share.clamp(0., 1.);
+    if (share - slider_share(1.)).abs() <= theme::WHITEBOARD_ZOOM_SNAP {
+        return 1.;
+    }
+    let (closest, farthest) = theme::WHITEBOARD_ZOOM_RANGE;
+    closest * (farthest / closest).powf(share)
+}
+
+/// The zoom as the menu writes it: "100%".
+fn zoom_label(zoom: f32) -> String {
+    format!("{}%", (zoom * 100.).round())
+}
+
+impl Camera {
+    /// The canvas point at `screen_point`, measured from the view's corner.
+    pub(super) fn canvas_point_at(self, screen_point: Point<Pixels>) -> CanvasPoint {
+        CanvasPoint::new(
+            self.origin.x + f32::from(screen_point.x) / self.zoom,
+            self.origin.y + f32::from(screen_point.y) / self.zoom,
+        )
+    }
+
+    /// The framing at `zoom` that shows `canvas_point` at `screen_point`,
+    /// measured from the view's corner.
+    pub(super) fn centred_on(
+        canvas_point: CanvasPoint,
+        zoom: f32,
+        screen_point: Point<Pixels>,
+    ) -> Self {
+        Self {
+            origin: CanvasPoint::new(
+                canvas_point.x - f32::from(screen_point.x) / zoom,
+                canvas_point.y - f32::from(screen_point.y) / zoom,
+            ),
+            zoom,
+        }
+    }
+}
+
+impl Editor {
+    /// The board centre of the board shown, `None` without a board.
+    pub(super) fn board_centre(&self) -> Option<CanvasPoint> {
+        let view = self.whiteboard.as_ref()?;
+        let board = self.workspace.whiteboard(view.id)?;
+        Some(board.centre(CanvasOffset::new(
+            theme::WHITEBOARD_CARD_WIDTH,
+            theme::WHITEBOARD_CARD_HEIGHT,
+        )))
+    }
+
+    /// The middle of the part of the view right of a pinned sidebar, from
+    /// the view's corner: where zooming and going back to the centre keep
+    /// things.
+    fn whiteboard_focus(&self, view_size: Size<Pixels>) -> Point<Pixels> {
+        let free_left = (self.sidebar_motion.layout().page_left - theme::PAGE_INSET).max(0.);
+        point(
+            (px(free_left) + view_size.width) / 2.,
+            view_size.height / 2.,
+        )
+    }
+
+    /// Sets the board's zoom, keeping the middle of the free part of the
+    /// view where it is. Stops a glide.
+    fn set_whiteboard_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
+        let Some(view_size) = self
+            .whiteboard
+            .as_ref()
+            .and_then(|view| view.canvas_bounds())
+            .map(|bounds| bounds.size)
+        else {
+            return;
+        };
+        let focus = self.whiteboard_focus(view_size);
+        let Some(view) = &mut self.whiteboard else {
+            return;
+        };
+        let focus_point = view.camera.canvas_point_at(focus);
+        view.camera = Camera::centred_on(focus_point, zoom, focus);
+        view.zoom_menu.glide = None;
+        cx.notify();
+    }
+
+    /// Glides the view to the board centre, at 100 %.
+    pub(super) fn glide_to_board_centre(&mut self, cx: &mut Context<Self>) {
+        let Some(centre) = self.board_centre() else {
+            return;
+        };
+        let Some(view_size) = self
+            .whiteboard
+            .as_ref()
+            .and_then(|view| view.canvas_bounds())
+            .map(|bounds| bounds.size)
+        else {
+            return;
+        };
+        let focus = self.whiteboard_focus(view_size);
+        let Some(view) = &mut self.whiteboard else {
+            return;
+        };
+        view.zoom_menu.glide = Some(CameraGlide {
+            from: view.camera,
+            to: Camera::centred_on(centre, 1., focus),
+            focus,
+            started: None,
+        });
+        cx.notify();
+    }
+
+    /// Moves a glide on by one frame, and asks for the next one until it
+    /// arrives.
+    pub(super) fn advance_whiteboard_glide(&mut self, window: &mut Window) {
+        let Some(view) = &mut self.whiteboard else {
+            return;
+        };
+        let Some(glide) = &mut view.zoom_menu.glide else {
+            return;
+        };
+        let now = Instant::now();
+        let started = *glide.started.get_or_insert(now);
+        let duration = Duration::from_millis(theme::WHITEBOARD_CENTRE_GLIDE_MILLIS);
+        let progress =
+            now.saturating_duration_since(started).as_secs_f32() / duration.as_secs_f32();
+        view.camera = glide.camera_at(progress);
+        if progress >= 1. {
+            view.zoom_menu.glide = None;
+        } else {
+            window.request_animation_frame();
+        }
+    }
+
+    /// Follows the mouse while the slider's knob is held; `false` when it
+    /// isn't, so the move goes on to the rest of the window.
+    pub(super) fn drag_zoom_slider(
+        &mut self,
+        mouse: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(view) = &self.whiteboard else {
+            return false;
+        };
+        if !view.zoom_menu.slider_is_held {
+            return false;
+        }
+        self.set_zoom_from_slider(mouse, cx);
+        true
+    }
+
+    /// Lets go of the slider's knob.
+    pub(super) fn release_zoom_slider(&mut self, cx: &mut Context<Self>) {
+        if let Some(view) = &mut self.whiteboard
+            && view.zoom_menu.slider_is_held
+        {
+            view.zoom_menu.slider_is_held = false;
+            cx.notify();
+        }
+    }
+
+    /// Sets the zoom to the slider's value under `mouse`.
+    fn set_zoom_from_slider(&mut self, mouse: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(slider) = self
+            .whiteboard
+            .as_ref()
+            .and_then(|view| view.zoom_menu.slider_bounds.get())
+        else {
+            return;
+        };
+        let share = f32::from(mouse.x - slider.left()) / f32::from(slider.size.width);
+        self.set_whiteboard_zoom(zoom_at_slider_share(share), cx);
+    }
+
+    // --- Drawing ----------------------------------------------------------------
+
+    /// The zoom menu, in the board's bottom-right corner: the zoom alone,
+    /// or, with the pointer on it, the button back to the centre, the
+    /// slider and the zoom.
+    pub(super) fn render_zoom_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let view = self.whiteboard.as_ref()?;
+        let zoom = view.camera.zoom;
+        let is_open = view.zoom_menu.is_open();
+        let menu = div()
+            .id("whiteboard-zoom-menu")
+            .debug_selector(|| "whiteboard-zoom-menu".to_string())
+            .absolute()
+            .bottom(px(20.))
+            .right(px(20.))
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .p(px(4.))
+            .rounded(px(12.))
+            .bg(theme::surface())
+            .border_1()
+            .border_color(theme::border())
+            .shadow(vec![BoxShadow {
+                color: theme::menu_shadow(),
+                offset: point(px(0.), px(4.)),
+                blur_radius: px(16.),
+                spread_radius: px(0.),
+                inset: false,
+            }])
+            .text_size(px(13.))
+            .text_color(theme::text())
+            // The canvas under it never hears these presses.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_hover(cx.listener(|editor, hovered: &bool, _, cx| {
+                if let Some(view) = &mut editor.whiteboard {
+                    view.zoom_menu.is_hovered = *hovered;
+                    cx.notify();
+                }
+            }))
+            .when(is_open, |menu| {
+                menu.child(self.render_back_to_centre_button(cx))
+                    .child(self.render_zoom_slider(zoom, cx))
+            })
+            .child(
+                div()
+                    .id("whiteboard-zoom-reset")
+                    .debug_selector(|| "whiteboard-zoom-reset".to_string())
+                    .h(px(28.))
+                    .min_w(px(48.))
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(8.))
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(|style| style.bg(theme::hover()))
+                    .tooltip(tooltip::plain("Zoom to 100%"))
+                    .child(zoom_label(zoom))
+                    .on_click(cx.listener(|editor, _, _, cx| {
+                        editor.set_whiteboard_zoom(1., cx);
+                    })),
+            );
+        Some(menu.into_any_element())
+    }
+
+    /// The button that glides back to the board centre.
+    fn render_back_to_centre_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("whiteboard-back-to-centre")
+            .debug_selector(|| "whiteboard-back-to-centre".to_string())
+            .size(px(28.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(8.))
+            .cursor(CursorStyle::PointingHand)
+            .hover(|style| style.bg(theme::hover()))
+            .tooltip(tooltip::plain("Back to the board centre"))
+            .child(
+                gpui::svg()
+                    .path("icons/locate-fixed.svg")
+                    .size(px(16.))
+                    .text_color(theme::text()),
+            )
+            .on_click(cx.listener(|editor, _, _, cx| editor.glide_to_board_centre(cx)))
+    }
+
+    /// The zoom's slider: a track, filled up to the knob.
+    fn render_zoom_slider(&self, zoom: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let slider_bounds = self
+            .whiteboard
+            .as_ref()
+            .map(|view| view.zoom_menu.slider_bounds.clone())
+            .unwrap_or_default();
+        let share = slider_share(zoom);
+        let width = theme::WHITEBOARD_ZOOM_SLIDER_WIDTH;
+        let knob = theme::WHITEBOARD_ZOOM_KNOB_SIZE;
+        div()
+            .id("whiteboard-zoom-slider")
+            .debug_selector(|| "whiteboard-zoom-slider".to_string())
+            .relative()
+            .w(px(width))
+            .h(px(28.))
+            .mx(px(4.))
+            .cursor(CursorStyle::PointingHand)
+            .child(
+                canvas(
+                    move |bounds, _, _| slider_bounds.set(Some(bounds)),
+                    move |bounds, _, window, _| {
+                        let track_top =
+                            bounds.center().y - px(theme::WHITEBOARD_ZOOM_TRACK_HEIGHT / 2.);
+                        let track = |left: Pixels, track_width: Pixels| {
+                            Bounds::new(
+                                point(left, track_top),
+                                size(track_width, px(theme::WHITEBOARD_ZOOM_TRACK_HEIGHT)),
+                            )
+                        };
+                        let radius = px(theme::WHITEBOARD_ZOOM_TRACK_HEIGHT / 2.);
+                        window.paint_quad(
+                            fill(
+                                track(bounds.left(), bounds.size.width),
+                                theme::whiteboard_zoom_track(),
+                            )
+                            .corner_radii(radius),
+                        );
+                        window.paint_quad(
+                            fill(
+                                track(bounds.left(), bounds.size.width * share),
+                                theme::accent(),
+                            )
+                            .corner_radii(radius),
+                        );
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top(px((28. - knob) / 2.))
+                    .left(px(width * share - knob / 2.))
+                    .size(px(knob))
+                    .rounded_full()
+                    .bg(theme::surface())
+                    .border_1()
+                    .border_color(theme::border())
+                    .shadow(vec![BoxShadow {
+                        color: theme::menu_shadow(),
+                        offset: point(px(0.), px(1.)),
+                        blur_radius: px(3.),
+                        spread_radius: px(0.),
+                        inset: false,
+                    }]),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|editor, event: &gpui::MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    if let Some(view) = &mut editor.whiteboard {
+                        view.zoom_menu.slider_is_held = true;
+                    }
+                    editor.set_zoom_from_slider(event.position, cx);
+                }),
+            )
+    }
+}
+
+/// The small cross marking the board centre at `centre`, the same size on
+/// screen whatever the zoom.
+pub(super) fn board_centre_cross(camera: Camera, centre: CanvasPoint) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let middle = bounds.origin + camera.to_view(centre);
+            let half = px(theme::WHITEBOARD_CENTRE_CROSS_SIZE / 2.);
+            let thickness = px(1.);
+            let color = theme::whiteboard_centre_cross();
+            window.paint_quad(fill(
+                Bounds::new(
+                    point(middle.x - half, middle.y - thickness / 2.),
+                    size(half * 2., thickness),
+                ),
+                color,
+            ));
+            window.paint_quad(fill(
+                Bounds::new(
+                    point(middle.x - thickness / 2., middle.y - half),
+                    size(thickness, half * 2.),
+                ),
+                color,
+            ));
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::*;
+    use crate::editor::test_support::{click, is_drawn};
+
+    #[test]
+    fn the_slider_spans_the_zoom_range() {
+        let (closest, farthest) = theme::WHITEBOARD_ZOOM_RANGE;
+        assert_eq!(slider_share(closest), 0.);
+        assert_eq!(slider_share(farthest), 1.);
+        assert!((zoom_at_slider_share(0.) - closest).abs() < 1e-5);
+        assert!((zoom_at_slider_share(1.) - farthest).abs() < 1e-4);
+    }
+
+    #[test]
+    fn the_slider_gives_back_the_zoom_it_shows() {
+        for zoom in [0.1, 0.25, 0.5, 2., 3.5] {
+            let back = zoom_at_slider_share(slider_share(zoom));
+            assert!(
+                (back - zoom).abs() / zoom < 1e-4,
+                "{zoom} came back as {back}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_slider_snaps_to_full_size() {
+        let full_size = slider_share(1.);
+        assert_eq!(zoom_at_slider_share(full_size + 0.02), 1.);
+        assert_eq!(zoom_at_slider_share(full_size - 0.02), 1.);
+        assert_ne!(zoom_at_slider_share(full_size + 0.1), 1.);
+    }
+
+    #[test]
+    fn the_zoom_is_written_as_a_whole_percentage() {
+        assert_eq!(zoom_label(1.), "100%");
+        assert_eq!(zoom_label(0.123), "12%");
+        assert_eq!(zoom_label(2.5), "250%");
+    }
+
+    #[test]
+    fn a_glide_goes_from_one_framing_to_the_other() {
+        let focus = point(px(500.), px(300.));
+        let glide = CameraGlide {
+            from: Camera::centred_on(CanvasPoint::new(-2000., 900.), 0.25, focus),
+            to: Camera::centred_on(CanvasPoint::new(120., 40.), 1., focus),
+            focus,
+            started: None,
+        };
+        assert_eq!(glide.camera_at(0.), glide.from);
+        let arrived = glide.camera_at(1.);
+        assert!((arrived.zoom - 1.).abs() < 1e-5);
+        let shown = arrived.canvas_point_at(focus);
+        assert!((shown.x - 120.).abs() < 1e-2 && (shown.y - 40.).abs() < 1e-2);
+        // Halfway in time, the zoom is past its geometric middle (the glide
+        // settles gently), and never outside the two.
+        let halfway = glide.camera_at(0.5).zoom;
+        assert!(halfway > 0.5 && halfway < 1.);
+    }
+
+    /// Opens the board "Cities": two cards side by side near the origin,
+    /// and one far away.
+    fn open_cities(
+        cx: &mut TestAppContext,
+    ) -> (gpui::Entity<Editor>, &mut gpui::VisualTestContext) {
+        use atelier_core::{Caret, DocumentKind, Workspace};
+        let mut workspace = Workspace::new();
+        let notes = workspace.create_page("Notes");
+        let board = workspace.create_whiteboard("Cities");
+        for (title, x, y) in [
+            ("Kyoto", 0., 0.),
+            ("Osaka", 300., 0.),
+            ("Reykjavik", 40_000., 9_000.),
+        ] {
+            workspace
+                .create_on_whiteboard(board, DocumentKind::Page, title, CanvasPoint::new(x, y))
+                .unwrap();
+        }
+        let (editor, cx) =
+            crate::editor::test_support::open_editor_on(cx, workspace, notes, Caret::new(1, 0));
+        editor.update(cx, |editor, cx| editor.open_document(board, cx));
+        cx.run_until_parked();
+        (editor, cx)
+    }
+
+    #[gpui::test]
+    fn a_click_on_the_zoom_sets_it_back_to_full_size(cx: &mut TestAppContext) {
+        let (editor, cx) = open_cities(cx);
+        editor.update(cx, |editor, cx| editor.set_whiteboard_zoom(0.4, cx));
+        assert!(is_drawn("whiteboard-zoom-menu", cx));
+        assert!(
+            !is_drawn("whiteboard-zoom-slider", cx),
+            "the slider waits for the pointer"
+        );
+        click("whiteboard-zoom-reset", cx);
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.whiteboard.as_ref().unwrap().camera.zoom, 1.);
+        });
+    }
+
+    #[gpui::test]
+    fn going_back_to_the_centre_shows_the_busiest_cards_at_full_size(cx: &mut TestAppContext) {
+        let (editor, cx) = open_cities(cx);
+        editor.update(cx, |editor, cx| {
+            editor.set_whiteboard_zoom(0.2, cx);
+            editor.glide_to_board_centre(cx);
+        });
+        // Play the glide to its end.
+        cx.run_until_parked();
+        editor.update(cx, |editor, _| {
+            let glide = editor.whiteboard.as_mut().unwrap().zoom_menu.glide.take();
+            if let Some(glide) = glide {
+                editor.whiteboard.as_mut().unwrap().camera = glide.camera_at(1.);
+            }
+        });
+        editor.read_with(cx, |editor, _| {
+            let view = editor.whiteboard.as_ref().unwrap();
+            let size = view.canvas_bounds().unwrap().size;
+            let shown = view.camera.canvas_point_at(editor.whiteboard_focus(size));
+            // Between Kyoto and Osaka, not out towards Reykjavik.
+            let centre = editor.board_centre().unwrap();
+            assert!(centre.x < 1000., "{centre:?}");
+            assert!((shown.x - centre.x).abs() < 0.5 && (shown.y - centre.y).abs() < 0.5);
+            assert_eq!(view.camera.zoom, 1.);
+        });
+    }
+}
