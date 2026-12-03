@@ -10,10 +10,12 @@
 #   1. Checks every repository: on `proto`, nothing uncommitted, in sync with
 #      GitHub, tag not used yet, `main` not ahead of what we have.
 #   2. Checks that the version in Cargo.toml (core and desktop) matches.
-#   3. Removes old bundles (`--clean`: also the whole `target/` folders).
-#   4. Runs `scripts/check.sh` of the core and of the desktop app.
-#   5. Shows what it will do and asks you to type the version to confirm.
-#   6. In each repository, core first: merges `proto` into `main`, tags it,
+#   3. From 0.1.0-rc.1 on, checks that the core has this version's golden
+#      workspace committed (`scripts/check-golden-workspace.sh`, ADR 0037).
+#   4. Removes old bundles (`--clean`: also the whole `target/` folders).
+#   5. Runs `scripts/check.sh` of the core and of the desktop app.
+#   6. Shows what it will do and asks you to type the version to confirm.
+#   7. In each repository, core first: merges `proto` into `main`, tags it,
 #      pushes `main` and the tag, goes back to `proto`.
 #
 # The order matters: the workflow clones the core at the same tag, so the core
@@ -97,6 +99,9 @@ for repository in "${core}" "${desktop}"; do
         fail "$(basename "${repository}")/Cargo.toml says ${cargo_version}, but ${tag} needs ${base_version}."
     echo "ok: $(basename "${repository}") ${cargo_version}"
 done
+
+step "Checking the golden workspace"
+scripts/check-golden-workspace.sh "${core}" "${version}"
 
 step "Cleaning"
 rm -rf "${desktop}/target/bundle"
