@@ -11,6 +11,7 @@
 //! - [`startup`]: which workspace opens at launch, and where it is saved;
 //! - [`key_screens`]: the recovery phrase to keep, or to type;
 //! - [`last_version`]: which version last ran here, to tell about an update;
+//! - [`updates`]: the updater: new versions checked, downloaded, installed;
 //! - [`upgrade_screen`]: a workspace saved by an older release made ready;
 //! - [`sample`]: the welcome pages, and big generated workspaces;
 //! - [`perf`]: timings printed with `--timings`;
@@ -40,6 +41,7 @@ mod sample;
 mod startup;
 mod stress_databases;
 mod theme;
+mod updates;
 mod upgrade_screen;
 mod window_frame;
 

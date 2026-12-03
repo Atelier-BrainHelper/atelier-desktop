@@ -1,0 +1,18 @@
+{
+  "version": "0.2.0",
+  "date": "2026-12-14",
+  "notes": "https://github.com/Atelier-BrainHelper/atelier-desktop/releases/tag/v0.2.0",
+  "format": 11,
+  "downloads": {
+    "macos-aarch64": {
+      "path": "/downloads/v0.2.0/update.bin",
+      "size": 44,
+      "signature": "untrusted comment: signature from a TEST key\nRURQjhnKX5Jl/VMz0Io2zQCfGtMOq6F9YqV/g2NOs6BhjYSKUzRnra43Zkrp6OY68trdmWjd/Q/GGWIV8I6i5BdPHfmaXZUlIw0=\ntrusted comment: atelier 0.2.0 macos-aarch64\nEWYY29gX+5GOZmuP1UX4slkuxJY9XPb0tVK4o76iXuQflK+uMs0WZXJJr4myJ7XD4CYD/x7vNg2X3Od1C8a8AA==\n"
+    },
+    "linux-x86_64": {
+      "path": "/downloads/v0.2.0/update.bin",
+      "size": 44,
+      "signature": "untrusted comment: signature from a TEST key\nRURQjhnKX5Jl/VMz0Io2zQCfGtMOq6F9YqV/g2NOs6BhjYSKUzRnra43Zkrp6OY68trdmWjd/Q/GGWIV8I6i5BdPHfmaXZUlIw0=\ntrusted comment: atelier 0.2.0 macos-aarch64\nEWYY29gX+5GOZmuP1UX4slkuxJY9XPb0tVK4o76iXuQflK+uMs0WZXJJr4myJ7XD4CYD/x7vNg2X3Od1C8a8AA==\n"
+    }
+  }
+}
