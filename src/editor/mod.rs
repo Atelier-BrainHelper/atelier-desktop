@@ -503,6 +503,10 @@ pub struct Editor {
     sidebar_drag: Option<SidebarDrag>,
     /// The tree's row about to unfold under a carried document.
     pending_unfold: Option<document_drop::PendingUnfold>,
+    /// In a read-only workspace, the pages whose toggles were opened or
+    /// closed: the editor shows these copies instead of the saved pages,
+    /// for this session only (the workspace keeps its toggles as saved).
+    read_only_toggled_pages: HashMap<DocumentId, Page>,
     /// Whether the last press on a sidebar row became a drag: its click
     /// then does nothing.
     sidebar_press_dragged: bool,
@@ -774,9 +778,17 @@ impl Editor {
             async {}
         })
         .detach();
-        // Settings shows what the updater does as it happens.
+        // Settings shows what the updater does as it happens, and a card
+        // says once when an update is ready.
         if let Some(updater) = crate::updates::Updater::global(cx) {
-            cx.observe(&updater, |_, _, cx| cx.notify()).detach();
+            cx.observe(&updater, |editor, updater, cx| {
+                let ready = updater.update(cx, |updater, _| updater.take_ready_announcement());
+                if let Some(update) = ready {
+                    editor.announce_ready_update(&update, cx);
+                }
+                cx.notify();
+            })
+            .detach();
         }
         Self {
             workspace,
@@ -811,6 +823,7 @@ impl Editor {
             listed_header: (None, None),
             sidebar_drag: None,
             pending_unfold: None,
+            read_only_toggled_pages: HashMap::new(),
             sidebar_press_dragged: false,
             sidebar_row_bounds: Rc::default(),
             sidebar_keyboard_page: None,
@@ -1076,8 +1089,12 @@ impl Editor {
 
     // --- State helpers ------------------------------------------------------
 
-    /// The open page.
+    /// The open page: in a read-only workspace, its copy with the toggles
+    /// opened or closed in this session, if any.
     fn page(&self) -> &Page {
+        if let Some(toggled_page) = self.read_only_toggled_pages.get(&self.shown_page) {
+            return toggled_page;
+        }
         self.workspace
             .page(self.shown_page)
             .expect("the open page is the most recently used, so it stays loaded")
@@ -1854,6 +1871,10 @@ impl Editor {
         if self.page().blocks[caret_block].kind.toggle_open().is_some() {
             return self.toggle_open(caret_block, cx);
         }
+        // A to-do's tick is part of the page: a read-only workspace keeps it.
+        if self.is_read_only() {
+            return;
+        }
         self.start_undo_step(EditKind::Other);
         self.edit_page(|page| page.toggle_todo(caret_block));
         cx.notify();
@@ -1862,8 +1883,19 @@ impl Editor {
     /// Opens or closes a toggle (its arrow, or Cmd+Enter). The cursor leaves
     /// the children it hides.
     fn toggle_open(&mut self, block_index: usize, cx: &mut Context<Self>) {
-        self.start_undo_step(EditKind::Other);
         let caret = self.caret;
+        // Reading a toggle means opening it: a read-only workspace does it
+        // on the editor's own copy of the page, never saved.
+        if self.is_read_only() {
+            let saved_page = self.page().clone();
+            let toggled_page = self
+                .read_only_toggled_pages
+                .entry(self.shown_page)
+                .or_insert(saved_page);
+            let new_caret = toggled_page.toggle_open(block_index, caret);
+            return self.set_caret(new_caret, cx);
+        }
+        self.start_undo_step(EditKind::Other);
         let new_caret = self.edit_page(|page| page.toggle_open(block_index, caret));
         self.set_caret(new_caret, cx);
     }
@@ -2552,8 +2584,14 @@ impl Editor {
     }
 
     /// Click under the last block: puts the cursor in an empty paragraph
-    /// at the end, creating it if needed.
+    /// at the end, creating it if needed. A read-only workspace gets no new
+    /// paragraph: the cursor goes to the end of the last block.
     fn put_cursor_at_page_end(&mut self, cx: &mut Context<Self>) {
+        if self.is_read_only() {
+            let last_index = self.page().blocks.len() - 1;
+            let last_length = self.page().blocks[last_index].text.len();
+            return self.set_caret(Caret::new(last_index, last_length), cx);
+        }
         let last_block = self
             .page()
             .blocks
@@ -3657,7 +3695,10 @@ impl Editor {
             .justify_center()
             .text_size(px(12.))
             .line_height(px(16.))
-            .cursor(CursorStyle::PointingHand)
+            // A read-only workspace keeps its ticks: no pointing hand.
+            .when(!self.is_read_only(), |checkbox| {
+                checkbox.cursor(CursorStyle::PointingHand)
+            })
             .map(|checkbox| {
                 if checked {
                     checkbox
@@ -3676,6 +3717,9 @@ impl Editor {
                 cx.listener(move |editor, _, _, cx| {
                     // Ticking the box must not also move the cursor.
                     cx.stop_propagation();
+                    if editor.is_read_only() {
+                        return;
+                    }
                     editor.start_undo_step(EditKind::Other);
                     editor.edit_page(|page| page.toggle_todo(block_index));
                     cx.notify();

@@ -267,6 +267,8 @@ mod tests {
                 "add-page-icon",
                 "add-page-cover",
                 "new-page",
+                "new-whiteboard",
+                "new-database",
             ],
             |_, _, _| {},
         );
@@ -368,6 +370,76 @@ mod tests {
             );
         });
         cx.simulate_mouse_up(away, MouseButton::Left, Modifiers::none());
+    }
+
+    #[gpui::test]
+    fn a_click_under_a_read_only_page_puts_the_cursor_at_its_end(cx: &mut TestAppContext) {
+        let (workspace, page_id) = read_only_workspace();
+        let (editor, cx) = open_editor_on(cx, workspace, page_id, Caret::new(1, 0));
+
+        editor.update(cx, |editor, cx| editor.put_cursor_at_page_end(cx));
+
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.page().blocks.len(), 4, "no paragraph is added");
+            assert_eq!(editor.caret, Caret::new(3, "Third".len()));
+        });
+    }
+
+    #[gpui::test]
+    fn a_read_only_page_opens_no_equation_nor_date_field(cx: &mut TestAppContext) {
+        let mut workspace = Workspace::new();
+        let page_id = workspace.create_page("Maths");
+        workspace.edit_page(page_id, |page| {
+            page.blocks.push(Block::new(BlockKind::Paragraph, "Area"));
+            page.insert_equation(Caret::new(1, 0), "x^2").unwrap();
+        });
+        let workspace = workspace.into_read_only().unwrap();
+        let (editor, cx) = open_editor_on(cx, workspace, page_id, Caret::new(1, 0));
+
+        editor.update(cx, |editor, cx| {
+            assert!(editor.page().equation_at(1, 0).is_some(), "an equation");
+            editor.open_equation_editor_on(1, 0, cx);
+            assert!(editor.equation_editor.is_none());
+            editor.open_new_date_editor(1, 0..2, cx);
+            assert!(editor.date_editor.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn a_read_only_toggle_opens_and_closes_for_the_session_only(cx: &mut TestAppContext) {
+        let mut workspace = Workspace::new();
+        let page_id = workspace.create_page("Answers");
+        workspace.edit_page(page_id, |page| {
+            page.blocks = vec![
+                Block::new(BlockKind::Title, "Answers"),
+                Block::new(BlockKind::Toggle { open: false }, "Spoiler"),
+                Block::new(BlockKind::Paragraph, "Hidden").at_depth(1),
+            ];
+        });
+        let workspace = workspace.into_read_only().unwrap();
+        let (editor, cx) = open_editor_on(cx, workspace, page_id, Caret::new(1, 0));
+        let saved_page = editor.read_with(cx, |editor, _| {
+            editor.workspace.page(page_id).unwrap().clone()
+        });
+
+        editor.update(cx, |editor, cx| editor.toggle_open(1, cx));
+        cx.run_until_parked();
+
+        editor.read_with(cx, |editor, _| {
+            assert!(
+                !editor.page().is_hidden(2),
+                "the toggle shows what it holds"
+            );
+            assert!(editor.block_layout(2).is_some(), "and it is drawn");
+            assert_eq!(
+                editor.workspace.page(page_id),
+                Some(&saved_page),
+                "the workspace keeps the toggle closed"
+            );
+        });
+
+        editor.update(cx, |editor, cx| editor.toggle_open(1, cx));
+        editor.read_with(cx, |editor, _| assert!(editor.page().is_hidden(2)));
     }
 
     #[test]

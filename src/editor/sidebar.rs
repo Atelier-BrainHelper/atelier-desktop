@@ -539,22 +539,31 @@ impl Editor {
                     })
                     .child(self.render_settings_entry(cx))
                     .child(div().flex_1())
-                    .child(
-                        sidebar_icon_button("new-whiteboard", "icons/presentation.svg", 18.)
-                            .tooltip(tooltip::plain("New whiteboard"))
-                            .on_click(cx.listener(|editor, _, window, cx| {
-                                window.focus(&editor.focus_handle, cx);
-                                editor.create_top_level_whiteboard(cx);
-                            })),
-                    )
-                    .child(
-                        sidebar_icon_button("new-database", "icons/database.svg", 18.)
-                            .tooltip(tooltip::plain("New database"))
-                            .on_click(cx.listener(|editor, _, window, cx| {
-                                window.focus(&editor.focus_handle, cx);
-                                editor.create_top_level_database(cx);
-                            })),
-                    )
+                    .when(!self.is_read_only(), |footer| {
+                        footer
+                            .child(
+                                sidebar_icon_button(
+                                    "new-whiteboard",
+                                    "icons/presentation.svg",
+                                    18.,
+                                )
+                                .tooltip(tooltip::plain("New whiteboard"))
+                                .on_click(cx.listener(
+                                    |editor, _, window, cx| {
+                                        window.focus(&editor.focus_handle, cx);
+                                        editor.create_top_level_whiteboard(cx);
+                                    },
+                                )),
+                            )
+                            .child(
+                                sidebar_icon_button("new-database", "icons/database.svg", 18.)
+                                    .tooltip(tooltip::plain("New database"))
+                                    .on_click(cx.listener(|editor, _, window, cx| {
+                                        window.focus(&editor.focus_handle, cx);
+                                        editor.create_top_level_database(cx);
+                                    })),
+                            )
+                    })
                     .child(self.render_trash_entry(cx)),
             )
             .child(self.render_workspace_name(cx))

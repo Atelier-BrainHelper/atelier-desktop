@@ -56,6 +56,10 @@ impl Editor {
         offset: usize,
         cx: &mut Context<Self>,
     ) {
+        // The panel changes the date: a read-only workspace keeps it.
+        if self.is_read_only() {
+            return;
+        }
         let Some((_, date)) = self.page().date_at(block_index, offset) else {
             return;
         };
@@ -80,6 +84,9 @@ impl Editor {
         selected_range: Range<usize>,
         cx: &mut Context<Self>,
     ) {
+        if self.is_read_only() {
+            return;
+        }
         self.close_fields(cx);
         let position = self.field_position_below(block_index, selected_range.start);
         self.date_editor = Some(DateEditor {

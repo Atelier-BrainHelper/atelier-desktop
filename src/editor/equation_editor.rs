@@ -89,6 +89,11 @@ impl Editor {
         source: &str,
         cx: &mut Context<Self>,
     ) {
+        // Leaving the field saves the equation: a read-only workspace
+        // keeps it as it is.
+        if self.is_read_only() {
+            return;
+        }
         // Clicking elsewhere first leaves any other field.
         self.close_fields(cx);
         let position = self.field_position_below(block_index, offset);
