@@ -6,6 +6,7 @@
 //!
 //! - [`editor`]: the window: sidebar, top bar and block editor;
 //! - [`navigation`]: back and forward between pages;
+//! - [`network`]: the app's only HTTP client;
 //! - [`theme`]: colors and typography (design tokens);
 //! - [`startup`]: which workspace opens at launch, and where it is saved;
 //! - [`key_screens`]: the recovery phrase to keep, or to type;
@@ -30,6 +31,7 @@ mod icon_search;
 mod key_screens;
 mod last_version;
 mod navigation;
+mod network;
 mod newer_workspace_screen;
 mod page_icons;
 mod perf;
