@@ -160,6 +160,9 @@ pub struct Updater {
     channel: Channel,
     /// The update prepared next to the app, installed when it quits.
     staged: Option<StagedUpdate>,
+    /// Whether the window was told that the prepared update is ready
+    /// (its notification card is shown once).
+    announced_ready: bool,
     /// The download's bytes so far, written by the background thread.
     received: Arc<AtomicU64>,
     /// Set to stop a running download.
@@ -211,6 +214,7 @@ impl Updater {
             automatic: preferences.automatic_updates,
             channel: preferences.update_channel,
             staged: None,
+            announced_ready: false,
             received: Arc::new(AtomicU64::new(0)),
             cancelled: Arc::new(AtomicBool::new(false)),
             work: None,
@@ -257,6 +261,18 @@ impl Updater {
     /// The channel followed.
     pub fn channel(&self) -> Channel {
         self.channel
+    }
+
+    /// The update that just became ready, the first time it is asked
+    /// for: the window then shows its notification card, once.
+    pub fn take_ready_announcement(&mut self) -> Option<AvailableUpdate> {
+        match &self.state {
+            UpdaterState::Ready(update) if !self.announced_ready => {
+                self.announced_ready = true;
+                Some(update.clone())
+            }
+            _ => None,
+        }
     }
 
     /// Whether this copy updates itself at all (Settings hides its
@@ -424,6 +440,7 @@ impl Updater {
             Ok(staged) => {
                 log::info!("updates: Atelier {} is ready to install", update.version);
                 self.staged = Some(staged);
+                self.announced_ready = false;
                 UpdaterState::Ready(update)
             }
             Err(UpdateError::Network(crate::network::NetworkError::Cancelled)) => {
@@ -517,14 +534,15 @@ impl Updater {
     }
 }
 
+/// What the tests of the updater and of the window share: the fixtures'
+/// update, served on this computer, and an updater that reads it.
 #[cfg(test)]
-mod tests {
+pub(crate) mod testing {
     use super::*;
     use crate::network::test_server::{TestResponse, TestServer};
-    use gpui::TestAppContext;
     use std::fs;
 
-    fn fixture(name: &str) -> Vec<u8> {
+    pub(crate) fn fixture(name: &str) -> Vec<u8> {
         fs::read(
             PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/fixtures/updates")
@@ -533,7 +551,7 @@ mod tests {
         .unwrap()
     }
 
-    fn serve() -> TestServer {
+    pub(crate) fn serve() -> TestServer {
         TestServer::start(vec![
             (
                 "/feeds/stable.json",
@@ -551,7 +569,11 @@ mod tests {
     }
 
     /// An updater reading `server`, replacing an AppImage in `folder`.
-    fn setup(server: &TestServer, folder: &std::path::Path, running: &str) -> UpdaterSetup {
+    pub(crate) fn setup(
+        server: &TestServer,
+        folder: &std::path::Path,
+        running: &str,
+    ) -> UpdaterSetup {
         let installed = folder.join("Atelier.AppImage");
         fs::write(&installed, b"old").unwrap();
         UpdaterSetup {
@@ -564,6 +586,14 @@ mod tests {
             platform: "macos-aarch64".to_string(),
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::{fixture, serve, setup};
+    use super::*;
+    use gpui::TestAppContext;
+    use std::fs;
 
     #[test]
     fn the_development_option_names_the_feeds() {

@@ -1,8 +1,8 @@
 //! The notification card: a card in the bottom-right corner of the window
 //! that tells about something new, with a title, a line of text and a
-//! button (glossary: "Notification card"). The first one says that
-//! Atelier was updated, with "What's new" (ADR 0038 in the docs
-//! repository).
+//! button (glossary: "Notification card"). Two say something about
+//! updates (ADR 0038 in the docs repository): Atelier was updated, with
+//! "What's new"; a newer version is ready, with "Restart to update".
 //!
 //! - One card at a time: a new one replaces the one shown.
 //! - It goes by itself after `theme::NOTIFICATION_CARD_SHOWN_FOR_MS`,
@@ -32,10 +32,18 @@ pub(super) struct NotificationCard {
     hiding: Option<Task<()>>,
 }
 
-/// The one button a card may have: it opens a web page.
+/// The one button a card may have.
 struct CardButton {
     label: &'static str,
-    address: String,
+    action: CardAction,
+}
+
+/// What a card's button does.
+enum CardAction {
+    /// Opens a web page.
+    Open(String),
+    /// Installs the update the updater prepared, then relaunches the app.
+    RestartToUpdate,
 }
 
 impl Editor {
@@ -49,7 +57,26 @@ impl Editor {
             versions_text(previous_version, running),
             Some(CardButton {
                 label: "What's new",
-                address: crate::last_version::release_notes_address(running),
+                action: CardAction::Open(crate::last_version::release_notes_address(running)),
+            }),
+            cx,
+        );
+    }
+
+    /// Says that a newer version is downloaded, checked and ready: it is
+    /// installed when the app quits, or now with "Restart to update". Said
+    /// once per update; Settings › Updates keeps the same button.
+    pub(super) fn announce_ready_update(
+        &mut self,
+        update: &crate::updates::feed::AvailableUpdate,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_notification_card(
+            format!("Atelier {} is ready", update.version),
+            ready_update_text(update.readies_workspace),
+            Some(CardButton {
+                label: "Restart to update",
+                action: CardAction::RestartToUpdate,
             }),
             cx,
         );
@@ -171,7 +198,11 @@ impl Editor {
                     .child(card.text.clone()),
             )
             .children(card.button.as_ref().map(|button| {
-                let address = button.address.clone();
+                let restarts = matches!(button.action, CardAction::RestartToUpdate);
+                let address = match &button.action {
+                    CardAction::Open(address) => Some(address.clone()),
+                    CardAction::RestartToUpdate => None,
+                };
                 div().pt(px(8.)).flex().child(
                     div()
                         .id("notification-card-button")
@@ -188,13 +219,30 @@ impl Editor {
                             MouseButton::Left,
                             cx.listener(move |editor, _, _, cx| {
                                 cx.stop_propagation();
-                                cx.open_url(&address);
                                 editor.hide_notification_card(cx);
+                                if let Some(address) = &address {
+                                    cx.open_url(address);
+                                }
+                                if restarts
+                                    && let Some(updater) = crate::updates::Updater::global(cx)
+                                {
+                                    updater.update(cx, |updater, cx| updater.restart_to_update(cx));
+                                }
                             }),
                         ),
                 )
             }));
         Some(fade_in("notification-card", panel).into_any_element())
+    }
+}
+
+/// The line under "Atelier 0.2.0 is ready": when it installs, and whether
+/// older versions will still change the workspace after it.
+fn ready_update_text(readies_workspace: bool) -> &'static str {
+    if readies_workspace {
+        "It is installed when you quit. Older versions of Atelier won't be able to change your workspace after it."
+    } else {
+        "It is installed when you quit."
     }
 }
 
@@ -274,6 +322,42 @@ mod tests {
             !is_drawn("notification-card", cx),
             "the card goes once used"
         );
+    }
+
+    #[test]
+    fn the_ready_card_says_when_the_workspace_changes() {
+        assert_eq!(ready_update_text(false), "It is installed when you quit.");
+        assert!(ready_update_text(true).contains("Older versions of Atelier"));
+    }
+
+    #[gpui::test]
+    fn a_ready_update_shows_its_card_once_and_restarts_to_install(cx: &mut TestAppContext) {
+        use crate::updates::Updater;
+        use crate::updates::testing::{fixture, serve, setup};
+
+        let server = serve();
+        let folder = tempfile::tempdir().unwrap();
+        let installed = folder.path().join("Atelier.AppImage");
+        let updater = cx.update(|cx| Updater::start(setup(&server, folder.path(), "0.1.0"), cx));
+        let restart = cx.expect_restart();
+        let (_, cx) = open_editor(cx, PAGE, Caret::new(0, 0));
+
+        updater.update(cx, |updater, cx| updater.check(true, cx));
+        cx.run_until_parked();
+        assert!(is_drawn("notification-card", cx), "the ready card shows");
+
+        // Its button installs now, then relaunches the installed app.
+        click("notification-card-button", cx);
+        let mut restart = restart;
+        let (relaunched, _) = restart.try_recv().unwrap().expect("the app restarts");
+        assert_eq!(relaunched, Some(installed.clone()));
+        assert_eq!(std::fs::read(&installed).unwrap(), fixture("update.bin"));
+        assert!(!is_drawn("notification-card", cx));
+
+        // Shown once: the next change of the updater doesn't bring it back.
+        updater.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert!(!is_drawn("notification-card", cx));
     }
 
     #[gpui::test]
