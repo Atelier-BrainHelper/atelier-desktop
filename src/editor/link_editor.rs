@@ -17,7 +17,6 @@ use atelier_core::{Caret, EditKind, is_openable_address};
 use gpui::{AnyElement, Context, Pixels, Point, anchored, deferred, div, point, prelude::*, px};
 
 use super::Editor;
-use super::cell_editing::menu_panel;
 use super::text_field::TextField;
 use crate::theme;
 
@@ -164,9 +163,10 @@ impl Editor {
                 .px(px(8.))
                 .mx(px(4.))
                 .rounded(px(4.))
-                .bg(theme::hover())
+                .bg(theme::palette(cx).hover)
                 .overflow_hidden(),
             "Paste a link…",
+            cx,
         );
         Some(
             deferred(
@@ -174,7 +174,7 @@ impl Editor {
                     .position(link_editor.position)
                     .snap_to_window_with_margin(px(8.))
                     .child(
-                        menu_panel("link-editor")
+                        self.menu_panel("link-editor", cx)
                             .w(px(320.))
                             .pt(px(4.))
                             .on_mouse_down_out(cx.listener(|editor, _, _, cx| {
@@ -186,7 +186,7 @@ impl Editor {
                                     .px(px(10.))
                                     .pt(px(4.))
                                     .text_size(px(12.))
-                                    .text_color(theme::text_muted())
+                                    .text_color(theme::palette(cx).text_muted)
                                     .child("Enter to link · empty to remove · Esc to cancel"),
                             ),
                     ),

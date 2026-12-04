@@ -240,7 +240,7 @@ impl Editor {
     /// The carried document's icon and title, following the pointer: always
     /// for a row of the tree, over the sidebar for a page block or a card
     /// (elsewhere, the block or the card itself shows the drag).
-    pub(super) fn render_document_drag_label(&self) -> Option<AnyElement> {
+    pub(super) fn render_document_drag_label(&self, cx: &gpui::App) -> Option<AnyElement> {
         let (documents, position) = self
             .sidebar_drag_label_place()
             .or_else(|| self.block_drag_label_place())
@@ -256,12 +256,13 @@ impl Editor {
             Some(displayed_icon(info).into_any_element()),
             title,
             position,
+            cx,
         ))
     }
 
     /// Over an open database, while a page from the tree would become its
     /// row: an outline around the database.
-    pub(super) fn render_database_drop_outline(&self) -> Option<AnyElement> {
+    pub(super) fn render_database_drop_outline(&self, cx: &gpui::App) -> Option<AnyElement> {
         (self.sidebar_drag_drop() == Some(DocumentDrop::Database)).then(|| {
             div()
                 .debug_selector(|| "database-drop-outline".to_string())
@@ -269,7 +270,7 @@ impl Editor {
                 .inset_0()
                 .rounded(px(theme::PAGE_CORNER_RADIUS))
                 .border_2()
-                .border_color(theme::accent())
+                .border_color(theme::palette(cx).accent)
                 .into_any_element()
         })
     }

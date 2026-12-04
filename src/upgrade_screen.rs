@@ -251,14 +251,14 @@ impl Render for UpgradeScreen {
             .px(px(32.))
             .pt(px(44.))
             .pb(px(24.))
-            .bg(theme::background())
-            .text_color(theme::text())
+            .bg(theme::palette(cx).page)
+            .text_color(theme::palette(cx).text)
             .font_family(theme::UI_FONT_FAMILY)
             .text_size(px(14.))
             .line_height(px(20.));
         let screen = match &self.state {
             UpgradeState::Running { .. } => {
-                screen.child(title(running_title())).child(moving_bar())
+                screen.child(title(running_title())).child(moving_bar(cx))
             }
             UpgradeState::Failed { retry, reason } => {
                 let can_try_again = !matches!(retry, Retry::Nothing);
@@ -266,13 +266,13 @@ impl Render for UpgradeScreen {
                     .child(title(FAILED_TITLE))
                     .child(
                         div()
-                            .text_color(theme::text_muted())
+                            .text_color(theme::palette(cx).text_muted)
                             .child(FAILED_EXPLANATION),
                     )
                     .child(
                         div()
                             .text_size(px(13.))
-                            .text_color(theme::danger())
+                            .text_color(theme::palette(cx).danger)
                             .child(reason.clone()),
                     )
                     .child(
@@ -282,16 +282,16 @@ impl Render for UpgradeScreen {
                             .gap(px(10.))
                             .when_some(app_log::log_path(), |buttons, log| {
                                 buttons.child(
-                                    button("show-log", "Show the log", false)
+                                    button("show-log", "Show the log", false, cx)
                                         .on_click(move |_, _, cx| cx.reveal_path(log)),
                                 )
                             })
                             .child(
-                                button("quit", "Quit", !can_try_again)
+                                button("quit", "Quit", !can_try_again, cx)
                                     .on_click(|_, _, cx| cx.quit()),
                             )
                             .when(can_try_again, |buttons| {
-                                buttons.child(button("try-again", "Try again", true).on_click(
+                                buttons.child(button("try-again", "Try again", true, cx).on_click(
                                     cx.listener(|screen, _, window, cx| {
                                         screen.try_again(window, cx)
                                     }),
@@ -300,7 +300,7 @@ impl Render for UpgradeScreen {
                     )
             }
         };
-        window_frame::frame(screen, window)
+        window_frame::frame(screen, window, cx)
     }
 }
 
@@ -315,13 +315,13 @@ fn title(text: impl Into<SharedString>) -> impl IntoElement {
 
 /// A bar that keeps moving across its track: something is happening,
 /// with no count to show.
-fn moving_bar() -> impl IntoElement {
+fn moving_bar(cx: &gpui::App) -> impl IntoElement {
     let track = div()
         .debug_selector(|| "moving-bar".to_string())
         .w_full()
         .h(px(4.))
         .rounded(px(2.))
-        .bg(theme::border())
+        .bg(theme::palette(cx).stroke)
         .overflow_hidden()
         .relative();
     let bar = div()
@@ -330,7 +330,7 @@ fn moving_bar() -> impl IntoElement {
         .h_full()
         .w(relative(0.3))
         .rounded(px(2.))
-        .bg(theme::accent())
+        .bg(theme::palette(cx).accent)
         .with_animation(
             "moving-bar",
             Animation::new(BAR_CROSSING).repeat(),
@@ -342,7 +342,12 @@ fn moving_bar() -> impl IntoElement {
 
 /// A button: filled with the accent colour when `primary`, outlined
 /// otherwise.
-fn button(id: &'static str, label: &'static str, primary: bool) -> gpui::Stateful<gpui::Div> {
+fn button(
+    id: &'static str,
+    label: &'static str,
+    primary: bool,
+    cx: &gpui::App,
+) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .debug_selector(move || id.to_string())
@@ -352,12 +357,14 @@ fn button(id: &'static str, label: &'static str, primary: bool) -> gpui::Statefu
         .cursor_pointer()
         .map(|button| {
             if primary {
-                button.bg(theme::accent()).text_color(theme::background())
+                button
+                    .bg(theme::palette(cx).cta)
+                    .text_color(theme::palette(cx).cta_text)
             } else {
                 button
                     .border_1()
-                    .border_color(theme::border())
-                    .hover(|style| style.bg(theme::hover()))
+                    .border_color(theme::palette(cx).stroke)
+                    .hover(|style| style.bg(theme::palette(cx).hover))
             }
         })
         .child(label)

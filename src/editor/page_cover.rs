@@ -506,11 +506,11 @@ impl Editor {
                 .px(px(8.))
                 .py(px(3.))
                 .rounded(px(4.))
-                .bg(theme::surface())
+                .bg(theme::palette(cx).surface)
                 .text_size(px(13.))
-                .text_color(theme::text_muted())
+                .text_color(theme::palette(cx).text_muted)
                 .cursor(CursorStyle::PointingHand)
-                .hover(|style| style.bg(theme::sidebar_control()))
+                .hover(|style| style.bg(theme::palette(cx).field))
                 .child(label)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         };
@@ -611,9 +611,9 @@ impl Editor {
                                     .px(px(10.))
                                     .py(px(4.))
                                     .rounded(px(4.))
-                                    .bg(theme::backdrop())
+                                    .bg(theme::palette(cx).backdrop)
                                     .text_size(px(13.))
-                                    .text_color(theme::background())
+                                    .text_color(theme::palette(cx).white)
                                     .child("Drag the image to reposition it"),
                             ),
                     )
@@ -669,7 +669,7 @@ impl Editor {
                 .border_1()
                 .border_color(gpui::transparent_black())
                 .cursor(CursorStyle::PointingHand)
-                .hover(|style| style.bg(theme::hover()))
+                .hover(|style| style.bg(theme::palette(cx).hover))
                 .child(label)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         };
@@ -681,7 +681,7 @@ impl Editor {
                 .flex()
                 .gap(px(4.))
                 .text_size(px(14.))
-                .text_color(theme::text_muted())
+                .text_color(theme::palette(cx).text_muted)
                 .when(!files_are_dragged, |actions| {
                     actions
                         .opacity(0.)
@@ -702,12 +702,13 @@ impl Editor {
                                     .debug_selector(|| "add-page-cover-drop-target".to_string())
                                     .border_1()
                                     .border_dashed()
-                                    .border_color(theme::accent())
-                                    .bg(theme::cover_drop_target())
-                                    .text_color(theme::accent())
+                                    .border_color(theme::palette(cx).accent)
+                                    .bg(theme::palette(cx).accent_wash())
+                                    .text_color(theme::palette(cx).accent)
                             })
-                            .drag_over::<ExternalPaths>(|style, _, _, _| {
-                                style.bg(theme::sidebar_drop_target())
+                            .drag_over::<ExternalPaths>({
+                                let drop_target = theme::palette(cx).drop_target();
+                                move |style, _, _, _| style.bg(drop_target)
                             })
                             .on_click(cx.listener(move |editor, _, window, cx| {
                                 editor.open_cover_picker(page, window.mouse_position(), cx);

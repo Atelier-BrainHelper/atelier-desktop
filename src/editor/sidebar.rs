@@ -9,9 +9,8 @@ use std::time::Instant;
 
 use atelier_core::{DocumentId, DocumentKind, ViewBlock};
 use gpui::{
-    AnyElement, BoxShadow, Context, CursorStyle, Div, FontWeight, Hsla, IntoElement, MouseButton,
-    Pixels, SharedString, Stateful, Svg, Window, canvas, div, linear_color_stop, linear_gradient,
-    point, prelude::*, px, svg,
+    AnyElement, Context, CursorStyle, Div, FontWeight, Hsla, IntoElement, MouseButton, Pixels,
+    SharedString, Stateful, Svg, Window, canvas, div, point, prelude::*, px, svg,
 };
 
 use super::material::{PaperCorners, ScrollFade};
@@ -56,6 +55,7 @@ fn sidebar_icon_button(
     element_id: &'static str,
     icon_path: &'static str,
     icon_size: f32,
+    cx: &gpui::App,
 ) -> Stateful<Div> {
     div()
         .id(element_id)
@@ -63,14 +63,15 @@ fn sidebar_icon_button(
         .size(px(icon_size))
         .rounded(px(4.))
         .cursor(CursorStyle::PointingHand)
-        .hover(|style| style.bg(theme::hover()))
-        .child(sidebar_icon(icon_path, icon_size, theme::sidebar_icon()))
+        .hover(|style| style.bg(theme::palette(cx).hover))
+        .child(sidebar_icon(icon_path, icon_size, theme::palette(cx).icon))
 }
 
 /// The row of favourite tiles under the search field. Favourites don't
 /// exist yet: the tiles are empty and do nothing, they only hold the place
-/// in the layout.
-fn render_favourites_placeholder() -> impl IntoElement {
+/// in the layout. `floating_amount` says how far the sidebar floats, which
+/// sets the tiles' fill.
+fn render_favourites_placeholder(floating_amount: f32, cx: &gpui::App) -> impl IntoElement {
     div()
         .id("sidebar-favourites")
         .debug_selector(|| "sidebar-favourites".to_string())
@@ -82,7 +83,7 @@ fn render_favourites_placeholder() -> impl IntoElement {
                 .w(px(theme::FAVOURITE_TILE_WIDTH))
                 .h(px(theme::FAVOURITE_TILE_HEIGHT))
                 .rounded(px(theme::FAVOURITE_TILE_RADIUS))
-                .bg(theme::sidebar_control())
+                .bg(theme::palette(cx).sidebar_field(floating_amount))
         }))
 }
 
@@ -208,12 +209,19 @@ impl Editor {
         cx.notify();
     }
 
-    /// The app's paper (the floating sidebar's material, also under every
-    /// menu), filling its parent, under its content. From the back: white,
-    /// then, when it floats over the page (`shows_the_page`), the page's
-    /// softened cover and text; the paper's tint, the glow of emoji, a
-    /// light from the top left, the grain, and a thin bright edge.
-    pub(super) fn paper_layers(&self, corner_radius: f32, shows_the_page: bool) -> gpui::Div {
+    /// The Paper (ADR 0044), the floating sidebar's material, filling its
+    /// parent, under its content. From the back: the page's colour, then,
+    /// when it floats over the page (`shows_the_page`), the page's softened
+    /// cover and text; the Paper's tint, the glow of emoji, a light from
+    /// the top left, the grain, the stroke and a 1 px highlight along the
+    /// top.
+    pub(super) fn paper_layers(
+        &self,
+        corner_radius: f32,
+        shows_the_page: bool,
+        cx: &gpui::App,
+    ) -> gpui::Div {
+        let palette = theme::palette(cx);
         let corners = PaperCorners::Rounded(corner_radius);
         div()
             .absolute()
@@ -222,7 +230,7 @@ impl Editor {
             .size_full()
             .overflow_hidden()
             .rounded(px(corner_radius))
-            .bg(theme::background())
+            .bg(palette.page)
             .when_some(
                 self.cover_under_paper().filter(|_| shows_the_page),
                 |paper, cover| paper.child(material::blurred_cover(cover, corners)),
@@ -239,7 +247,7 @@ impl Editor {
                     .absolute()
                     .size_full()
                     .rounded(px(corner_radius))
-                    .bg(theme::paper_tint(self.paper_color)),
+                    .bg(palette.paper_tint()),
             )
             .when(shows_the_page, |paper| {
                 paper.child(material::emoji_glow(
@@ -248,36 +256,9 @@ impl Editor {
                     corners,
                 ))
             })
-            .child(
-                div()
-                    .absolute()
-                    .size_full()
-                    .rounded(px(corner_radius))
-                    .bg(linear_gradient(
-                        160.,
-                        linear_color_stop(theme::paper_sheen(), 0.),
-                        linear_color_stop(
-                            theme::paper_sheen().opacity(0.),
-                            theme::PAPER_SHEEN_REACH,
-                        ),
-                    )),
-            )
+            .child(material::paper_sheen(corner_radius, palette.sheen))
             .child(material::paper_grain(corners, theme::PAPER_GRAIN))
-            .child(
-                div()
-                    .absolute()
-                    .size_full()
-                    .rounded(px(corner_radius))
-                    .border_1()
-                    .border_color(theme::paper_edge())
-                    .shadow(vec![BoxShadow {
-                        color: theme::paper_highlight(),
-                        offset: point(px(0.), px(1.)),
-                        blur_radius: px(0.),
-                        spread_radius: px(0.),
-                        inset: true,
-                    }]),
-            )
+            .child(material::paper_edge(corner_radius, palette))
     }
 
     /// The sidebar, as designed in Figma ("Paper Mac"): the window controls,
@@ -304,7 +285,7 @@ impl Editor {
         let is_floating = layout.floating_amount > 0.01;
         let sidebar_scroll = self.sidebar_scroll.clone();
         let frost = self
-            .paper_layers(theme::FLOATING_SIDEBAR_RADIUS, is_floating)
+            .paper_layers(theme::FLOATING_SIDEBAR_RADIUS, is_floating, cx)
             .opacity(layout.floating_amount);
 
         div()
@@ -324,10 +305,6 @@ impl Editor {
             .rounded(px(theme::FLOATING_SIDEBAR_RADIUS))
             .when(is_floating, |sidebar| {
                 let strength = layout.floating_amount;
-                let faded = |color: gpui::Hsla| gpui::Hsla {
-                    a: color.a * strength,
-                    ..color
-                };
                 // Floating, the sidebar hides the window under it from the
                 // mouse, so the window no longer hears the moves: the
                 // sidebar passes them on, or a drag of its pages would
@@ -335,33 +312,11 @@ impl Editor {
                 sidebar
                     .occlude()
                     .on_mouse_move(cx.listener(Self::on_mouse_move))
-                    .shadow(vec![
-                        BoxShadow {
-                            color: faded(theme::floating_sidebar_shadow()),
-                            offset: point(px(0.), px(10.)),
-                            blur_radius: px(28.),
-                            spread_radius: px(0.),
-                            inset: false,
-                        },
-                        BoxShadow {
-                            color: faded(theme::floating_sidebar_contact_shadow()),
-                            offset: point(px(0.), px(2.)),
-                            blur_radius: px(5.),
-                            spread_radius: px(0.),
-                            inset: false,
-                        },
-                        BoxShadow {
-                            color: faded(theme::floating_sidebar_outline()),
-                            offset: point(px(0.), px(0.)),
-                            blur_radius: px(0.5),
-                            spread_radius: px(0.5),
-                            inset: false,
-                        },
-                    ])
+                    .shadow(vec![theme::palette(cx).overlay_shadow(strength)])
             })
             .text_size(px(theme::SIDEBAR_TEXT_SIZE))
             .line_height(px(theme::SIDEBAR_LINE_HEIGHT))
-            .text_color(theme::text())
+            .text_color(theme::palette(cx).text)
             .child(frost)
             .child(self.render_sidebar_controls(window, cx))
             .child(
@@ -379,8 +334,8 @@ impl Editor {
                             .flex()
                             .flex_col()
                             .gap(px(theme::SIDEBAR_SECTION_GAP))
-                            .child(self.render_search_field(cx))
-                            .child(render_favourites_placeholder())
+                            .child(self.render_search_field(layout.floating_amount, cx))
+                            .child(render_favourites_placeholder(layout.floating_amount, cx))
                             .child(
                                 div()
                                     .flex()
@@ -401,10 +356,7 @@ impl Editor {
                     )
                     .child(material::scroll_fades(
                         ScrollFade {
-                            color: theme::sidebar_scroll_fade(
-                                layout.floating_amount,
-                                self.paper_color,
-                            ),
+                            color: theme::palette(cx).sidebar_scroll_fade(layout.floating_amount),
                             side_reach: (layout.panel_padding - 1.).max(0.),
                             outer_reach: SIDEBAR_FADE_OUTER_REACH,
                         },
@@ -452,6 +404,7 @@ impl Editor {
                             "sidebar-toggle",
                             "icons/panel-left-close.svg",
                             theme::SIDEBAR_ICON_SIZE,
+                            cx,
                         )
                         .tooltip(tooltip::for_command(Box::new(ToggleSidebar)))
                         .on_click(cx.listener(|editor, _, window, cx| {
@@ -487,9 +440,9 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let icon_color = if enabled {
-            theme::sidebar_icon()
+            theme::palette(cx).icon
         } else {
-            theme::sidebar_icon_disabled()
+            theme::palette(cx).icon_disabled()
         };
         div()
             .id(SharedString::from(element_id))
@@ -499,7 +452,7 @@ impl Editor {
             .when(enabled, |button| {
                 button
                     .cursor(CursorStyle::PointingHand)
-                    .hover(|style| style.bg(theme::hover()))
+                    .hover(|style| style.bg(theme::palette(cx).hover))
                     .on_click(
                         cx.listener(move |editor, _, window, cx| on_press(editor, window, cx)),
                     )
@@ -512,8 +465,16 @@ impl Editor {
     }
 
     /// The search field: a click opens the search of pages, as Cmd+K
-    /// does (see `page_palette`).
-    fn render_search_field(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// does (see `page_palette`). `floating_amount` says how far the
+    /// sidebar floats, which sets the field's fill.
+    fn render_search_field(
+        &self,
+        floating_amount: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let palette = theme::palette(cx);
+        let fill = palette.sidebar_field(floating_amount);
+        let hover_fill = palette.sidebar_field_hover(floating_amount);
         div()
             .id("sidebar-search")
             .debug_selector(|| "sidebar-search".to_string())
@@ -524,11 +485,11 @@ impl Editor {
             .justify_between()
             .px(px(theme::SIDEBAR_CONTENT_INSET))
             .rounded(px(8.))
-            .bg(theme::sidebar_control())
+            .bg(fill)
             .font_weight(theme::UI_MEDIUM_WEIGHT)
             .cursor(CursorStyle::PointingHand)
-            .hover(|style| style.bg(theme::sidebar_selected()))
-            .text_color(theme::sidebar_search_text())
+            .hover(move |style| style.bg(hover_fill))
+            .text_color(theme::palette(cx).text_muted)
             .child("Search")
             .children(commands::shortcut_label(&EditLink, cx).map(|keys| div().child(keys)))
             .on_click(cx.listener(|editor, _, window, cx| {
@@ -554,15 +515,15 @@ impl Editor {
             .px(px(theme::SIDEBAR_CONTENT_INSET))
             .rounded(px(4.))
             .cursor(CursorStyle::PointingHand)
-            .hover(|style| style.bg(theme::hover()))
+            .hover(|style| style.bg(theme::palette(cx).hover))
             .text_size(px(theme::SIDEBAR_HEADING_TEXT_SIZE))
             .line_height(px(theme::SIDEBAR_HEADING_HEIGHT))
-            .text_color(theme::sidebar_heading())
+            .text_color(theme::palette(cx).text_muted)
             .child("Private")
             .child(sidebar_icon(
                 chevron,
                 theme::SIDEBAR_ICON_SIZE,
-                theme::sidebar_heading(),
+                theme::palette(cx).text_muted,
             ))
             .on_click(cx.listener(|editor, _, _, cx| editor.toggle_private_section(cx)))
     }
@@ -591,6 +552,7 @@ impl Editor {
                                     "new-page",
                                     "icons/square-pen.svg",
                                     theme::SIDEBAR_ICON_SIZE,
+                                    cx,
                                 )
                                 .tooltip(tooltip::plain("New page"))
                                 .on_click(cx.listener(
@@ -605,6 +567,7 @@ impl Editor {
                                     "new-database",
                                     "icons/database.svg",
                                     theme::SIDEBAR_ICON_SIZE,
+                                    cx,
                                 )
                                 .tooltip(tooltip::plain("New database"))
                                 .on_click(cx.listener(
@@ -619,6 +582,7 @@ impl Editor {
                                     "new-whiteboard",
                                     "icons/presentation.svg",
                                     theme::SIDEBAR_ICON_SIZE,
+                                    cx,
                                 )
                                 .tooltip(tooltip::plain("New whiteboard"))
                                 .on_click(cx.listener(
@@ -669,7 +633,7 @@ impl Editor {
             .rounded(px(4.))
             .opacity(0.)
             .group_hover("sidebar-row", |style| style.opacity(1.))
-            .hover(|style| style.bg(theme::border()))
+            .hover(|style| style.bg(theme::palette(cx).stroke))
             .child(sidebar_icon(
                 if is_expanded {
                     "icons/chevron-down.svg"
@@ -677,7 +641,7 @@ impl Editor {
                     "icons/chevron-right.svg"
                 },
                 14.,
-                theme::sidebar_icon(),
+                theme::palette(cx).icon,
             ))
             .on_click(cx.listener(move |editor, _, _, cx| {
                 // Folding must not also open the page.
@@ -701,13 +665,17 @@ impl Editor {
             .text_size(px(16.))
             .font_weight(FontWeight::BOLD)
             .text_color(if has_open_menu {
-                theme::text()
+                theme::palette(cx).text
             } else {
-                theme::text().opacity(0.)
+                theme::palette(cx).text.opacity(0.)
             })
-            .when(has_open_menu, |more_button| more_button.bg(theme::border()))
-            .group_hover("sidebar-row", |style| style.text_color(theme::text()))
-            .hover(|style| style.bg(theme::border()))
+            .when(has_open_menu, |more_button| {
+                more_button.bg(theme::palette(cx).stroke)
+            })
+            .group_hover("sidebar-row", |style| {
+                style.text_color(theme::palette(cx).text)
+            })
+            .hover(|style| style.bg(theme::palette(cx).stroke))
             .debug_selector(move || format!("sidebar-more-{row_index}"))
             .child("⋯")
             .on_click(cx.listener(move |editor, _, window, cx| {
@@ -742,7 +710,7 @@ impl Editor {
             .rounded(px(theme::HOVER_ROW_RADIUS))
             .cursor(CursorStyle::PointingHand)
             .when(hover_amount > 0., |row_element| {
-                row_element.bg(theme::hover().opacity(hover_amount))
+                row_element.bg(theme::palette(cx).hover.opacity(hover_amount))
             })
             .on_hover(cx.listener(move |editor, is_hovered: &bool, _, cx| {
                 editor
@@ -751,10 +719,10 @@ impl Editor {
                 cx.notify();
             }))
             .when(is_open_page, |row_element| {
-                row_element.bg(theme::sidebar_selected())
+                row_element.bg(theme::palette(cx).selected_row)
             })
             .when(drop_mark == Some(RowDropMark::Inside), |row_element| {
-                row_element.bg(theme::sidebar_drop_target())
+                row_element.bg(theme::palette(cx).drop_target())
             })
             .when(self.is_dragged_in_sidebar(page_id), |row_element| {
                 row_element.opacity(0.4)
@@ -851,7 +819,7 @@ impl Editor {
                         .h(px(theme::SIDEBAR_ROW_HEIGHT))
                         .rounded(px(6.))
                         .border_1()
-                        .border_color(theme::sidebar_keyboard_outline()),
+                        .border_color(theme::palette(cx).keyboard_outline()),
                 )
             })
             .when_some(
@@ -863,7 +831,7 @@ impl Editor {
                         .right_0()
                         .h(px(theme::SIDEBAR_DROP_LINE))
                         .rounded(px(1.))
-                        .bg(theme::accent());
+                        .bg(theme::palette(cx).accent);
                     slot.child(if mark == RowDropMark::LineAbove {
                         line.top_0()
                     } else {
@@ -902,7 +870,7 @@ impl Editor {
             .font_weight(theme::UI_MEDIUM_WEIGHT)
             .rounded(px(theme::HOVER_ROW_RADIUS))
             .cursor(CursorStyle::PointingHand)
-            .hover(|style| style.bg(theme::hover()))
+            .hover(|style| style.bg(theme::palette(cx).hover))
             .child(
                 div()
                     .size(px(18.))
@@ -955,7 +923,7 @@ impl Editor {
                 breadcrumb.push(
                     div()
                         .flex_none()
-                        .text_color(theme::text_muted())
+                        .text_color(theme::palette(cx).text_muted)
                         .child("/")
                         .into_any_element(),
                 );
@@ -974,7 +942,7 @@ impl Editor {
                     .px(px(6.))
                     .rounded(px(4.))
                     .cursor(CursorStyle::PointingHand)
-                    .hover(|style| style.bg(theme::hover()))
+                    .hover(|style| style.bg(theme::palette(cx).hover))
                     // The bar behind moves the window.
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(displayed_icon(info))
@@ -1083,16 +1051,16 @@ impl Editor {
             .map(|button| {
                 if enabled {
                     button
-                        .text_color(theme::text())
+                        .text_color(theme::palette(cx).text)
                         .cursor(CursorStyle::PointingHand)
-                        .hover(|style| style.bg(theme::hover()))
+                        .hover(|style| style.bg(theme::palette(cx).hover))
                         // The bar behind moves the window.
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(
                             cx.listener(move |editor, _, window, cx| on_press(editor, window, cx)),
                         )
                 } else {
-                    button.text_color(theme::text_disabled())
+                    button.text_color(theme::palette(cx).text_disabled())
                 }
             })
             .child(arrow)

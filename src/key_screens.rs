@@ -87,11 +87,11 @@ impl Render for RecoveryPhraseScreen {
                         .px(px(10.))
                         .py(px(6.))
                         .rounded(px(6.))
-                        .bg(theme::hover())
+                        .bg(theme::palette(cx).hover)
                         .child(
                             div()
                                 .w(px(20.))
-                                .text_color(theme::text_muted())
+                                .text_color(theme::palette(cx).text_muted)
                                 .child(format!("{}", index + 1)),
                         )
                         .child(*word)
@@ -107,9 +107,11 @@ impl Render for RecoveryPhraseScreen {
                     .size(px(16.))
                     .rounded(px(4.))
                     .border_1()
-                    .border_color(theme::text_muted())
+                    .border_color(theme::palette(cx).stroke_strong)
                     .when(self.confirmed, |checkbox| {
-                        checkbox.bg(theme::accent()).border_color(theme::accent())
+                        checkbox
+                            .bg(theme::palette(cx).check)
+                            .border_color(theme::palette(cx).check)
                     }),
             )
             .child("I have stored it somewhere safe")
@@ -120,30 +122,28 @@ impl Render for RecoveryPhraseScreen {
 
         let screen = screen_frame(window, cx)
             .child(title("Your recovery phrase"))
-            .child(explanation(
-                "These 24 words open your workspace on another computer, or if this Mac's keychain is lost. \
+            .child(explanation("These 24 words open your workspace on another computer, or if this Mac's keychain is lost. \
                  Store them in a password manager (Apple Passwords, Bitwarden, 1Password…) or on paper. \
-                 They are shown only now: nobody, not even Atelier, can find them again.",
-            ))
+                 They are shown only now: nobody, not even Atelier, can find them again.", cx))
             .child(word_grid)
             .child(
                 div()
                     .flex()
                     .gap(px(10.))
                     .child(
-                        button("copy", if self.copied { "Copied" } else { "Copy the words" }, false)
+                        button("copy", if self.copied { "Copied" } else { "Copy the words" }, false, cx)
                             .on_click(cx.listener(|screen, _, _, cx| screen.copy_words(cx))),
                     ),
             )
             .child(checkbox)
             .child(
                 div().flex().child(
-                    button("continue", "Continue", self.confirmed).on_click(cx.listener(
+                    button("continue", "Continue", self.confirmed, cx).on_click(cx.listener(
                         |screen, _, window, cx| screen.continue_to_workspace(window, cx),
                     )),
                 ),
             );
-        window_frame::frame(screen, window)
+        window_frame::frame(screen, window, cx)
     }
 }
 
@@ -307,32 +307,32 @@ impl Render for UnlockScreen {
                 .track_focus(&self.focus_handle)
                 .on_key_down(cx.listener(Self::on_key_down))
                 .child(title(title_text))
-                .child(explanation(explanation_text))
+                .child(explanation(explanation_text, cx))
                 .child(
                     div()
                         .min_h(px(90.))
                         .p(px(12.))
                         .rounded(px(8.))
                         .border_1()
-                        .border_color(theme::border())
+                        .border_color(theme::palette(cx).stroke)
                         .text_color(if self.typed.is_empty() {
-                            theme::placeholder()
+                            theme::palette(cx).placeholder
                         } else {
-                            theme::text()
+                            theme::palette(cx).text
                         })
                         .child(field_text),
                 )
                 .child(
                     div()
                         .text_size(px(12.))
-                        .text_color(theme::text_muted())
+                        .text_color(theme::palette(cx).text_muted)
                         .child(format!("{typed_words} of 24 words")),
                 )
                 .when_some(self.error.clone(), |screen, error| {
                     screen.child(
                         div()
                             .text_size(px(13.))
-                            .text_color(theme::danger())
+                            .text_color(theme::palette(cx).danger)
                             .child(error),
                     )
                 })
@@ -341,14 +341,14 @@ impl Render for UnlockScreen {
                         .flex()
                         .gap(px(10.))
                         .child(
-                            button("paste", "Paste", false)
+                            button("paste", "Paste", false, cx)
                                 .on_click(cx.listener(|screen, _, _, cx| screen.paste(cx))),
                         )
-                        .child(button("submit", submit_label, true).on_click(
+                        .child(button("submit", submit_label, true, cx).on_click(
                             cx.listener(|screen, _, window, cx| screen.submit(window, cx)),
                         )),
                 );
-        window_frame::frame(screen, window)
+        window_frame::frame(screen, window, cx)
     }
 }
 
@@ -507,17 +507,15 @@ impl Render for MissingDatabaseScreen {
             .map(|missing| missing.folder().to_path_buf());
         let screen = screen_frame(window, cx)
             .child(title("The pages of this workspace are missing"))
-            .child(explanation(
-                "The file that holds your pages (workspace.db) isn't in the workspace folder: \
+            .child(explanation("The file that holds your pages (workspace.db) isn't in the workspace folder: \
                  it was moved, renamed or deleted. Nothing was changed. If you have it, put it back \
                  in the folder and open Atelier again, or restore one of your backups. Otherwise, \
-                 start over with an empty workspace: your recovery phrase stays the same.",
-            ))
+                 start over with an empty workspace: your recovery phrase stays the same.", cx))
             .when_some(self.error.clone(), |screen, error| {
                 screen.child(
                     div()
                         .text_size(px(13.))
-                        .text_color(theme::danger())
+                        .text_color(theme::palette(cx).danger)
                         .child(error),
                 )
             })
@@ -527,13 +525,13 @@ impl Render for MissingDatabaseScreen {
                     .flex_wrap()
                     .gap(px(10.))
                     .when_some(folder, |buttons, folder| {
-                        buttons.child(button("show", show_folder_label(), false).on_click(
+                        buttons.child(button("show", show_folder_label(), false, cx).on_click(
                             move |_, _, cx| cx.reveal_path(&folder.join(KEYS_FILE_NAME)),
                         ))
                     })
-                    .child(button("quit", "Quit", false).on_click(|_, _, cx| cx.quit()))
+                    .child(button("quit", "Quit", false, cx).on_click(|_, _, cx| cx.quit()))
                     .child(
-                        button("restore-backup", "Restore from a backup…", false).on_click(
+                        button("restore-backup", "Restore from a backup…", false, cx).on_click(
                             cx.listener(|screen, _, window, cx| screen.choose_backup(window, cx)),
                         ),
                     )
@@ -546,13 +544,14 @@ impl Render for MissingDatabaseScreen {
                                 "Start over with an empty workspace"
                             },
                             self.confirming,
+                            cx,
                         )
                         .on_click(cx.listener(|screen, _, window, cx| {
                             screen.start_over(window, cx)
                         })),
                     ),
             );
-        window_frame::frame(screen, window)
+        window_frame::frame(screen, window, cx)
     }
 }
 
@@ -601,8 +600,8 @@ pub(crate) fn screen_frame(window: &mut Window, cx: &mut App) -> gpui::Div {
         .px(px(32.))
         .pt(px(44.))
         .pb(px(24.))
-        .bg(theme::background())
-        .text_color(theme::text())
+        .bg(theme::palette(cx).page)
+        .text_color(theme::palette(cx).text)
         .font_family(theme::UI_FONT_FAMILY)
         .text_size(px(14.))
         .line_height(px(20.))
@@ -616,8 +615,8 @@ pub(crate) fn title(text: &'static str) -> impl IntoElement {
         .child(text)
 }
 
-fn explanation(text: &'static str) -> impl IntoElement {
-    div().text_color(theme::text_muted()).child(text)
+fn explanation(text: &'static str, cx: &gpui::App) -> impl IntoElement {
+    div().text_color(theme::palette(cx).text_muted).child(text)
 }
 
 /// The label of the button that shows the workspace folder in the file
@@ -636,6 +635,7 @@ pub(crate) fn button(
     id: &'static str,
     label: impl Into<SharedString>,
     primary: bool,
+    cx: &gpui::App,
 ) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
@@ -646,12 +646,14 @@ pub(crate) fn button(
         .cursor_pointer()
         .map(|button| {
             if primary {
-                button.bg(theme::accent()).text_color(theme::background())
+                button
+                    .bg(theme::palette(cx).cta)
+                    .text_color(theme::palette(cx).cta_text)
             } else {
                 button
                     .border_1()
-                    .border_color(theme::border())
-                    .hover(|style| style.bg(theme::hover()))
+                    .border_color(theme::palette(cx).stroke)
+                    .hover(|style| style.bg(theme::palette(cx).hover))
             }
         })
         .child(label.into())

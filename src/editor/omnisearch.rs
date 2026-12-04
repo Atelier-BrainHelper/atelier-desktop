@@ -227,7 +227,7 @@ impl Editor {
 
     /// The chip of the current filter, at the start of the field, `None`
     /// without a filter.
-    pub(super) fn render_omnisearch_chip(&self) -> Option<Div> {
+    pub(super) fn render_omnisearch_chip(&self, cx: &gpui::App) -> Option<Div> {
         let omnisearch = self.omnisearch()?;
         let filter = omnisearch.filter;
         let inside_title = match filter {
@@ -255,8 +255,8 @@ impl Editor {
                 .px(px(theme::OMNISEARCH_CHIP_PADDING_X))
                 .py(px(theme::OMNISEARCH_CHIP_PADDING_Y))
                 .rounded(px(theme::OMNISEARCH_CHIP_RADIUS))
-                .bg(theme::omnisearch_chip())
-                .text_color(theme::accent())
+                .bg(theme::palette(cx).accent_wash())
+                .text_color(theme::palette(cx).accent)
                 .text_size(px(theme::OMNISEARCH_CHIP_TEXT_SIZE))
                 .line_height(px(theme::OMNISEARCH_CHIP_LINE_HEIGHT))
                 .child(label),
@@ -265,7 +265,7 @@ impl Editor {
 
     /// The hint above the results when what is typed is a keyword: Tab
     /// turns it into a filter.
-    pub(super) fn render_omnisearch_hint(&self) -> Option<AnyElement> {
+    pub(super) fn render_omnisearch_hint(&self, cx: &gpui::App) -> Option<AnyElement> {
         if self.omnisearch()?.lists_commands {
             return None;
         }
@@ -282,7 +282,7 @@ impl Editor {
                 .px(px(theme::MENU_BUTTON_PADDING_X))
                 .pb(px(theme::MENU_SEARCH_GAP))
                 .text_size(px(theme::MENU_TEXT_SIZE))
-                .text_color(theme::menu_text_secondary())
+                .text_color(theme::palette(cx).text_muted)
                 .child(format!(
                     "Press Tab to search {}",
                     filter_name.to_lowercase()
@@ -294,9 +294,9 @@ impl Editor {
 
 /// The excerpt under a result: its text in grey, the matched words in the
 /// text color and bold.
-pub(super) fn render_excerpt(excerpt: &Excerpt) -> AnyElement {
+pub(super) fn render_excerpt(excerpt: &Excerpt, cx: &gpui::App) -> AnyElement {
     let highlight = HighlightStyle {
-        color: Some(theme::text()),
+        color: Some(theme::palette(cx).text),
         font_weight: Some(FontWeight::SEMIBOLD),
         ..HighlightStyle::default()
     };
@@ -308,7 +308,7 @@ pub(super) fn render_excerpt(excerpt: &Excerpt) -> AnyElement {
         .w_full()
         .truncate()
         .text_size(px(theme::MENU_TEXT_SIZE))
-        .text_color(theme::menu_text_secondary())
+        .text_color(theme::palette(cx).text_muted)
         .child(
             StyledText::new(SharedString::from(excerpt.text.clone())).with_highlights(highlights),
         )

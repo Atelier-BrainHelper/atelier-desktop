@@ -1,7 +1,7 @@
-//! The look of the app's background and of the paper (ADR 0015): a dotted,
-//! lightly textured sheet, and a frosted panel with a fine grain, used by the
-//! floating sidebar and by the top bar once the page scrolls under it. Every
-//! setting of this look is in `theme` (the paper material section).
+//! The look of the app's background and of the Paper (ADR 0015, ADR
+//! 0044): a dotted, lightly textured sheet, and a frosted panel with a fine
+//! grain, used by the floating sidebar and by menus. Its colours are tokens
+//! of the palette; how it is drawn is in `theme::paper`.
 //!
 //! GPUI can't blur what is drawn under an element, so the sidebar recreates
 //! it: each line of text under the panel is drawn again as a soft Gaussian
@@ -46,7 +46,8 @@ static GRAIN_TILE: LazyLock<Arc<Image>> = LazyLock::new(|| {
 pub(super) fn app_background(page_left: f32) -> impl IntoElement {
     let dots = canvas(
         |_, _, _| (),
-        move |bounds, _, window, _| {
+        move |bounds, _, window, cx| {
+            let dot_colour = theme::palette(cx).dot;
             let width = f32::from(bounds.size.width);
             let height = f32::from(bounds.size.height);
             let last_x = (page_left + theme::PAGE_CORNER_RADIUS).min(width);
@@ -54,7 +55,11 @@ pub(super) fn app_background(page_left: f32) -> impl IntoElement {
             while dot_y <= height {
                 let mut dot_x = theme::DOT_ORIGIN;
                 while dot_x <= last_x {
-                    paint_background_dot(bounds.origin + point(px(dot_x), px(dot_y)), 1., window);
+                    paint_background_dot(
+                        bounds.origin + point(px(dot_x), px(dot_y)),
+                        dot_colour,
+                        window,
+                    );
                     dot_x += theme::DOT_PITCH;
                 }
                 dot_y += theme::DOT_PITCH;
@@ -75,16 +80,10 @@ pub(super) fn app_background(page_left: f32) -> impl IntoElement {
 }
 
 /// Paints one dot of the app's background (or of a whiteboard) centred on
-/// `centre`, at `opacity` (0 to 1) of its colour.
-pub(super) fn paint_background_dot(centre: Point<Pixels>, opacity: f32, window: &mut Window) {
+/// `centre`, in `colour` (the palette's `dot`, or fainter).
+pub(super) fn paint_background_dot(centre: Point<Pixels>, colour: Hsla, window: &mut Window) {
     let radius = px(theme::BACKGROUND_DOT_DIAMETER / 2.);
-    window.paint_quad(
-        fill(
-            dot_bounds(centre, window.scale_factor()),
-            theme::background_dot().opacity(opacity),
-        )
-        .corner_radii(radius),
-    );
+    window.paint_quad(fill(dot_bounds(centre, window.scale_factor()), colour).corner_radii(radius));
 }
 
 /// Where a dot centred on `centre` is drawn, on a screen with
@@ -227,8 +226,35 @@ fn paint_edge_fade(
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct PageSmudge {
     bounds: Bounds<Pixels>,
-    color: Hsla,
-    is_emoji: bool,
+    ink: SmudgeInk,
+}
+
+/// What a patch of the page stands for, which sets its colour.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum SmudgeInk {
+    /// Some words, in the text's colour.
+    Text,
+    /// A page's icon that is a symbol, not an emoji, in the muted colour.
+    Symbol,
+    /// An emoji, in its main colour.
+    Emoji(Hsla),
+}
+
+impl SmudgeInk {
+    /// Whether the patch is a page's icon or an emoji, which also glow over
+    /// the Paper's tint.
+    fn is_icon(self) -> bool {
+        matches!(self, Self::Symbol | Self::Emoji(_))
+    }
+
+    /// The patch's colour under the Paper's tint.
+    fn colour(self, palette: &theme::Palette) -> Hsla {
+        match self {
+            Self::Text => palette.text.opacity(theme::PAPER_TEXT_GHOST),
+            Self::Symbol => palette.text_muted.opacity(theme::PAPER_EMOJI_GHOST),
+            Self::Emoji(colour) => colour.opacity(theme::PAPER_EMOJI_GHOST),
+        }
+    }
 }
 
 impl PageSmudge {
@@ -327,7 +353,7 @@ pub(super) fn blurred_cover(cover: CoverOnScreen, corners: PaperCorners) -> impl
     } = cover;
     canvas(
         move |_, window, cx| blurred_image.use_render_image(window, cx),
-        move |panel, render_image, window, _| {
+        move |panel, render_image, window, cx| {
             let (Some(render_image), Some(image_bounds), Some(frame_bounds)) =
                 (render_image, image_bounds.get(), frame_bounds.get())
             else {
@@ -358,7 +384,7 @@ pub(super) fn blurred_cover(cover: CoverOnScreen, corners: PaperCorners) -> impl
             let radii = corners.radii_within(panel, visible);
             // An image that can't be uploaded only leaves the tint.
             let _ = window.paint_image(visible, painted_image, radii, render_image, 0, false);
-            let paper = theme::background();
+            let paper = theme::palette(cx).page;
             let melt = |top: Pixels, top_opacity: f32, bottom_opacity: f32, window: &mut Window| {
                 let band = Bounds::new(point(visible.left(), top), size(visible.size.width, blur))
                     .intersect(&visible);
@@ -397,7 +423,8 @@ pub(super) fn blurred_page_content(
         |_, _, _| (),
         move |panel, _, window, cx| {
             for smudge in visible_smudges(&block_layouts, &page_links, panel) {
-                paint_smudge(smudge, panel, corners, window, cx);
+                let colour = smudge.ink.colour(theme::palette(cx));
+                paint_smudge(smudge.bounds, colour, panel, corners, window, cx);
             }
         },
     )
@@ -418,12 +445,12 @@ pub(super) fn emoji_glow(
         |_, _, _| (),
         move |panel, _, window, cx| {
             for smudge in visible_smudges(&block_layouts, &page_links, panel) {
-                if smudge.is_emoji {
-                    let glow = PageSmudge {
-                        color: smudge.color.opacity(theme::PAPER_EMOJI_GLOW),
-                        ..smudge
-                    };
-                    paint_smudge(glow, panel, corners, window, cx);
+                if smudge.ink.is_icon() {
+                    let glow = smudge
+                        .ink
+                        .colour(theme::palette(cx))
+                        .opacity(theme::PAPER_EMOJI_GLOW);
+                    paint_smudge(smudge.bounds, glow, panel, corners, window, cx);
                 }
             }
         },
@@ -459,18 +486,16 @@ pub(super) fn page_link_smudges(title_bounds: Bounds<Pixels>, icon: &str) -> [Pa
     let emoji_left = f32::from(title_bounds.origin.x) - theme::MARKER_WIDTH
         + (theme::MARKER_WIDTH - emoji_size) / 2.;
     let emoji_top = f32::from(title_bounds.origin.y) + (line_height - emoji_size) / 2.;
-    let icon_color = icon
-        .chars()
-        .next()
-        .map_or_else(theme::text_muted, emoji_color);
+    let icon_ink = icon.chars().next().map_or(SmudgeInk::Symbol, |emoji| {
+        SmudgeInk::Emoji(emoji_color(emoji))
+    });
     [
         PageSmudge {
             bounds: Bounds::new(
                 point(px(emoji_left), px(emoji_top)),
                 size(px(emoji_size), px(emoji_size)),
             ),
-            color: icon_color.opacity(theme::PAPER_EMOJI_GHOST),
-            is_emoji: true,
+            ink: icon_ink,
         },
         text_smudge(
             title_bounds.origin,
@@ -582,8 +607,7 @@ fn text_smudge(origin: Point<Pixels>, width: Pixels, line_height: Pixels) -> Pag
             point(origin.x, origin.y + (line_height - height) / 2.),
             size(width, height),
         ),
-        color: theme::text().opacity(theme::PAPER_TEXT_GHOST),
-        is_emoji: false,
+        ink: SmudgeInk::Text,
     }
 }
 
@@ -603,8 +627,7 @@ fn emoji_smudge(
             ),
             size(emoji_size, emoji_size),
         ),
-        color: emoji_color(emoji).opacity(theme::PAPER_EMOJI_GHOST),
-        is_emoji: true,
+        ink: SmudgeInk::Emoji(emoji_color(emoji)),
     }
 }
 
@@ -620,13 +643,14 @@ fn smudge_edge_fade(distance: f32, corners: PaperCorners) -> f32 {
 /// Draws one patch as a Gaussian smudge. GPUI's only blur is the box shadow:
 /// the shape casting it sits far away, so that only its shadow lands here.
 fn paint_smudge(
-    smudge: PageSmudge,
+    smudge_bounds: Bounds<Pixels>,
+    colour: Hsla,
     panel: Bounds<Pixels>,
     corners: PaperCorners,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let center = f32::from(smudge.bounds.origin.y + smudge.bounds.size.height / 2.);
+    let center = f32::from(smudge_bounds.origin.y + smudge_bounds.size.height / 2.);
     let distance_to_edge = (center - f32::from(panel.origin.y))
         .min(f32::from(panel.origin.y + panel.size.height) - center);
     let edge_fade = smudge_edge_fade(distance_to_edge, corners);
@@ -635,17 +659,14 @@ fn paint_smudge(
     }
     let caster = Bounds::new(
         point(
-            smudge.bounds.origin.x - px(SMUDGE_CASTER_OFFSET),
-            smudge.bounds.origin.y,
+            smudge_bounds.origin.x - px(SMUDGE_CASTER_OFFSET),
+            smudge_bounds.origin.y,
         ),
-        smudge.bounds.size,
+        smudge_bounds.size,
     );
     let style = Style {
         box_shadow: vec![BoxShadow {
-            color: Hsla {
-                a: smudge.color.a * edge_fade,
-                ..smudge.color
-            },
+            color: colour.opacity(edge_fade),
             offset: point(px(SMUDGE_CASTER_OFFSET), px(0.)),
             blur_radius: px(theme::PAPER_BLUR),
             spread_radius: px(0.),
@@ -654,6 +675,32 @@ fn paint_smudge(
         ..Style::default()
     };
     style.paint(caster, window, cx, |_, _| {});
+}
+
+/// The light falling on the top left of the Paper, filling its parent: a
+/// diagonal from `sheen` to nothing.
+pub(super) fn paper_sheen(corner_radius: f32, sheen: Hsla) -> impl IntoElement {
+    div()
+        .absolute()
+        .size_full()
+        .rounded(px(corner_radius))
+        .bg(linear_gradient(
+            160.,
+            linear_color_stop(sheen, 0.),
+            linear_color_stop(sheen.opacity(0.), theme::PAPER_SHEEN_REACH),
+        ))
+}
+
+/// The Paper's outline, filling its parent: the 1 px stroke every part
+/// has, and a 1 px highlight inside the top edge.
+pub(super) fn paper_edge(corner_radius: f32, palette: &theme::Palette) -> impl IntoElement {
+    div()
+        .absolute()
+        .size_full()
+        .rounded(px(corner_radius))
+        .border_1()
+        .border_color(palette.stroke)
+        .shadow(vec![palette.paper_highlight()])
 }
 
 /// A layer of grain filling its parent, at `strength` (0 to 1), with the
@@ -929,7 +976,7 @@ mod tests {
         let title = Bounds::new(point(px(100.), px(40.)), size(px(80.), px(24.)));
         let [icon, title_smudge] = page_link_smudges(title, "🔥");
         assert!(icon.bounds.origin.x < title.origin.x);
-        assert_eq!(icon.color.h, emoji_color('🔥').h);
+        assert_eq!(icon.ink, SmudgeInk::Emoji(emoji_color('🔥')));
         assert_eq!(title_smudge.bounds.size.width, title.size.width);
     }
 }

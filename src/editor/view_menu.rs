@@ -356,194 +356,206 @@ impl Editor {
         let owner = menu.owner;
         let database = self.workspace.database(owner.database())?;
         let view = self.owner_view(owner, menu.view)?;
-        let panel = menu::panel("view-menu")
+        let panel = menu::panel("view-menu", cx)
             .debug_selector(|| "view-menu".to_string())
-            .child(self.popover_layers())
+            .child(self.popover_layers(cx))
             .on_mouse_down_out(cx.listener(|editor, _, _, cx| editor.close_view_menu(cx)));
         let hover_key = |line: usize| ("view-menu", line);
 
-        let panel =
-            match menu.page {
-                ViewMenuPage::Main => {
-                    let layout_type = menu::button(
-                        "view-layout-type",
-                        "icons/table.svg",
-                        "Layout type",
+        let panel = match menu.page {
+            ViewMenuPage::Main => {
+                let layout_type = menu::button(
+                    "view-layout-type",
+                    "icons/table.svg",
+                    "Layout type",
+                    Shortcut::Submenu,
+                    cx,
+                )
+                .debug_selector(|| "view-layout-type".to_string())
+                .on_click(cx.listener(|editor, _, _, cx| {
+                    editor.show_view_menu_page(ViewMenuPage::LayoutType, cx)
+                }));
+                // A board's grouping, right under its layout.
+                let group_by_name = match view.layout {
+                    ViewLayout::Board { group_by } => Some(
+                        group_by
+                            .and_then(|property| database.source().property(property))
+                            .map_or("None".to_string(), |property| property.name.clone()),
+                    ),
+                    _ => None,
+                };
+                let group_by_line = group_by_name.map(|name| {
+                    let line = menu::button(
+                        "view-group-by",
+                        "icons/square-kanban.svg",
+                        format!("Group by: {name}"),
                         Shortcut::Submenu,
+                        cx,
                     )
-                    .debug_selector(|| "view-layout-type".to_string())
+                    .debug_selector(|| "view-group-by".to_string())
                     .on_click(cx.listener(|editor, _, _, cx| {
-                        editor.show_view_menu_page(ViewMenuPage::LayoutType, cx)
+                        editor.show_view_menu_page(ViewMenuPage::GroupBy, cx)
                     }));
-                    // A board's grouping, right under its layout.
-                    let group_by_name = match view.layout {
-                        ViewLayout::Board { group_by } => Some(
-                            group_by
-                                .and_then(|property| database.source().property(property))
-                                .map_or("None".to_string(), |property| property.name.clone()),
-                        ),
-                        _ => None,
-                    };
-                    let group_by_line = group_by_name.map(|name| {
-                        let line = menu::button(
-                            "view-group-by",
-                            "icons/square-kanban.svg",
-                            format!("Group by: {name}"),
-                            Shortcut::Submenu,
-                        )
-                        .debug_selector(|| "view-group-by".to_string())
-                        .on_click(cx.listener(|editor, _, _, cx| {
-                            editor.show_view_menu_page(ViewMenuPage::GroupBy, cx)
+                    self.with_menu_hover(line, hover_key(6), cx)
+                });
+                let property_visibility = menu::button(
+                    "view-property-visibility",
+                    "icons/eye.svg",
+                    "Property visibility",
+                    Shortcut::Submenu,
+                    cx,
+                )
+                .debug_selector(|| "view-property-visibility".to_string())
+                .on_click(cx.listener(|editor, _, _, cx| {
+                    editor.show_view_menu_page(ViewMenuPage::PropertyVisibility, cx)
+                }));
+                let edit_properties = menu::button(
+                    "view-edit-properties",
+                    "icons/square-pen.svg",
+                    "Edit properties",
+                    Shortcut::Submenu,
+                    cx,
+                )
+                .debug_selector(|| "view-edit-properties".to_string())
+                .on_click(cx.listener(|editor, _, _, cx| {
+                    editor.show_view_menu_page(ViewMenuPage::EditProperties, cx)
+                }));
+                let filter = menu::button(
+                    "view-filters-page",
+                    "icons/filter.svg",
+                    "Filter",
+                    Shortcut::Submenu,
+                    cx,
+                )
+                .debug_selector(|| "view-filters-page".to_string())
+                .on_click(cx.listener(|editor, _, _, cx| {
+                    editor.show_view_menu_page(ViewMenuPage::Filters, cx)
+                }));
+                let sort = menu::button(
+                    "view-sort-page",
+                    "icons/arrow-up-down.svg",
+                    "Sort",
+                    Shortcut::Submenu,
+                    cx,
+                )
+                .debug_selector(|| "view-sort-page".to_string())
+                .on_click(cx.listener(|editor, _, _, cx| {
+                    editor.show_view_menu_page(ViewMenuPage::Sort, cx)
+                }));
+                let name_field = menu.name.render(menu::name_box(cx), "View name", cx);
+                let icon_square =
+                    menu::icon_square("view-icon", view_icon(view, theme::MENU_ICON_SIZE, cx), cx)
+                        .debug_selector(|| "view-icon".to_string())
+                        .on_click(cx.listener(|editor, _, window, cx| {
+                            editor.change_view_icon(window.mouse_position(), cx)
                         }));
-                        self.with_menu_hover(line, hover_key(6), cx)
+                let can_delete = self
+                    .workspace
+                    .views(owner)
+                    .is_some_and(|views| views.len() > 1);
+                let view_id = view.id;
+                let delete_view = if can_delete {
+                    let button = menu::destructive_button(
+                        "delete-view",
+                        "icons/trash-2.svg",
+                        "Delete view",
+                        Shortcut::None,
+                        self.menu_hover_amount(hover_key(3)) >= 1.,
+                        cx,
+                    )
+                    .debug_selector(|| "delete-view".to_string())
+                    .on_click(
+                        cx.listener(move |editor, _, _, cx| editor.delete_view(owner, view_id, cx)),
+                    );
+                    self.with_menu_hover(button, hover_key(3), cx)
+                        .into_any_element()
+                } else {
+                    // The last view of a database can't be removed.
+                    menu::disabled_button("icons/trash-2.svg", "Delete view", Shortcut::None, cx)
+                        .debug_selector(|| "delete-view-disabled".to_string())
+                        .into_any_element()
+                };
+                panel
+                    .child(menu::name_header(icon_square, name_field))
+                    .child(menu::title("View settings", cx))
+                    .child(
+                        menu::group()
+                            .child(self.with_menu_hover(layout_type, hover_key(0), cx))
+                            .children(group_by_line)
+                            .child(self.with_menu_hover(property_visibility, hover_key(1), cx))
+                            .child(self.with_menu_hover(filter, hover_key(5), cx))
+                            .child(self.with_menu_hover(sort, hover_key(4), cx))
+                            .child(menu::disabled_button(
+                                "icons/palette.svg",
+                                "Conditional Colour",
+                                Shortcut::Submenu,
+                                cx,
+                            )),
+                    )
+                    .child(menu::separator(cx))
+                    .child(menu::title("Data source", cx))
+                    .child(
+                        menu::group()
+                            .child(menu::disabled_button(
+                                "icons/database.svg",
+                                "Data Source",
+                                Shortcut::Submenu,
+                                cx,
+                            ))
+                            .child(self.with_menu_hover(edit_properties, hover_key(2), cx)),
+                    )
+                    .child(menu::separator(cx))
+                    .child(
+                        menu::group()
+                            .child(menu::disabled_button(
+                                "icons/lock.svg",
+                                "Lock Database",
+                                Shortcut::None,
+                                cx,
+                            ))
+                            .child(delete_view),
+                    )
+            }
+            ViewMenuPage::LayoutType => {
+                let back_line = self.view_menu_back_line("Layout type", cx);
+                let layouts = LAYOUTS
+                    .iter()
+                    .enumerate()
+                    .map(|(index, &(label, icon, layout))| match layout {
+                        Some(layout) => {
+                            let is_shown_layout = std::mem::discriminant(&layout)
+                                == std::mem::discriminant(&view.layout);
+                            let tick = if is_shown_layout {
+                                Shortcut::Hint("✓")
+                            } else {
+                                Shortcut::None
+                            };
+                            let line = menu::button(("view-layout", index), icon, label, tick, cx)
+                                .debug_selector(move || {
+                                    format!("view-layout-{}", label.to_lowercase())
+                                })
+                                .on_click(cx.listener(move |editor, _, _, cx| {
+                                    editor.set_view_layout(layout, cx)
+                                }));
+                            self.with_menu_hover(line, hover_key(10 + index), cx)
+                                .into_any_element()
+                        }
+                        None => menu::disabled_button(icon, label, Shortcut::Hint("Soon"), cx)
+                            .into_any_element(),
                     });
-                    let property_visibility = menu::button(
-                        "view-property-visibility",
-                        "icons/eye.svg",
-                        "Property visibility",
-                        Shortcut::Submenu,
-                    )
-                    .debug_selector(|| "view-property-visibility".to_string())
-                    .on_click(cx.listener(|editor, _, _, cx| {
-                        editor.show_view_menu_page(ViewMenuPage::PropertyVisibility, cx)
-                    }));
-                    let edit_properties = menu::button(
-                        "view-edit-properties",
-                        "icons/square-pen.svg",
-                        "Edit properties",
-                        Shortcut::Submenu,
-                    )
-                    .debug_selector(|| "view-edit-properties".to_string())
-                    .on_click(cx.listener(|editor, _, _, cx| {
-                        editor.show_view_menu_page(ViewMenuPage::EditProperties, cx)
-                    }));
-                    let filter = menu::button(
-                        "view-filters-page",
-                        "icons/filter.svg",
-                        "Filter",
-                        Shortcut::Submenu,
-                    )
-                    .debug_selector(|| "view-filters-page".to_string())
-                    .on_click(cx.listener(|editor, _, _, cx| {
-                        editor.show_view_menu_page(ViewMenuPage::Filters, cx)
-                    }));
-                    let sort = menu::button(
-                        "view-sort-page",
-                        "icons/arrow-up-down.svg",
-                        "Sort",
-                        Shortcut::Submenu,
-                    )
-                    .debug_selector(|| "view-sort-page".to_string())
-                    .on_click(cx.listener(|editor, _, _, cx| {
-                        editor.show_view_menu_page(ViewMenuPage::Sort, cx)
-                    }));
-                    let name_field = menu.name.render(menu::name_box(), "View name");
-                    let icon_square =
-                        menu::icon_square("view-icon", view_icon(view, theme::MENU_ICON_SIZE))
-                            .debug_selector(|| "view-icon".to_string())
-                            .on_click(cx.listener(|editor, _, window, cx| {
-                                editor.change_view_icon(window.mouse_position(), cx)
-                            }));
-                    let can_delete = self
-                        .workspace
-                        .views(owner)
-                        .is_some_and(|views| views.len() > 1);
-                    let view_id = view.id;
-                    let delete_view = if can_delete {
-                        let button = menu::destructive_button(
-                            "delete-view",
-                            "icons/trash-2.svg",
-                            "Delete view",
-                            Shortcut::None,
-                            self.menu_hover_amount(hover_key(3)) >= 1.,
-                        )
-                        .debug_selector(|| "delete-view".to_string())
-                        .on_click(cx.listener(move |editor, _, _, cx| {
-                            editor.delete_view(owner, view_id, cx)
-                        }));
-                        self.with_menu_hover(button, hover_key(3), cx)
-                            .into_any_element()
-                    } else {
-                        // The last view of a database can't be removed.
-                        menu::disabled_button("icons/trash-2.svg", "Delete view", Shortcut::None)
-                            .debug_selector(|| "delete-view-disabled".to_string())
-                            .into_any_element()
-                    };
-                    panel
-                        .child(menu::name_header(icon_square, name_field))
-                        .child(menu::title("View settings"))
-                        .child(
-                            menu::group()
-                                .child(self.with_menu_hover(layout_type, hover_key(0), cx))
-                                .children(group_by_line)
-                                .child(self.with_menu_hover(property_visibility, hover_key(1), cx))
-                                .child(self.with_menu_hover(filter, hover_key(5), cx))
-                                .child(self.with_menu_hover(sort, hover_key(4), cx))
-                                .child(menu::disabled_button(
-                                    "icons/palette.svg",
-                                    "Conditional Colour",
-                                    Shortcut::Submenu,
-                                )),
-                        )
-                        .child(menu::separator())
-                        .child(menu::title("Data source"))
-                        .child(
-                            menu::group()
-                                .child(menu::disabled_button(
-                                    "icons/database.svg",
-                                    "Data Source",
-                                    Shortcut::Submenu,
-                                ))
-                                .child(self.with_menu_hover(edit_properties, hover_key(2), cx)),
-                        )
-                        .child(menu::separator())
-                        .child(
-                            menu::group()
-                                .child(menu::disabled_button(
-                                    "icons/lock.svg",
-                                    "Lock Database",
-                                    Shortcut::None,
-                                ))
-                                .child(delete_view),
-                        )
-                }
-                ViewMenuPage::LayoutType => {
-                    let back_line = self.view_menu_back_line("Layout type", cx);
-                    let layouts =
-                        LAYOUTS
-                            .iter()
-                            .enumerate()
-                            .map(|(index, &(label, icon, layout))| match layout {
-                                Some(layout) => {
-                                    let is_shown_layout = std::mem::discriminant(&layout)
-                                        == std::mem::discriminant(&view.layout);
-                                    let tick = if is_shown_layout {
-                                        Shortcut::Hint("✓")
-                                    } else {
-                                        Shortcut::None
-                                    };
-                                    let line =
-                                        menu::button(("view-layout", index), icon, label, tick)
-                                            .debug_selector(move || {
-                                                format!("view-layout-{}", label.to_lowercase())
-                                            })
-                                            .on_click(cx.listener(move |editor, _, _, cx| {
-                                                editor.set_view_layout(layout, cx)
-                                            }));
-                                    self.with_menu_hover(line, hover_key(10 + index), cx)
-                                        .into_any_element()
-                                }
-                                None => menu::disabled_button(icon, label, Shortcut::Hint("Soon"))
-                                    .into_any_element(),
-                            });
-                    panel
-                        .child(back_line)
-                        .child(menu::group().children(layouts))
-                }
-                ViewMenuPage::PropertyVisibility => {
-                    let back_line = self.view_menu_back_line("Property visibility", cx);
-                    let lines = database.source().properties().iter().enumerate().map(
-                        |(index, property)| {
+                panel
+                    .child(back_line)
+                    .child(menu::group().children(layouts))
+            }
+            ViewMenuPage::PropertyVisibility => {
+                let back_line = self.view_menu_back_line("Property visibility", cx);
+                let lines =
+                    database
+                        .source()
+                        .properties()
+                        .iter()
+                        .enumerate()
+                        .map(|(index, property)| {
                             let property_id = property.id;
                             let is_shown = view.shows(property_id);
                             let eye = svg()
@@ -554,14 +566,15 @@ impl Editor {
                                 })
                                 .size(px(theme::MENU_ICON_SIZE))
                                 .flex_none()
-                                .text_color(theme::menu_text_secondary());
+                                .text_color(theme::palette(cx).text_muted);
                             if property.kind == PropertyType::Title {
                                 // Every view shows the title.
                                 return menu::button_with_icon(
                                     ("view-visibility", index),
-                                    property_icon_of(property, theme::MENU_ICON_SIZE),
+                                    property_icon_of(property, theme::MENU_ICON_SIZE, cx),
                                     property.name.clone(),
                                     Shortcut::None,
+                                    cx,
                                 )
                                 .opacity(theme::MENU_DISABLED_OPACITY)
                                 .child(eye)
@@ -569,9 +582,10 @@ impl Editor {
                             }
                             let line = menu::button_with_icon(
                                 ("view-visibility", index),
-                                property_icon_of(property, theme::MENU_ICON_SIZE),
+                                property_icon_of(property, theme::MENU_ICON_SIZE, cx),
                                 property.name.clone(),
                                 Shortcut::None,
+                                cx,
                             )
                             .debug_selector(move || format!("view-visibility-{index}"))
                             .child(eye)
@@ -582,20 +596,25 @@ impl Editor {
                             ));
                             self.with_menu_hover(line, hover_key(100 + index), cx)
                                 .into_any_element()
-                        },
-                    );
-                    panel.child(back_line).child(menu::group().children(lines))
-                }
-                ViewMenuPage::EditProperties => {
-                    let back_line = self.view_menu_back_line("Edit properties", cx);
-                    let lines = database.source().properties().iter().enumerate().map(
-                        |(index, property)| {
+                        });
+                panel.child(back_line).child(menu::group().children(lines))
+            }
+            ViewMenuPage::EditProperties => {
+                let back_line = self.view_menu_back_line("Edit properties", cx);
+                let lines =
+                    database
+                        .source()
+                        .properties()
+                        .iter()
+                        .enumerate()
+                        .map(|(index, property)| {
                             let property_id = property.id;
                             let line = menu::button_with_icon(
                                 ("view-edit-property", index),
-                                property_icon_of(property, theme::MENU_ICON_SIZE),
+                                property_icon_of(property, theme::MENU_ICON_SIZE, cx),
                                 property.name.clone(),
                                 Shortcut::Submenu,
+                                cx,
                             )
                             .debug_selector(move || format!("view-edit-property-{index}"))
                             .on_click(cx.listener(
@@ -605,63 +624,61 @@ impl Editor {
                             ));
                             self.with_menu_hover(line, hover_key(100 + index), cx)
                                 .into_any_element()
-                        },
-                    );
-                    panel.child(back_line).child(menu::group().children(lines))
-                }
-                ViewMenuPage::Sort => {
-                    let back_line = self.view_menu_back_line("Sort", cx);
-                    let sections = self.render_sort_page(menu.owner, database, view, cx);
-                    panel.child(back_line).children(sections)
-                }
-                ViewMenuPage::GroupBy => {
-                    let back_line = self.view_menu_back_line("Group by", cx);
-                    let current = match view.layout {
-                        ViewLayout::Board { group_by } => group_by,
-                        _ => None,
-                    };
-                    let _database_id = menu.owner;
-                    let view_id = view.id;
-                    let lines = database
-                        .source()
-                        .properties()
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, property)| atelier_core::can_group_by(&property.kind))
-                        .map(|(index, property)| {
-                            let property_id = property.id;
-                            let tick = if current == Some(property_id) {
-                                Shortcut::Hint("✓")
-                            } else {
-                                Shortcut::None
-                            };
-                            let line = menu::button_with_icon(
-                                ("view-group-by-property", index),
-                                property_icon_of(property, theme::MENU_ICON_SIZE),
-                                property.name.clone(),
-                                tick,
-                            )
-                            .debug_selector(move || format!("view-group-by-{index}"))
-                            .on_click(cx.listener(
-                                move |editor, _, _, cx| {
-                                    editor.set_board_group_by(owner, view_id, property_id, cx)
-                                },
-                            ));
-                            self.with_menu_hover(line, hover_key(100 + index), cx)
-                                .into_any_element()
                         });
-                    panel.child(back_line).child(menu::group().children(lines))
-                }
-                ViewMenuPage::Filters => {
-                    let back_line = self.view_menu_back_line("Filter", cx);
-                    let sections = self.render_filters_page(menu.owner, database, view, cx);
-                    panel.child(back_line).children(sections)
-                }
-                ViewMenuPage::FilterEdit(position) => {
-                    let sections = self.render_filter_edit_page(menu, database, view, position, cx);
-                    panel.children(sections)
-                }
-            };
+                panel.child(back_line).child(menu::group().children(lines))
+            }
+            ViewMenuPage::Sort => {
+                let back_line = self.view_menu_back_line("Sort", cx);
+                let sections = self.render_sort_page(menu.owner, database, view, cx);
+                panel.child(back_line).children(sections)
+            }
+            ViewMenuPage::GroupBy => {
+                let back_line = self.view_menu_back_line("Group by", cx);
+                let current = match view.layout {
+                    ViewLayout::Board { group_by } => group_by,
+                    _ => None,
+                };
+                let _database_id = menu.owner;
+                let view_id = view.id;
+                let lines = database
+                    .source()
+                    .properties()
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, property)| atelier_core::can_group_by(&property.kind))
+                    .map(|(index, property)| {
+                        let property_id = property.id;
+                        let tick = if current == Some(property_id) {
+                            Shortcut::Hint("✓")
+                        } else {
+                            Shortcut::None
+                        };
+                        let line = menu::button_with_icon(
+                            ("view-group-by-property", index),
+                            property_icon_of(property, theme::MENU_ICON_SIZE, cx),
+                            property.name.clone(),
+                            tick,
+                            cx,
+                        )
+                        .debug_selector(move || format!("view-group-by-{index}"))
+                        .on_click(cx.listener(move |editor, _, _, cx| {
+                            editor.set_board_group_by(owner, view_id, property_id, cx)
+                        }));
+                        self.with_menu_hover(line, hover_key(100 + index), cx)
+                            .into_any_element()
+                    });
+                panel.child(back_line).child(menu::group().children(lines))
+            }
+            ViewMenuPage::Filters => {
+                let back_line = self.view_menu_back_line("Filter", cx);
+                let sections = self.render_filters_page(menu.owner, database, view, cx);
+                panel.child(back_line).children(sections)
+            }
+            ViewMenuPage::FilterEdit(position) => {
+                let sections = self.render_filter_edit_page(menu, database, view, position, cx);
+                panel.children(sections)
+            }
+        };
         Some(menu::fade_in("view-menu-fade", panel).into_any_element())
     }
 
@@ -681,13 +698,14 @@ impl Editor {
                 "Delete view",
                 Shortcut::None,
                 self.menu_hover_amount(("view-tab-menu", 0)) >= 1.,
+                cx,
             )
             .debug_selector(|| "view-tab-delete".to_string())
             .on_click(cx.listener(move |editor, _, _, cx| editor.delete_view(owner, view_id, cx)));
             self.with_menu_hover(button, ("view-tab-menu", 0), cx)
                 .into_any_element()
         } else {
-            menu::disabled_button("icons/trash-2.svg", "Delete view", Shortcut::None)
+            menu::disabled_button("icons/trash-2.svg", "Delete view", Shortcut::None, cx)
                 .debug_selector(|| "view-tab-delete-disabled".to_string())
                 .into_any_element()
         };
@@ -698,6 +716,7 @@ impl Editor {
                 "icons/arrow-up.svg",
                 "Push to data source",
                 Shortcut::None,
+                cx,
             )
             .debug_selector(|| "view-tab-push".to_string())
             .on_click(cx.listener(move |editor, _, _, cx| {
@@ -706,15 +725,15 @@ impl Editor {
             self.with_menu_hover(button, ("view-tab-menu", 1), cx)
                 .into_any_element()
         });
-        let panel = menu::panel("view-tab-menu")
+        let panel = menu::panel("view-tab-menu", cx)
             .debug_selector(|| "view-tab-menu".to_string())
-            .child(self.popover_layers())
+            .child(self.popover_layers(cx))
             .on_mouse_down_out(cx.listener(|editor, _, _, cx| {
                 editor.close_view_tab_menu(cx);
             }))
-            .child(menu::title("View"))
+            .child(menu::title("View", cx))
             .children(push_view.map(|push_view| menu::group().child(push_view)))
-            .children(push_view_separator(owner))
+            .children(push_view_separator(owner, cx))
             .child(menu::group().child(delete_view));
         Some(
             menu::at_position(position, menu::fade_in("view-tab-menu-fade", panel))
@@ -746,6 +765,7 @@ impl Editor {
             "icons/chevron-left.svg",
             title,
             Shortcut::None,
+            cx,
         )
         .debug_selector(|| "view-menu-back".to_string())
         .on_click(
@@ -760,8 +780,8 @@ impl Editor {
 
 /// The line between "Push to data source" and "Delete view", for a view
 /// block's tab only.
-fn push_view_separator(owner: ViewsOwner) -> Option<gpui::Div> {
-    matches!(owner, ViewsOwner::Block { .. }).then(menu::separator)
+fn push_view_separator(owner: ViewsOwner, cx: &gpui::App) -> Option<gpui::Div> {
+    matches!(owner, ViewsOwner::Block { .. }).then(|| menu::separator(cx))
 }
 
 #[cfg(test)]

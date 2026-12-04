@@ -24,7 +24,6 @@ use gpui::{
 };
 
 use super::Editor;
-use super::cell_editing::menu_panel;
 use super::text_field::TextField;
 use crate::icon_search::comparable_words;
 use crate::{page_icons, theme};
@@ -54,7 +53,7 @@ impl DisplayedIcon {
 }
 
 impl RenderOnce for DisplayedIcon {
-    fn render(self, window: &mut gpui::Window, _: &mut gpui::App) -> impl IntoElement {
+    fn render(self, window: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
         match self {
             Self::Emoji(emoji) => div().child(emoji).into_any_element(),
             Self::Symbol(path) => {
@@ -63,7 +62,7 @@ impl RenderOnce for DisplayedIcon {
                     .path(path)
                     .size(icon_size)
                     .flex_none()
-                    .text_color(theme::page_symbol())
+                    .text_color(theme::palette(cx).icon)
                     .into_any_element()
             }
         }
@@ -401,7 +400,7 @@ impl Editor {
             .iter()
             .map(|row| {
                 let icons = match row {
-                    PickerRow::Heading(label) => return render_category_bar(label),
+                    PickerRow::Heading(label) => return render_category_bar(label, cx),
                     PickerRow::Icons(icons) => icons.clone(),
                 };
                 div()
@@ -424,8 +423,10 @@ impl Editor {
                             .rounded(px(4.))
                             .text_size(px(theme::ICON_PICKER_GLYPH))
                             .cursor(CursorStyle::PointingHand)
-                            .when(icon_index == highlighted, |cell| cell.bg(theme::hover()))
-                            .hover(|style| style.bg(theme::hover()))
+                            .when(icon_index == highlighted, |cell| {
+                                cell.bg(theme::palette(cx).hover)
+                            })
+                            .hover(|style| style.bg(theme::palette(cx).hover))
                             .child(drawn)
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(move |editor, _, _, cx| {
@@ -452,12 +453,14 @@ impl Editor {
             .rounded(px(4.))
             .cursor(CursorStyle::PointingHand)
             .text_color(if is_selected {
-                theme::text()
+                theme::palette(cx).text
             } else {
-                theme::text_muted()
+                theme::palette(cx).text_muted
             })
-            .when(is_selected, |tab_element| tab_element.bg(theme::hover()))
-            .hover(|style| style.bg(theme::hover()))
+            .when(is_selected, |tab_element| {
+                tab_element.bg(theme::palette(cx).hover)
+            })
+            .hover(|style| style.bg(theme::palette(cx).hover))
             .child(label)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |editor, _, _, cx| editor.select_icon_tab(tab, cx)))
@@ -476,9 +479,10 @@ impl Editor {
                 .px(px(8.))
                 .mx(px(6.))
                 .rounded(px(4.))
-                .bg(theme::hover())
+                .bg(theme::palette(cx).hover)
                 .overflow_hidden(),
             "Search icons",
+            cx,
         );
         let icons = if row_count == 0 {
             div()
@@ -486,7 +490,7 @@ impl Editor {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_color(theme::text_muted())
+                .text_color(theme::palette(cx).text_muted)
                 .child("No results")
                 .into_any_element()
         } else {
@@ -505,7 +509,8 @@ impl Editor {
                     .position(picker.position)
                     .snap_to_window_with_margin(px(8.))
                     .child(
-                        menu_panel("icon-picker")
+                        self.menu_panel("icon-picker", cx)
+                            .debug_selector(|| "icon-picker".to_string())
                             .w(px(theme::ICON_PICKER_CELL * ICONS_PER_ROW as f32 + 14.))
                             .max_h(px(theme::ICON_PICKER_LIST_HEIGHT + 100.))
                             .on_mouse_down_out(cx.listener(|editor, _, _, cx| {
@@ -537,9 +542,9 @@ impl Editor {
                                                 .px(px(8.))
                                                 .py(px(3.))
                                                 .rounded(px(4.))
-                                                .text_color(theme::text_muted())
+                                                .text_color(theme::palette(cx).text_muted)
                                                 .cursor(CursorStyle::PointingHand)
-                                                .hover(|style| style.bg(theme::hover()))
+                                                .hover(|style| style.bg(theme::palette(cx).hover))
                                                 .child("Remove")
                                                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                                     cx.stop_propagation()
@@ -585,7 +590,7 @@ impl Editor {
                 .text_size(px(theme::PAGE_ICON_SIZE))
                 .line_height(px(theme::PAGE_ICON_LINE_HEIGHT))
                 .cursor(CursorStyle::PointingHand)
-                .hover(|style| style.bg(theme::hover()))
+                .hover(|style| style.bg(theme::palette(cx).hover))
                 .child(displayed_icon(info))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |editor, _, window, cx| {
@@ -597,7 +602,7 @@ impl Editor {
 }
 
 /// A category's title, on a thin bar across the list.
-fn render_category_bar(label: &'static str) -> AnyElement {
+fn render_category_bar(label: &'static str, cx: &gpui::App) -> AnyElement {
     div()
         .h(px(theme::ICON_PICKER_CELL))
         .flex()
@@ -605,9 +610,9 @@ fn render_category_bar(label: &'static str) -> AnyElement {
         .gap(px(8.))
         .px(px(4.))
         .text_size(px(12.))
-        .text_color(theme::text_muted())
+        .text_color(theme::palette(cx).text_muted)
         .child(div().flex_none().child(label))
-        .child(div().flex_1().h(px(1.)).bg(theme::border()))
+        .child(div().flex_1().h(px(1.)).bg(theme::palette(cx).stroke))
         .into_any_element()
 }
 
@@ -653,6 +658,18 @@ mod tests {
         });
         cx.simulate_keystrokes("secondary-z");
         assert_eq!(page_icon(&editor, cx), None, "one undo step");
+    }
+
+    #[gpui::test]
+    fn the_picker_is_drawn_in_the_material_of_every_menu(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
+        open_picker(&editor, cx);
+        cx.run_until_parked();
+        let picker = cx.debug_bounds("icon-picker").expect("the picker is drawn");
+        let material = cx
+            .debug_bounds("menu-material")
+            .expect("the picker has the material of a menu");
+        assert_eq!(material, picker);
     }
 
     #[gpui::test]

@@ -32,7 +32,7 @@ impl Editor {
             .mt(px(12.))
             .pt(px(12.))
             .border_t_1()
-            .border_color(theme::border())
+            .border_color(theme::palette(cx).stroke)
             .flex()
             .flex_col()
             .gap(px(6.))
@@ -40,7 +40,7 @@ impl Editor {
             .children(status.into_iter().map(|line| {
                 div()
                     .text_size(px(12.))
-                    .text_color(theme::text_muted())
+                    .text_color(theme::palette(cx).text_muted)
                     .child(line)
             }));
         if !is_on {
@@ -53,7 +53,7 @@ impl Editor {
                 let notes = update.notes.clone();
                 actions = actions
                     .child(
-                        settings_button("settings-restart-to-update", "Restart to update")
+                        settings_button("settings-restart-to-update", "Restart to update", cx)
                             .on_click(cx.listener({
                                 let updater = updater.clone();
                                 move |_, _, _, cx| {
@@ -62,25 +62,27 @@ impl Editor {
                             })),
                     )
                     .child(
-                        settings_button("settings-update-notes", "What's new")
+                        settings_button("settings-update-notes", "What's new", cx)
                             .on_click(move |_, _, cx| cx.open_url(&notes)),
                     );
             }
             UpdaterState::CannotInstallHere { .. } => {
                 actions = actions.child(
-                    settings_button("settings-update-download", "Download…")
+                    settings_button("settings-update-download", "Download…", cx)
                         .on_click(|_, _, cx| cx.open_url(LATEST_RELEASE_ADDRESS)),
                 );
             }
             UpdaterState::Checking | UpdaterState::Downloading { .. } => {}
             _ => {
                 actions = actions.child(
-                    settings_button("settings-update-check", "Check now").on_click(cx.listener({
-                        let updater = updater.clone();
-                        move |_, _, _, cx| {
-                            updater.update(cx, |updater, cx| updater.check(true, cx));
-                        }
-                    })),
+                    settings_button("settings-update-check", "Check now", cx).on_click(
+                        cx.listener({
+                            let updater = updater.clone();
+                            move |_, _, _, cx| {
+                                updater.update(cx, |updater, cx| updater.check(true, cx));
+                            }
+                        }),
+                    ),
                 );
             }
         }
@@ -93,6 +95,7 @@ impl Editor {
             move |automatic, cx: &mut gpui::App| {
                 updater.update(cx, |updater, cx| updater.set_automatic(automatic, cx));
             },
+            cx,
         ));
         Some(section)
     }
@@ -106,6 +109,7 @@ fn choice_row<Value: Copy + PartialEq + 'static>(
     current: Value,
     id: &'static str,
     choose: impl Fn(Value, &mut gpui::App) + Clone + 'static,
+    cx: &gpui::App,
 ) -> impl IntoElement {
     let buttons = choices
         .into_iter()
@@ -120,9 +124,9 @@ fn choice_row<Value: Copy + PartialEq + 'static>(
                 .cursor(CursorStyle::PointingHand)
                 .map(|choice| {
                     if value == current {
-                        choice.bg(theme::sidebar_selected())
+                        choice.bg(theme::palette(cx).selected_row)
                     } else {
-                        choice.hover(|style| style.bg(theme::hover()))
+                        choice.hover(|style| style.bg(theme::palette(cx).hover))
                     }
                 })
                 .child(label)
@@ -137,7 +141,7 @@ fn choice_row<Value: Copy + PartialEq + 'static>(
             div().child(title).child(
                 div()
                     .text_size(px(12.))
-                    .text_color(theme::text_muted())
+                    .text_color(theme::palette(cx).text_muted)
                     .child(description),
             ),
         )

@@ -297,7 +297,7 @@ impl Editor {
     }
 
     /// The dragged row's title (or how many rows), following the pointer.
-    pub(super) fn render_row_drag_label(&self) -> Option<AnyElement> {
+    pub(super) fn render_row_drag_label(&self, cx: &gpui::App) -> Option<AnyElement> {
         let drag = self.row_drag.as_ref().filter(|drag| drag.moved)?;
         let label = match drag.rows.as_slice() {
             [single_row] => {
@@ -306,7 +306,7 @@ impl Editor {
             }
             rows => format!("{} pages", rows.len()),
         };
-        Some(drag_label(None, label, drag.position))
+        Some(drag_label(None, label, drag.position, cx))
     }
 }
 

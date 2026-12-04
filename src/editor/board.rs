@@ -197,10 +197,10 @@ impl Editor {
                 let header = match option.and_then(|id| find_option(&group_by.kind, id)) {
                     Some((name, color)) => {
                         let is_status = matches!(group_by.kind, PropertyType::Status { .. });
-                        option_pill(name, color, is_status)
+                        option_pill(name, color, is_status, cx)
                     }
                     None => div()
-                        .text_color(theme::text_muted())
+                        .text_color(theme::palette(cx).text_muted)
                         .child(format!("No {}", group_by.name))
                         .into_any_element(),
                 };
@@ -222,7 +222,7 @@ impl Editor {
                         target.column == column_index && target.before == Some(row)
                     });
                     if lands_above {
-                        cards.push(card_drop_line());
+                        cards.push(card_drop_line(cx));
                     }
                     let card_number = column_index * 10_000 + card_index;
                     let board_bounds = self.board_bounds.clone();
@@ -268,7 +268,7 @@ impl Editor {
                 let lands_at_end = drop_target
                     .is_some_and(|target| target.column == column_index && target.before.is_none());
                 if lands_at_end {
-                    cards.push(card_drop_line());
+                    cards.push(card_drop_line(cx));
                 }
                 if loads_more {
                     let hidden_count = column.rows.len() - shown_count;
@@ -276,6 +276,7 @@ impl Editor {
                         load_more_button(
                             ("board-load-more", column_index),
                             hidden_count.min(BOARD_CARDS_PER_LOAD),
+                            cx,
                         )
                         .debug_selector(move || format!("board-load-more-{column_index}"))
                         .w_full()
@@ -286,7 +287,7 @@ impl Editor {
                     );
                 }
                 let column_bounds = self.board_bounds.clone();
-                let new_card = new_page_card(("board-new-card", column_index))
+                let new_card = new_page_card(("board-new-card", column_index), cx)
                     .debug_selector(move || format!("board-new-card-{column_index}"))
                     .w_full()
                     .on_click(cx.listener(move |editor, _, window, cx| {
@@ -310,7 +311,7 @@ impl Editor {
                             .child(header)
                             .child(
                                 div()
-                                    .text_color(theme::text_muted())
+                                    .text_color(theme::palette(cx).text_muted)
                                     .child(column.rows.len().to_string()),
                             ),
                     )
@@ -374,7 +375,7 @@ impl Editor {
             .items_start()
             .gap(px(12.))
             .text_size(px(14.))
-            .text_color(theme::text_muted())
+            .text_color(theme::palette(cx).text_muted)
             .child(message)
             .when(has_groupable, |line| {
                 line.child(
@@ -385,10 +386,10 @@ impl Editor {
                         .py(px(4.))
                         .rounded(px(6.))
                         .border_1()
-                        .border_color(theme::border())
-                        .text_color(theme::text())
+                        .border_color(theme::palette(cx).stroke)
+                        .text_color(theme::palette(cx).text)
                         .cursor(CursorStyle::PointingHand)
-                        .hover(|style| style.bg(theme::hover()))
+                        .hover(|style| style.bg(theme::palette(cx).hover))
                         .child("Group by…")
                         .on_click(cx.listener(move |editor, _, window, cx| {
                             window.focus(&editor.focus_handle, cx);

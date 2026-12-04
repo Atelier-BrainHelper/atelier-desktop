@@ -152,9 +152,13 @@ impl Editor {
                 .py(px(2.))
                 .rounded(px(4.))
                 .text_size(px(13.))
-                .text_color(theme::text_muted())
+                .text_color(theme::palette(cx).text_muted)
                 .cursor(CursorStyle::PointingHand)
-                .hover(|style| style.bg(theme::hover()).text_color(theme::text()))
+                .hover(|style| {
+                    style
+                        .bg(theme::palette(cx).hover)
+                        .text_color(theme::palette(cx).text)
+                })
                 .child(label)
         };
         let open_name = name.clone();
@@ -172,9 +176,12 @@ impl Editor {
                     .py(px(8.))
                     .rounded(px(6.))
                     .border_1()
-                    .border_color(theme::border())
+                    .border_color(theme::palette(cx).stroke)
                     .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(ui_icon("icons/paperclip.svg", 16.).text_color(theme::text_muted()))
+                    .child(
+                        ui_icon("icons/paperclip.svg", 16.)
+                            .text_color(theme::palette(cx).text_muted),
+                    )
                     .child(
                         div()
                             .min_w_0()
@@ -189,7 +196,7 @@ impl Editor {
                         div()
                             .flex_none()
                             .text_size(px(13.))
-                            .text_color(theme::text_muted())
+                            .text_color(theme::palette(cx).text_muted)
                             .child(readable_size(size)),
                     )
                     .child(action("file-open", "Open").on_click(cx.listener(

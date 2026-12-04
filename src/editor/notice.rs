@@ -79,8 +79,8 @@ impl Editor {
                 .gap(px(12.))
                 .px(px(16.))
                 .py(px(10.))
-                .bg(theme::notice_background())
-                .text_color(theme::notice_text())
+                .bg(theme::palette(cx).notice_background)
+                .text_color(theme::palette(cx).notice_text)
                 .text_size(px(14.))
                 .child(div().flex_1().child(message))
                 .child(
@@ -90,7 +90,7 @@ impl Editor {
                         .px(px(6.))
                         .rounded(px(4.))
                         .cursor_pointer()
-                        .hover(|button| button.bg(theme::hover()))
+                        .hover(|button| button.bg(theme::palette(cx).hover))
                         .child("✕")
                         .on_mouse_down(
                             MouseButton::Left,

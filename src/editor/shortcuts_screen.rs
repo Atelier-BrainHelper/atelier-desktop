@@ -96,7 +96,7 @@ impl Editor {
                         .pb(px(4.))
                         .text_size(px(12.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme::text_muted())
+                        .text_color(theme::palette(cx).text_muted)
                         .child(group.name()),
                 )
                 .children(lines.into_iter().map(|line| {
@@ -107,11 +107,11 @@ impl Editor {
                         .justify_between()
                         .gap(px(12.))
                         .border_b_1()
-                        .border_color(theme::border())
+                        .border_color(theme::palette(cx).stroke)
                         .child(line.name)
                         .child(
                             div()
-                                .text_color(theme::text_muted())
+                                .text_color(theme::palette(cx).text_muted)
                                 .child(line.keys.join("  or  ")),
                         )
                 }))
@@ -125,7 +125,7 @@ impl Editor {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(theme::backdrop())
+                .bg(theme::palette(cx).backdrop)
                 .child(
                     div()
                         .id("shortcuts-list")
@@ -136,11 +136,11 @@ impl Editor {
                         .p(px(20.))
                         .flex()
                         .flex_col()
-                        .bg(theme::surface())
+                        .bg(theme::palette(cx).surface)
                         .rounded(px(10.))
-                        .shadow_lg()
+                        .shadow(vec![theme::palette(cx).overlay_shadow(1.)])
                         .text_size(px(14.))
-                        .text_color(theme::text())
+                        .text_color(theme::palette(cx).text)
                         .on_mouse_down_out(cx.listener(|editor, _, _, cx| {
                             editor.close_shortcuts_list(cx);
                         }))
@@ -155,7 +155,7 @@ impl Editor {
                                 div()
                                     .debug_selector(|| "shortcuts-layout".to_string())
                                     .text_size(px(12.))
-                                    .text_color(theme::text_muted())
+                                    .text_color(theme::palette(cx).text_muted)
                                     .child(format!("For your keyboard: {layout_name}")),
                             )
                         })
@@ -176,7 +176,7 @@ impl Editor {
                                     .py(px(6.))
                                     .rounded(px(6.))
                                     .cursor(CursorStyle::PointingHand)
-                                    .bg(theme::hover())
+                                    .bg(theme::palette(cx).hover)
                                     .child("Done")
                                     .on_click(cx.listener(|editor, _, _, cx| {
                                         editor.close_shortcuts_list(cx);

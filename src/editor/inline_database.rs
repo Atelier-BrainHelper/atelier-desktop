@@ -164,10 +164,10 @@ impl Editor {
             .gap(px(8.))
             .px(px(8.))
             .rounded(px(4.))
-            .bg(theme::hover())
+            .bg(theme::palette(cx).hover)
             .text_size(px(14.))
-            .text_color(theme::text_muted())
-            .child(ui_icon("icons/trash-2.svg", 16.).text_color(theme::text_muted()))
+            .text_color(theme::palette(cx).text_muted)
+            .child(ui_icon("icons/trash-2.svg", 16.).text_color(theme::palette(cx).text_muted))
             .child(div().flex_1().child(message))
             .when_some(in_trash, |line, database_id| {
                 line.child(
@@ -176,9 +176,9 @@ impl Editor {
                         .debug_selector(move || format!("inline-database-restore-{block_index}"))
                         .px(px(6.))
                         .rounded(px(4.))
-                        .text_color(theme::text())
+                        .text_color(theme::palette(cx).text)
                         .cursor(CursorStyle::PointingHand)
-                        .hover(|style| style.bg(theme::border()))
+                        .hover(|style| style.bg(theme::palette(cx).stroke))
                         .child("Restore")
                         .on_click(cx.listener(move |editor, _, _, cx| {
                             cx.stop_propagation();
@@ -211,10 +211,10 @@ impl Editor {
                 .gap(px(8.))
                 .px(px(8.))
                 .text_size(px(14.))
-                .text_color(theme::text_muted())
+                .text_color(theme::palette(cx).text_muted)
                 .cursor(CursorStyle::PointingHand)
-                .hover(|style| style.bg(theme::hover()))
-                .child(ui_icon("icons/table.svg", 16.).text_color(theme::text_muted()))
+                .hover(|style| style.bg(theme::palette(cx).hover))
+                .child(ui_icon("icons/table.svg", 16.).text_color(theme::palette(cx).text_muted))
                 .child(format!(
                     "{hidden_row_count} more rows: open the database to see them all"
                 ))

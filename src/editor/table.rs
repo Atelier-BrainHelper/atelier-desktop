@@ -79,14 +79,14 @@ pub(super) fn property_icon_path(kind: &PropertyType) -> &'static str {
 }
 
 /// A property type's icon, in the muted color of the header.
-pub(super) fn property_icon(kind: &PropertyType) -> AnyElement {
+pub(super) fn property_icon(kind: &PropertyType, cx: &gpui::App) -> AnyElement {
     ui_icon(property_icon_path(kind), PROPERTY_ICON_SIZE)
-        .text_color(theme::text_muted())
+        .text_color(theme::palette(cx).text_muted)
         .into_any_element()
 }
 
 /// A property's icon: the one chosen for it, or else its type's icon.
-pub(super) fn property_icon_of(property: &Property, size: f32) -> AnyElement {
+pub(super) fn property_icon_of(property: &Property, size: f32, cx: &gpui::App) -> AnyElement {
     match property.icon.as_ref().and_then(chosen_icon) {
         Some(icon) => div()
             .flex_none()
@@ -94,13 +94,13 @@ pub(super) fn property_icon_of(property: &Property, size: f32) -> AnyElement {
             .child(icon)
             .into_any_element(),
         None => ui_icon(property_icon_path(&property.kind), size)
-            .text_color(theme::text_muted())
+            .text_color(theme::palette(cx).text_muted)
             .into_any_element(),
     }
 }
 
 /// A view's icon: the one chosen for it, or else its layout's icon.
-pub(super) fn view_icon(view: &View, size: f32) -> AnyElement {
+pub(super) fn view_icon(view: &View, size: f32, cx: &gpui::App) -> AnyElement {
     match view.icon.as_ref().and_then(chosen_icon) {
         Some(icon) => div()
             .flex_none()
@@ -108,7 +108,7 @@ pub(super) fn view_icon(view: &View, size: f32) -> AnyElement {
             .child(icon)
             .into_any_element(),
         None => ui_icon(layout_icon_path(view.layout), size)
-            .text_color(theme::text())
+            .text_color(theme::palette(cx).text)
             .into_any_element(),
     }
 }
@@ -345,11 +345,11 @@ impl Editor {
                     .px(px(10.))
                     .rounded(px(8.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme::text())
+                    .text_color(theme::palette(cx).text)
                     .cursor(CursorStyle::PointingHand)
-                    .hover(|style| style.bg(theme::hover()))
-                    .when(is_shown, |tab| tab.bg(theme::hover()))
-                    .child(view_icon(view, 16.))
+                    .hover(|style| style.bg(theme::palette(cx).hover))
+                    .when(is_shown, |tab| tab.bg(theme::palette(cx).hover))
+                    .child(view_icon(view, 16., cx))
                     .child(
                         div()
                             .whitespace_nowrap()
@@ -370,7 +370,7 @@ impl Editor {
                     .into_any_element()
             })
             .collect();
-        let add_view_button = square_button("add-view", "icons/plus.svg", 16.)
+        let add_view_button = square_button("add-view", "icons/plus.svg", 16., cx)
             .debug_selector(|| "add-view".into())
             .on_click(cx.listener(move |editor, _, window, cx| {
                 window.focus(&editor.focus_handle, cx);
@@ -393,26 +393,29 @@ impl Editor {
         } else {
             None
         };
-        let settings_button = square_button("view-settings", "icons/sliders-horizontal.svg", 18.)
-            .debug_selector(|| "view-settings".into())
-            .relative()
-            .when(floating_menu.is_some(), |button| button.bg(theme::hover()))
-            .on_click(cx.listener(move |editor, _, window, cx| {
-                window.focus(&editor.focus_handle, cx);
-                editor.toggle_view_menu(owner, cx);
-            }))
-            .children(floating_menu.map(|floating_menu| {
-                // The menu's right edge lines up with the button's.
-                div().absolute().top(px(VIEW_TAB_HEIGHT)).right_0().child(
-                    deferred(
-                        anchored()
-                            .anchor(Anchor::TopRight)
-                            .snap_to_window_with_margin(px(8.))
-                            .child(floating_menu),
+        let settings_button =
+            square_button("view-settings", "icons/sliders-horizontal.svg", 18., cx)
+                .debug_selector(|| "view-settings".into())
+                .relative()
+                .when(floating_menu.is_some(), |button| {
+                    button.bg(theme::palette(cx).hover)
+                })
+                .on_click(cx.listener(move |editor, _, window, cx| {
+                    window.focus(&editor.focus_handle, cx);
+                    editor.toggle_view_menu(owner, cx);
+                }))
+                .children(floating_menu.map(|floating_menu| {
+                    // The menu's right edge lines up with the button's.
+                    div().absolute().top(px(VIEW_TAB_HEIGHT)).right_0().child(
+                        deferred(
+                            anchored()
+                                .anchor(Anchor::TopRight)
+                                .snap_to_window_with_margin(px(8.))
+                                .child(floating_menu),
+                        )
+                        .with_priority(1),
                     )
-                    .with_priority(1),
-                )
-            }));
+                }));
         let new_row_button = div()
             .id("new-row-button")
             .debug_selector(|| "new-row-button".into())
@@ -423,12 +426,12 @@ impl Editor {
             .pl(px(10.))
             .pr(px(12.))
             .rounded(px(8.))
-            .bg(theme::new_row_button())
-            .text_color(theme::new_row_button_text())
+            .bg(theme::palette(cx).cta)
+            .text_color(theme::palette(cx).cta_text)
             .font_weight(FontWeight::SEMIBOLD)
             .cursor(CursorStyle::PointingHand)
             .hover(|style| style.opacity(0.9))
-            .child(ui_icon("icons/plus.svg", 16.).text_color(theme::new_row_button_text()))
+            .child(ui_icon("icons/plus.svg", 16.).text_color(theme::palette(cx).cta_text))
             .child("New")
             .on_click(cx.listener(move |editor, _, window, cx| {
                 window.focus(&editor.focus_handle, cx);
@@ -521,8 +524,8 @@ impl Editor {
                             .ml_auto()
                             .w(px(2.))
                             .h_full()
-                            .when(is_resized, |line| line.bg(theme::accent()))
-                            .hover(|line| line.bg(theme::accent())),
+                            .when(is_resized, |line| line.bg(theme::palette(cx).accent))
+                            .hover(|line| line.bg(theme::palette(cx).accent)),
                     )
                     .on_mouse_down(
                         MouseButton::Left,
@@ -532,16 +535,16 @@ impl Editor {
                             editor.start_column_resize(owner, view_id, property_id, event, cx);
                         }),
                     );
-                table_cell(self.column_width_in(shown_view, property))
+                table_cell(self.column_width_in(shown_view, property), cx)
                     .id(("header-cell", column_index))
                     .relative()
                     .debug_selector(move || format!("header-cell-{column_index}"))
                     .gap(px(6.))
-                    .text_color(theme::text_muted())
+                    .text_color(theme::palette(cx).text_muted)
                     .cursor(CursorStyle::PointingHand)
-                    .hover(|style| style.bg(theme::hover()))
-                    .when(has_menu, |cell| cell.bg(theme::hover()))
-                    .child(property_icon_of(property, PROPERTY_ICON_SIZE))
+                    .hover(|style| style.bg(theme::palette(cx).hover))
+                    .when(has_menu, |cell| cell.bg(theme::palette(cx).hover))
+                    .child(property_icon_of(property, PROPERTY_ICON_SIZE, cx))
                     .child(
                         div()
                             .min_w_0()
@@ -570,8 +573,8 @@ impl Editor {
             .items_center()
             .justify_center()
             .cursor(CursorStyle::PointingHand)
-            .hover(|style| style.bg(theme::hover()))
-            .child(ui_icon("icons/plus.svg", 18.).text_color(theme::text_muted()))
+            .hover(|style| style.bg(theme::palette(cx).hover))
+            .child(ui_icon("icons/plus.svg", 18.).text_color(theme::palette(cx).text_muted))
             .on_click(cx.listener(move |editor, _, window, cx| {
                 window.focus(&editor.focus_handle, cx);
                 editor.open_new_property_menu(owner, cx);
@@ -604,7 +607,7 @@ impl Editor {
                     .flex()
                     .flex_row()
                     .border_b_1()
-                    .border_color(theme::border())
+                    .border_color(theme::palette(cx).stroke)
                     .children(cells)
                     .when(!self.is_read_only(), |header| header.child(add_column)),
             )
@@ -655,7 +658,7 @@ impl Editor {
                     .and_then(|values| database.source().visible_value(values, property.id));
                 let cell_number = row_index * MAX_COLUMNS + column_index;
                 self.render_cell(
-                    table_cell(self.column_width_in(shown_view, property)),
+                    table_cell(self.column_width_in(shown_view, property), cx),
                     cell_number,
                     row_id,
                     property,
@@ -684,14 +687,14 @@ impl Editor {
                 .rounded(px(4.))
                 .opacity(0.)
                 .group_hover("table-row", |style| style.opacity(1.))
-                .hover(|style| style.bg(theme::hover()))
+                .hover(|style| style.bg(theme::palette(cx).hover))
                 .cursor(CursorStyle::OpenHand)
                 .child(
                     svg()
                         .path("icons/drag-handle.svg")
                         .w(px(theme::DRAG_HANDLE_DOTS_WIDTH))
                         .h(px(theme::DRAG_HANDLE_DOTS_HEIGHT))
-                        .text_color(theme::drag_handle_dots()),
+                        .text_color(theme::palette(cx).icon),
                 )
                 .on_mouse_down(
                     MouseButton::Left,
@@ -716,7 +719,7 @@ impl Editor {
                     .opacity(0.)
                     .group_hover("table-row", |style| style.opacity(1.))
             })
-            .child(checkbox(is_selected))
+            .child(checkbox(is_selected, cx))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |editor, _, window, cx| {
                 window.focus(&editor.focus_handle, cx);
@@ -738,7 +741,7 @@ impl Editor {
                 .right_0()
                 .h(px(3.))
                 .rounded(px(2.))
-                .bg(theme::accent())
+                .bg(theme::palette(cx).accent)
         };
         let row_bounds = self.table_row_bounds.clone();
 
@@ -767,8 +770,10 @@ impl Editor {
                     .flex()
                     .flex_row()
                     .border_b_1()
-                    .border_color(theme::border())
-                    .when(is_selected, |cells| cells.bg(theme::selected_row()))
+                    .border_color(theme::palette(cx).stroke)
+                    .when(is_selected, |cells| {
+                        cells.bg(theme::palette(cx).accent_wash())
+                    })
                     .children(cells)
                     .child(div().w(px(ADD_COLUMN_WIDTH)).flex_none()),
             )
@@ -815,7 +820,7 @@ impl Editor {
                     .gap(px(6.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .cursor(CursorStyle::PointingHand)
-                    .hover(|style| style.bg(theme::hover()))
+                    .hover(|style| style.bg(theme::palette(cx).hover))
                     .child(div().flex_none().child(displayed_icon(row_info)))
                     .child(
                         div()
@@ -837,7 +842,7 @@ impl Editor {
                 let checkbox_property = property.clone();
                 return cell
                     .cursor(CursorStyle::PointingHand)
-                    .child(checkbox(is_checked))
+                    .child(checkbox(is_checked, cx))
                     .on_click(cx.listener(move |editor, _, window, cx| {
                         window.focus(&editor.focus_handle, cx);
                         editor.close_fields(cx);
@@ -856,14 +861,14 @@ impl Editor {
                 let is_status = matches!(kind, PropertyType::Status { .. });
                 cell.children(
                     find_option(kind, *option_id)
-                        .map(|(name, color)| option_pill(name, color, is_status)),
+                        .map(|(name, color)| option_pill(name, color, is_status, cx)),
                 )
             }
             (kind, Some(PropertyValue::MultiSelect(option_ids))) => {
                 cell.gap(px(4.))
                     .children(option_ids.iter().filter_map(|&option_id| {
                         find_option(kind, option_id)
-                            .map(|(name, color)| option_pill(name, color, false))
+                            .map(|(name, color)| option_pill(name, color, false, cx))
                     }))
             }
             (_, Some(PropertyValue::Url(address))) => cell.child(
@@ -902,7 +907,7 @@ impl Editor {
             _ => cell,
         };
         cell.cursor(CursorStyle::PointingHand)
-            .hover(|style| style.bg(theme::hover()))
+            .hover(|style| style.bg(theme::palette(cx).hover))
             .on_click(cx.listener(move |editor, _, window, cx| {
                 window.focus(&editor.focus_handle, cx);
                 editor.start_cell_edit(row_id, property_id, cx);
@@ -911,7 +916,7 @@ impl Editor {
                 // Anchored at the cell's bottom-left through an absolute
                 // box: the cell centers its content vertically, and the
                 // anchor would follow (see `render_menu_below`).
-                cell.relative().bg(theme::hover()).child(
+                cell.relative().bg(theme::palette(cx).hover).child(
                     div().absolute().top(px(ROW_HEIGHT)).left_0().child(
                         deferred(
                             anchored()
@@ -965,8 +970,8 @@ impl Editor {
                             .flex()
                             .items_center()
                             .gap(px(6.))
-                            .text_color(theme::text_muted())
-                            .child(property_icon_of(property, PROPERTY_ICON_SIZE))
+                            .text_color(theme::palette(cx).text_muted)
+                            .child(property_icon_of(property, PROPERTY_ICON_SIZE, cx))
                             .child(
                                 div()
                                     .overflow_hidden()
@@ -995,7 +1000,7 @@ impl Editor {
                 .pb(px(12.))
                 .mb(px(8.))
                 .border_b_1()
-                .border_color(theme::border())
+                .border_color(theme::palette(cx).stroke)
                 .children(lines)
                 .into_any_element(),
         )
@@ -1016,12 +1021,12 @@ impl Editor {
             .gap(px(8.))
             .px(px(8.))
             .border_b_1()
-            .border_color(theme::border())
+            .border_color(theme::palette(cx).stroke)
             .text_size(px(14.))
-            .text_color(theme::text_muted())
+            .text_color(theme::palette(cx).text_muted)
             .cursor(CursorStyle::PointingHand)
-            .hover(|style| style.bg(theme::hover()))
-            .child(ui_icon("icons/plus.svg", 16.).text_color(theme::text_muted()))
+            .hover(|style| style.bg(theme::palette(cx).hover))
+            .child(ui_icon("icons/plus.svg", 16.).text_color(theme::palette(cx).text_muted))
             .child("New page")
             .on_click(cx.listener(move |editor, _, window, cx| {
                 window.focus(&editor.focus_handle, cx);
@@ -1032,7 +1037,7 @@ impl Editor {
 }
 
 /// An empty cell of the width of its column, with a border on its right.
-fn table_cell(width: Pixels) -> gpui::Div {
+fn table_cell(width: Pixels, cx: &gpui::App) -> gpui::Div {
     div()
         .w(width)
         .h(px(ROW_HEIGHT))
@@ -1043,13 +1048,18 @@ fn table_cell(width: Pixels) -> gpui::Div {
         .px(px(8.))
         .overflow_hidden()
         .border_r_1()
-        .border_color(theme::border())
+        .border_color(theme::palette(cx).stroke)
 }
 
 /// A select or multi-select option, as a colored pill. A status shows a
 /// dot before its name.
-pub(super) fn option_pill(name: &str, color: OptionColor, is_status: bool) -> AnyElement {
-    let (background, text_color) = theme::option_colors(color);
+pub(super) fn option_pill(
+    name: &str,
+    color: OptionColor,
+    is_status: bool,
+    cx: &gpui::App,
+) -> AnyElement {
+    let (background, text_color) = theme::palette(cx).option_colors(color);
     div()
         .flex_none()
         .flex()
@@ -1075,7 +1085,7 @@ pub(super) fn option_pill(name: &str, color: OptionColor, is_status: bool) -> An
 }
 
 /// A checkbox cell's box, ticked or not.
-pub(super) fn checkbox(is_checked: bool) -> AnyElement {
+pub(super) fn checkbox(is_checked: bool, cx: &gpui::App) -> AnyElement {
     div()
         .size(px(16.))
         .flex()
@@ -1085,12 +1095,14 @@ pub(super) fn checkbox(is_checked: bool) -> AnyElement {
         .text_size(px(12.))
         .when(is_checked, |checkbox| {
             checkbox
-                .bg(theme::accent())
-                .text_color(theme::background())
+                .bg(theme::palette(cx).check)
+                .text_color(theme::palette(cx).white)
                 .child("✓")
         })
         .when(!is_checked, |checkbox| {
-            checkbox.border_1().border_color(theme::text_muted())
+            checkbox
+                .border_1()
+                .border_color(theme::palette(cx).stroke_strong)
         })
         .into_any_element()
 }
@@ -1119,7 +1131,7 @@ impl Editor {
                     .opacity(0.)
                     .group_hover("table-header", |style| style.opacity(1.))
             })
-            .child(checkbox(all_selected))
+            .child(checkbox(all_selected, cx))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |editor, _, window, cx| {
                 window.focus(&editor.focus_handle, cx);
@@ -1144,7 +1156,7 @@ impl Editor {
             .child(
                 div()
                     .px(px(10.))
-                    .text_color(theme::accent())
+                    .text_color(theme::palette(cx).accent)
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(label),
             )
@@ -1159,10 +1171,12 @@ impl Editor {
                         .gap(px(6.))
                         .px(px(10.))
                         .rounded(px(8.))
-                        .text_color(theme::danger())
+                        .text_color(theme::palette(cx).danger)
                         .cursor(CursorStyle::PointingHand)
-                        .hover(|style| style.bg(theme::hover()))
-                        .child(ui_icon("icons/trash-2.svg", 16.).text_color(theme::danger()))
+                        .hover(|style| style.bg(theme::palette(cx).hover))
+                        .child(
+                            ui_icon("icons/trash-2.svg", 16.).text_color(theme::palette(cx).danger),
+                        )
                         .child("Delete")
                         .on_click(cx.listener(|editor, _, window, cx| {
                             window.focus(&editor.focus_handle, cx);
@@ -1180,6 +1194,7 @@ fn square_button(
     element_id: &'static str,
     icon_path: &'static str,
     icon_size: f32,
+    cx: &gpui::App,
 ) -> gpui::Stateful<Div> {
     div()
         .id(element_id)
@@ -1190,8 +1205,8 @@ fn square_button(
         .justify_center()
         .rounded(px(8.))
         .cursor(CursorStyle::PointingHand)
-        .hover(|style| style.bg(theme::hover()))
-        .child(ui_icon(icon_path, icon_size).text_color(theme::text_muted()))
+        .hover(|style| style.bg(theme::palette(cx).hover))
+        .child(ui_icon(icon_path, icon_size).text_color(theme::palette(cx).text_muted))
 }
 
 #[cfg(test)]

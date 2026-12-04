@@ -204,7 +204,7 @@ impl Editor {
                     .flex_col()
                     .gap(px(4.))
                     .text_size(px(12.))
-                    .text_color(theme::text_muted())
+                    .text_color(theme::palette(cx).text_muted)
                     .child(
                         div()
                             .flex()
@@ -218,7 +218,7 @@ impl Editor {
                                     .px(px(4.))
                                     .rounded(px(4.))
                                     .cursor(CursorStyle::PointingHand)
-                                    .hover(|style| style.bg(theme::hover()))
+                                    .hover(|style| style.bg(theme::palette(cx).hover))
                                     .child("×")
                                     .on_click(cx.listener(|editor, _, _, cx| {
                                         editor.ask_to_cancel_import(cx);
@@ -230,13 +230,13 @@ impl Editor {
                             .h(px(3.))
                             .w_full()
                             .rounded(px(2.))
-                            .bg(theme::border())
+                            .bg(theme::palette(cx).stroke)
                             .child(
                                 div()
                                     .h_full()
                                     .w(gpui::relative(share))
                                     .rounded(px(2.))
-                                    .bg(theme::accent()),
+                                    .bg(theme::palette(cx).accent),
                             ),
                     )
                     .into_any_element(),
@@ -251,7 +251,7 @@ impl Editor {
                 .items_center()
                 .justify_between()
                 .text_size(px(12.))
-                .text_color(theme::text_muted())
+                .text_color(theme::palette(cx).text_muted)
                 .child(format!(
                     "Import finished: {} imported",
                     count_label(report.created.len(), "document")
@@ -262,9 +262,9 @@ impl Editor {
                         .debug_selector(|| "import-view-report".to_string())
                         .px(px(4.))
                         .rounded(px(4.))
-                        .text_color(theme::text())
+                        .text_color(theme::palette(cx).text)
                         .cursor(CursorStyle::PointingHand)
-                        .hover(|style| style.bg(theme::hover()))
+                        .hover(|style| style.bg(theme::palette(cx).hover))
                         .child("View report")
                         .on_click(cx.listener(|editor, _, _, cx| editor.open_import_report(cx))),
                 )
@@ -287,7 +287,7 @@ impl Editor {
                 .py(px(6.))
                 .rounded(px(6.))
                 .cursor(CursorStyle::PointingHand)
-                .hover(|style| style.bg(theme::hover()))
+                .hover(|style| style.bg(theme::palette(cx).hover))
                 .child(label)
         };
         let pages = report.pages.iter().enumerate().map(|(index, page_notes)| {
@@ -306,7 +306,7 @@ impl Editor {
                         .debug_selector(move || format!("import-report-page-{index}"))
                         .font_weight(FontWeight::SEMIBOLD)
                         .cursor(CursorStyle::PointingHand)
-                        .hover(|style| style.text_color(theme::accent()))
+                        .hover(|style| style.text_color(theme::palette(cx).accent))
                         .child(displayed_title(title).to_string())
                         .on_click(cx.listener(move |editor, _, _, cx| {
                             editor.import_report_open = false;
@@ -316,7 +316,7 @@ impl Editor {
                 .children(page_notes.notes.iter().map(|note| {
                     div()
                         .pl(px(12.))
-                        .text_color(theme::text_muted())
+                        .text_color(theme::palette(cx).text_muted)
                         .child(format!("• {}", sentence(note)))
                 }))
         });
@@ -329,7 +329,7 @@ impl Editor {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(theme::backdrop())
+                .bg(theme::palette(cx).backdrop)
                 .child(
                     div()
                         .id("import-report")
@@ -341,9 +341,9 @@ impl Editor {
                         .flex()
                         .flex_col()
                         .gap(px(12.))
-                        .bg(theme::surface())
+                        .bg(theme::palette(cx).surface)
                         .rounded(px(10.))
-                        .shadow_lg()
+                        .shadow(vec![theme::palette(cx).overlay_shadow(1.)])
                         .text_size(px(14.))
                         .on_mouse_down_out(cx.listener(|editor, _, _, cx| {
                             editor.import_report_open = false;
@@ -357,14 +357,14 @@ impl Editor {
                         )
                         .child(
                             div()
-                                .text_color(theme::text_muted())
+                                .text_color(theme::palette(cx).text_muted)
                                 .child(format!(
                                     "{} imported. Everything that was converted or left out is listed below.",
                                     count_label(report.created.len(), "document")
                                 )),
                         )
                         .children(report.notes.iter().map(|note| {
-                            div().text_color(theme::text_muted()).child(sentence(note))
+                            div().text_color(theme::palette(cx).text_muted).child(sentence(note))
                         }))
                         .child(
                             div()
@@ -387,8 +387,8 @@ impl Editor {
                                 ))
                                 .child(
                                     button("import-report-done", "Done")
-                                        .bg(theme::accent())
-                                        .text_color(theme::surface())
+                                        .bg(theme::palette(cx).cta)
+                                        .text_color(theme::palette(cx).cta_text)
                                         .on_click(cx.listener(|editor, _, _, cx| {
                                             editor.close_import_report(cx);
                                         })),

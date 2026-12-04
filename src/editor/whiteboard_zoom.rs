@@ -19,8 +19,8 @@ use std::{
 
 use atelier_core::{CanvasOffset, CanvasPoint};
 use gpui::{
-    AnyElement, Bounds, BoxShadow, Context, CursorStyle, MouseButton, Pixels, Point, Size, Window,
-    canvas, div, fill, point, prelude::*, px, size,
+    AnyElement, Bounds, Context, CursorStyle, MouseButton, Pixels, Point, Size, Window, canvas,
+    div, fill, point, prelude::*, px, size,
 };
 
 use super::Editor;
@@ -287,18 +287,12 @@ impl Editor {
             .gap(px(4.))
             .p(px(4.))
             .rounded(px(12.))
-            .bg(theme::surface())
+            .bg(theme::palette(cx).surface)
             .border_1()
-            .border_color(theme::border())
-            .shadow(vec![BoxShadow {
-                color: theme::menu_shadow(),
-                offset: point(px(0.), px(4.)),
-                blur_radius: px(16.),
-                spread_radius: px(0.),
-                inset: false,
-            }])
+            .border_color(theme::palette(cx).stroke)
+            .shadow(vec![theme::palette(cx).overlay_shadow(1.)])
             .text_size(px(13.))
-            .text_color(theme::text())
+            .text_color(theme::palette(cx).text)
             // The canvas under it never hears these presses.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_hover(cx.listener(|editor, hovered: &bool, _, cx| {
@@ -323,7 +317,7 @@ impl Editor {
                     .justify_center()
                     .rounded(px(8.))
                     .cursor(CursorStyle::PointingHand)
-                    .hover(|style| style.bg(theme::hover()))
+                    .hover(|style| style.bg(theme::palette(cx).hover))
                     .tooltip(tooltip::plain("Zoom to 100%"))
                     .child(zoom_label(zoom))
                     .on_click(cx.listener(|editor, _, _, cx| {
@@ -344,13 +338,13 @@ impl Editor {
             .justify_center()
             .rounded(px(8.))
             .cursor(CursorStyle::PointingHand)
-            .hover(|style| style.bg(theme::hover()))
+            .hover(|style| style.bg(theme::palette(cx).hover))
             .tooltip(tooltip::plain("Back to the board centre"))
             .child(
                 gpui::svg()
                     .path("icons/locate-fixed.svg")
                     .size(px(16.))
-                    .text_color(theme::text()),
+                    .text_color(theme::palette(cx).text),
             )
             .on_click(cx.listener(|editor, _, _, cx| editor.glide_to_board_centre(cx)))
     }
@@ -376,7 +370,7 @@ impl Editor {
             .child(
                 canvas(
                     move |bounds, _, _| slider_bounds.set(Some(bounds)),
-                    move |bounds, _, window, _| {
+                    move |bounds, _, window, cx| {
                         let track_top =
                             bounds.center().y - px(theme::WHITEBOARD_ZOOM_TRACK_HEIGHT / 2.);
                         let track = |left: Pixels, track_width: Pixels| {
@@ -389,14 +383,14 @@ impl Editor {
                         window.paint_quad(
                             fill(
                                 track(bounds.left(), bounds.size.width),
-                                theme::whiteboard_zoom_track(),
+                                theme::palette(cx).stroke,
                             )
                             .corner_radii(radius),
                         );
                         window.paint_quad(
                             fill(
                                 track(bounds.left(), bounds.size.width * share),
-                                theme::accent(),
+                                theme::palette(cx).accent,
                             )
                             .corner_radii(radius),
                         );
@@ -412,16 +406,9 @@ impl Editor {
                     .left(px(width * share - knob / 2.))
                     .size(px(knob))
                     .rounded_full()
-                    .bg(theme::surface())
+                    .bg(theme::palette(cx).surface)
                     .border_1()
-                    .border_color(theme::border())
-                    .shadow(vec![BoxShadow {
-                        color: theme::menu_shadow(),
-                        offset: point(px(0.), px(1.)),
-                        blur_radius: px(3.),
-                        spread_radius: px(0.),
-                        inset: false,
-                    }]),
+                    .border_color(theme::palette(cx).stroke_strong),
             )
             .on_mouse_down(
                 MouseButton::Left,
@@ -441,11 +428,11 @@ impl Editor {
 pub(super) fn board_centre_cross(camera: Camera, centre: CanvasPoint) -> impl IntoElement {
     canvas(
         |_, _, _| (),
-        move |bounds, _, window, _| {
+        move |bounds, _, window, cx| {
             let middle = bounds.origin + camera.to_view(centre);
             let half = px(theme::WHITEBOARD_CENTRE_CROSS_SIZE / 2.);
             let thickness = px(1.);
-            let color = theme::whiteboard_centre_cross();
+            let color = theme::palette(cx).whiteboard_centre_cross();
             window.paint_quad(fill(
                 Bounds::new(
                     point(middle.x - half, middle.y - thickness / 2.),

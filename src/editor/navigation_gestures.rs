@@ -397,7 +397,11 @@ impl Editor {
 
     /// The round arrow at the page's edge while swiping, when the history
     /// has somewhere to go that way, then while it slides back out.
-    pub(super) fn render_swipe_arrow(&self, window: &mut Window) -> Option<AnyElement> {
+    pub(super) fn render_swipe_arrow(
+        &self,
+        window: &mut Window,
+        cx: &gpui::App,
+    ) -> Option<AnyElement> {
         let (arrow, shown_share) = match (self.swipe.arrow(), &self.swipe_arrow_exit) {
             (Some(arrow), _) => {
                 if !self.can_navigate(arrow.direction) {
@@ -425,12 +429,9 @@ impl Editor {
         let offset = px(-size + slide);
         let (selector, icon) = direction_parts(arrow.direction);
         let (background, icon_colour) = if arrow.armed {
-            (
-                theme::swipe_arrow_armed_background(),
-                theme::swipe_arrow_armed_icon(),
-            )
+            (theme::palette(cx).accent, theme::palette(cx).cta_text)
         } else {
-            (theme::background(), theme::swipe_arrow_icon())
+            (theme::palette(cx).page, theme::palette(cx).text)
         };
         let page_left = self.sidebar_motion.layout().page_left;
         let arrow_element = div()
@@ -445,15 +446,9 @@ impl Editor {
             .justify_center()
             .bg(background)
             .when(!arrow.armed, |circle| {
-                circle.border_1().border_color(theme::border())
+                circle.border_1().border_color(theme::palette(cx).stroke)
             })
-            .shadow(vec![gpui::BoxShadow {
-                color: theme::menu_shadow(),
-                offset: point(px(0.), px(2.)),
-                blur_radius: px(8.),
-                spread_radius: px(0.),
-                inset: false,
-            }])
+            .shadow(vec![theme::palette(cx).overlay_shadow(1.)])
             .opacity(pull.min(1.))
             .child(sidebar_icon(
                 icon,

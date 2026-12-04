@@ -255,21 +255,21 @@ impl Editor {
     }
 
     /// The dragged card's title, following the pointer.
-    pub(super) fn render_card_drag_label(&self) -> Option<AnyElement> {
+    pub(super) fn render_card_drag_label(&self, cx: &gpui::App) -> Option<AnyElement> {
         let drag = self.card_drag.as_ref().filter(|drag| drag.moved)?;
         let info = self.workspace.info(drag.row);
         let label = displayed_title(info.map_or("", |info| info.title.as_str())).to_string();
-        Some(drag_label(None, label, drag.position))
+        Some(drag_label(None, label, drag.position, cx))
     }
 }
 
 /// The line showing where a dragged card would land.
-pub(super) fn card_drop_line() -> AnyElement {
+pub(super) fn card_drop_line(cx: &gpui::App) -> AnyElement {
     div()
         .debug_selector(|| "card-drop-line".to_string())
         .h(px(3.))
         .rounded(px(2.))
-        .bg(theme::accent())
+        .bg(theme::palette(cx).accent)
         .into_any_element()
 }
 

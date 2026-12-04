@@ -84,21 +84,21 @@ pub fn update_atelier_button(written_by: Option<&str>, cx: &App) -> impl IntoEle
     let (note, action) = match step {
         UpdateStep::OpenDownloadPage { note } => (
             note,
-            button("update-atelier", "Update Atelier", true)
+            button("update-atelier", "Update Atelier", true, cx)
                 .on_click(|_, _, cx| cx.open_url(LATEST_RELEASE_ADDRESS)),
         ),
         UpdateStep::Check => (
             None,
-            button("update-atelier", "Update Atelier", true).on_click(|_, _, cx| {
+            button("update-atelier", "Update Atelier", true, cx).on_click(|_, _, cx| {
                 if let Some(updater) = Updater::global(cx) {
                     updater.update(cx, |updater, cx| updater.check(true, cx));
                 }
             }),
         ),
-        UpdateStep::Waiting(label) => (None, button("update-atelier", label, false)),
+        UpdateStep::Waiting(label) => (None, button("update-atelier", label, false, cx)),
         UpdateStep::RestartToUpdate => (
             None,
-            button("update-atelier", "Restart to update", true).on_click(|_, _, cx| {
+            button("update-atelier", "Restart to update", true, cx).on_click(|_, _, cx| {
                 if let Some(updater) = Updater::global(cx) {
                     updater.update(cx, |updater, cx| updater.restart_to_update(cx));
                 }

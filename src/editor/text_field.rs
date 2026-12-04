@@ -195,14 +195,20 @@ impl TextField {
 
     /// Draws the text with its selection and cursor inside `container`, or
     /// `placeholder` in grey when the field is empty.
-    pub(super) fn render(&self, container: Div, placeholder: &str) -> AnyElement {
-        let caret_bar = || div().w(px(1.5)).h(px(18.)).flex_none().bg(theme::caret());
+    pub(super) fn render(&self, container: Div, placeholder: &str, cx: &gpui::App) -> AnyElement {
+        let caret_bar = || {
+            div()
+                .w(px(1.5))
+                .h(px(18.))
+                .flex_none()
+                .bg(theme::palette(cx).text)
+        };
         if self.text.is_empty() {
             return container
                 .child(caret_bar())
                 .child(
                     div()
-                        .text_color(theme::placeholder())
+                        .text_color(theme::palette(cx).placeholder)
                         .child(placeholder.to_string()),
                 )
                 .into_any_element();
@@ -215,7 +221,7 @@ impl TextField {
             .when(caret_first, |container| container.child(caret_bar()))
             .child(
                 div()
-                    .bg(theme::selection())
+                    .bg(theme::palette(cx).selection)
                     .child(self.text[selection.clone()].to_string()),
             )
             .when(!caret_first, |container| container.child(caret_bar()))

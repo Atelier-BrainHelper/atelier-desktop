@@ -14,9 +14,9 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Animation, AnimationElement, AnimationExt, AnyElement, BoxShadow, Context, CursorStyle,
-    Deferred, Div, ElementId, MouseButton, Pixels, Point, SharedString, Stateful, Styled, anchored,
-    deferred, div, ease_out_quint, point, prelude::*, px, svg,
+    Animation, AnimationElement, AnimationExt, AnyElement, Context, CursorStyle, Deferred, Div,
+    ElementId, MouseButton, Pixels, Point, SharedString, Stateful, Styled, anchored, deferred, div,
+    ease_out_quint, prelude::*, px, svg,
 };
 
 use super::Editor;
@@ -70,7 +70,7 @@ impl Shortcut {
 /// The panel of a menu. Its first child is its material
 /// ([`Editor::popover_layers`]), then a [`title`], [`group`]s and
 /// [`separator`]s.
-pub(super) fn panel(id: impl Into<ElementId>) -> Stateful<Div> {
+pub(super) fn panel(id: impl Into<ElementId>, cx: &gpui::App) -> Stateful<Div> {
     div()
         .id(id)
         .occlude()
@@ -82,18 +82,12 @@ pub(super) fn panel(id: impl Into<ElementId>) -> Stateful<Div> {
         .items_center()
         .gap(px(theme::MENU_SECTION_GAP))
         .rounded(px(theme::MENU_RADIUS))
-        .shadow(vec![BoxShadow {
-            color: theme::menu_shadow(),
-            offset: point(px(0.), px(theme::MENU_SHADOW_OFFSET)),
-            blur_radius: px(theme::MENU_SHADOW_BLUR),
-            spread_radius: px(0.),
-            inset: false,
-        }])
+        .shadow(vec![theme::palette(cx).overlay_shadow(1.)])
         .font_family(theme::UI_FONT_FAMILY)
         .font_weight(theme::UI_MEDIUM_WEIGHT)
         .text_size(px(theme::MENU_TEXT_SIZE))
         .line_height(px(theme::MENU_LINE_HEIGHT))
-        .text_color(theme::text())
+        .text_color(theme::palette(cx).text)
 }
 
 /// What a menu button is known by in the hover trail: its menu, and its
@@ -123,18 +117,18 @@ pub(super) fn at_position(position: Point<Pixels>, menu: impl IntoElement) -> De
 }
 
 /// The grey line at the top of a menu, saying what it acts on ("Page").
-pub(super) fn title(text: impl Into<SharedString>) -> Div {
+pub(super) fn title(text: impl Into<SharedString>, cx: &gpui::App) -> Div {
     div()
         .w_full()
         .px(px(theme::MENU_BUTTON_PADDING_X))
         .py(px(theme::MENU_TITLE_PADDING_Y))
-        .text_color(theme::menu_text_secondary())
+        .text_color(theme::palette(cx).text_muted)
         .child(text.into())
 }
 
 /// The search field at the top of a menu: the caller draws its text in it
 /// (`TextField::render`).
-pub(super) fn search_box() -> Div {
+pub(super) fn search_box(cx: &gpui::App) -> Div {
     div()
         .w_full()
         .h(px(theme::MENU_SEARCH_HEIGHT))
@@ -143,7 +137,7 @@ pub(super) fn search_box() -> Div {
         .flex()
         .items_center()
         .rounded(px(theme::MENU_SEARCH_RADIUS))
-        .bg(theme::menu_search_background())
+        .bg(theme::palette(cx).paper_field)
         .overflow_hidden()
         .font_weight(gpui::FontWeight::NORMAL)
         .text_size(px(theme::MENU_SEARCH_TEXT_SIZE))
@@ -168,7 +162,11 @@ pub(super) fn name_header(icon_square: impl IntoElement, name_field: AnyElement)
 
 /// The framed square of a [`name_header`], holding `icon`. A click on it
 /// changes the icon: the caller adds what it does with `on_click`.
-pub(super) fn icon_square(id: impl Into<ElementId>, icon: impl IntoElement) -> Stateful<Div> {
+pub(super) fn icon_square(
+    id: impl Into<ElementId>,
+    icon: impl IntoElement,
+    cx: &gpui::App,
+) -> Stateful<Div> {
     div()
         .id(id)
         .size(px(theme::MENU_SEARCH_HEIGHT))
@@ -178,17 +176,17 @@ pub(super) fn icon_square(id: impl Into<ElementId>, icon: impl IntoElement) -> S
         .justify_center()
         .rounded(px(theme::MENU_BUTTON_RADIUS))
         .border_1()
-        .border_color(theme::menu_separator())
+        .border_color(theme::palette(cx).stroke)
         .text_size(px(theme::MENU_ICON_SIZE))
         .cursor(CursorStyle::PointingHand)
-        .hover(|style| style.bg(theme::hover()))
+        .hover(|style| style.bg(theme::palette(cx).hover))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(icon)
 }
 
 /// The box of the name field of a [`name_header`].
-pub(super) fn name_box() -> Div {
-    search_box()
+pub(super) fn name_box(cx: &gpui::App) -> Div {
+    search_box(cx)
         .w_auto()
         .flex_1()
         .min_w_0()
@@ -205,13 +203,13 @@ pub(super) fn group() -> Div {
 }
 
 /// The thin line between two groups.
-pub(super) fn separator() -> Div {
+pub(super) fn separator(cx: &gpui::App) -> Div {
     let width = theme::MENU_WIDTH - 2. * (theme::MENU_PADDING_X + theme::MENU_BUTTON_PADDING_X);
     div()
         .w(px(width))
         .h(px(1.))
         .flex_none()
-        .bg(theme::menu_separator())
+        .bg(theme::palette(cx).stroke)
 }
 
 /// A button the user can click: the caller adds what it does with
@@ -222,8 +220,9 @@ pub(super) fn button(
     icon_path: &'static str,
     label: impl Into<SharedString>,
     shortcut: Shortcut,
+    cx: &gpui::App,
 ) -> Stateful<Div> {
-    button_content(icon_path, label, shortcut)
+    button_content(icon_path, label, shortcut, cx)
         .id(id)
         .cursor(CursorStyle::PointingHand)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -241,13 +240,14 @@ pub(super) fn destructive_button(
     label: impl Into<SharedString>,
     shortcut: Shortcut,
     is_lit: bool,
+    cx: &gpui::App,
 ) -> Stateful<Div> {
     let content_color = if is_lit {
-        theme::danger()
+        theme::palette(cx).danger
     } else {
-        theme::text()
+        theme::palette(cx).text
     };
-    button_content_colored(icon_path, label, shortcut, content_color)
+    button_content_colored(icon_path, label, shortcut, content_color, cx)
         .id(id)
         .cursor(CursorStyle::PointingHand)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -258,8 +258,9 @@ pub(super) fn disabled_button(
     icon_path: &'static str,
     label: impl Into<SharedString>,
     shortcut: Shortcut,
+    cx: &gpui::App,
 ) -> Div {
-    button_content(icon_path, label, shortcut).opacity(theme::MENU_DISABLED_OPACITY)
+    button_content(icon_path, label, shortcut, cx).opacity(theme::MENU_DISABLED_OPACITY)
 }
 
 /// What every button shows: its icon and label on the left, its shortcut
@@ -268,8 +269,9 @@ fn button_content(
     icon_path: &'static str,
     label: impl Into<SharedString>,
     shortcut: Shortcut,
+    cx: &gpui::App,
 ) -> Div {
-    button_content_colored(icon_path, label, shortcut, theme::text())
+    button_content_colored(icon_path, label, shortcut, theme::palette(cx).text, cx)
 }
 
 /// [`button_content`], its icon and label in `content_color`.
@@ -278,9 +280,10 @@ fn button_content_colored(
     label: impl Into<SharedString>,
     shortcut: Shortcut,
     content_color: gpui::Hsla,
+    cx: &gpui::App,
 ) -> Div {
-    let icon = icon(icon_path, theme::MENU_ICON_SIZE).text_color(content_color);
-    button_row(icon, label, shortcut, content_color)
+    let icon = icon(icon_path, theme::MENU_ICON_SIZE, cx).text_color(content_color);
+    button_row(icon, label, shortcut, content_color, cx)
 }
 
 /// A button like [`button`] showing any icon: an emoji or a symbol chosen
@@ -290,8 +293,9 @@ pub(super) fn button_with_icon(
     icon: impl IntoElement,
     label: impl Into<SharedString>,
     shortcut: Shortcut,
+    cx: &gpui::App,
 ) -> Stateful<Div> {
-    button_row(icon, label, shortcut, theme::text())
+    button_row(icon, label, shortcut, theme::palette(cx).text, cx)
         .id(id)
         .cursor(CursorStyle::PointingHand)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -302,7 +306,7 @@ pub(super) fn button_with_icon(
 /// tests find it as `"{name}-{index}"`. A press on it doesn't reach the
 /// line under it; the caller adds the click, which should stop there too
 /// (`cx.stop_propagation()`) so the line's own click doesn't run.
-pub(super) fn remove_button(name: &'static str, index: usize) -> Stateful<Div> {
+pub(super) fn remove_button(name: &'static str, index: usize, cx: &gpui::App) -> Stateful<Div> {
     div()
         .id((name, index))
         .debug_selector(move || format!("{name}-{index}"))
@@ -313,8 +317,8 @@ pub(super) fn remove_button(name: &'static str, index: usize) -> Stateful<Div> {
         .items_center()
         .justify_center()
         .rounded(px(4.))
-        .hover(|style| style.bg(theme::hover()))
-        .child(icon("icons/x.svg", 14.).text_color(theme::menu_text_secondary()))
+        .hover(|style| style.bg(theme::palette(cx).hover))
+        .child(icon("icons/x.svg", 14., cx).text_color(theme::palette(cx).text_muted))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
@@ -324,6 +328,7 @@ pub(super) fn button_with_content(
     id: impl Into<ElementId>,
     content: impl IntoElement,
     shortcut: Shortcut,
+    cx: &gpui::App,
 ) -> Stateful<Div> {
     div()
         .w_full()
@@ -336,7 +341,7 @@ pub(super) fn button_with_content(
         .gap(px(theme::MENU_SHORTCUT_GAP))
         .rounded(px(theme::MENU_BUTTON_RADIUS))
         .child(div().flex().items_center().min_w_0().child(content))
-        .child(shortcut_element(shortcut))
+        .child(shortcut_element(shortcut, cx))
         .id(id)
         .cursor(CursorStyle::PointingHand)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -349,6 +354,7 @@ fn button_row(
     label: impl Into<SharedString>,
     shortcut: Shortcut,
     content_color: gpui::Hsla,
+    cx: &gpui::App,
 ) -> Div {
     div()
         .w_full()
@@ -378,39 +384,43 @@ fn button_row(
                 )
                 .child(label.into()),
         )
-        .child(shortcut_element(shortcut))
+        .child(shortcut_element(shortcut, cx))
 }
 
-fn shortcut_element(shortcut: Shortcut) -> AnyElement {
+fn shortcut_element(shortcut: Shortcut, cx: &gpui::App) -> AnyElement {
     if shortcut == Shortcut::None {
         return div().into_any_element();
     }
     div()
         .flex()
         .items_center()
-        .text_color(theme::menu_text_secondary())
+        .text_color(theme::palette(cx).text_muted)
         .child(shortcut.label())
         .when(shortcut == Shortcut::Submenu, |shortcut| {
             shortcut.child(
-                icon("icons/chevron-right.svg", theme::MENU_SHORTCUT_ICON_SIZE)
-                    .text_color(theme::menu_text_secondary()),
+                icon(
+                    "icons/chevron-right.svg",
+                    theme::MENU_SHORTCUT_ICON_SIZE,
+                    cx,
+                )
+                .text_color(theme::palette(cx).text_muted),
             )
         })
         .when(shortcut == Shortcut::CommandClick, |shortcut| {
             shortcut.child(
-                icon("icons/pointer.svg", theme::MENU_SHORTCUT_ICON_SIZE)
-                    .text_color(theme::menu_text_secondary()),
+                icon("icons/pointer.svg", theme::MENU_SHORTCUT_ICON_SIZE, cx)
+                    .text_color(theme::palette(cx).text_muted),
             )
         })
         .into_any_element()
 }
 
-fn icon(icon_path: &'static str, size: f32) -> gpui::Svg {
+fn icon(icon_path: &'static str, size: f32, cx: &gpui::App) -> gpui::Svg {
     svg()
         .path(icon_path)
         .size(px(size))
         .flex_none()
-        .text_color(theme::text())
+        .text_color(theme::palette(cx).text)
 }
 
 /// Height of `line_count` lines of a menu group.
@@ -473,28 +483,31 @@ impl Editor {
         let hover_amount = self.menu_hover_amount(key);
         button
             .when(hover_amount > 0., |button| {
-                button.bg(theme::hover().opacity(hover_amount))
+                button.bg(theme::palette(cx).hover.opacity(hover_amount))
             })
             .on_hover(cx.listener(move |editor, is_hovered: &bool, _, cx| {
                 editor.hover_menu_button(key, *is_hovered, cx);
             }))
     }
 
-    /// The material of a menu (Figma "Material/Light/Popover"), filling its
-    /// parent, under its content: what is under the menu, blurred by 20 px,
-    /// behind white at 80 %. GPUI can't blur what is drawn under an element,
-    /// so the page is drawn again, softened, the way the floating sidebar
-    /// does it; unlike the sidebar, a menu has no tint, sheen or grain.
-    pub(super) fn popover_layers(&self) -> Div {
+    /// The material of a menu (ADR 0044), filling its parent, under its
+    /// content: what is under the menu, softened, then tracing paper in
+    /// light mode (a nearly opaque surface) or the Paper in dark mode, the
+    /// sheen, the grain, and the Paper's stroke and highlight. GPUI can't
+    /// blur what is drawn under an element, so the page is drawn again,
+    /// softened, the way the floating sidebar does it.
+    pub(super) fn popover_layers(&self, cx: &gpui::App) -> Div {
+        let palette = theme::palette(cx);
         let corners = PaperCorners::Rounded(theme::MENU_RADIUS);
         div()
+            .debug_selector(|| "menu-material".to_string())
             .absolute()
             .top_0()
             .left_0()
             .size_full()
             .overflow_hidden()
             .rounded(px(theme::MENU_RADIUS))
-            .bg(theme::background())
+            .bg(palette.page)
             .when_some(self.cover_under_paper(), |popover, cover| {
                 popover.child(material::blurred_cover(cover, corners))
             })
@@ -508,8 +521,11 @@ impl Editor {
                     .absolute()
                     .size_full()
                     .rounded(px(theme::MENU_RADIUS))
-                    .bg(theme::menu_popover_tint()),
+                    .bg(palette.menu_tint()),
             )
+            .child(material::paper_sheen(theme::MENU_RADIUS, palette.sheen))
+            .child(material::paper_grain(corners, theme::PAPER_GRAIN))
+            .child(material::paper_edge(theme::MENU_RADIUS, palette))
     }
 }
 

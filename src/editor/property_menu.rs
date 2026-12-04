@@ -448,15 +448,15 @@ impl Editor {
         let mut lines: Vec<AnyElement> = Vec::new();
         match (menu.page, definition) {
             (MenuPage::NewProperty, _) => {
-                lines.push(menu_heading("Type"));
+                lines.push(menu_heading("Type", cx));
                 lines.extend(
                     offered_types()
                         .into_iter()
                         .enumerate()
                         .map(|(index, kind)| {
                             let label = kind.label();
-                            menu_line(("new-property-type", index))
-                                .child(property_icon(&kind))
+                            menu_line(("new-property-type", index), cx)
+                                .child(property_icon(&kind, cx))
                                 .child(label)
                                 .on_click(cx.listener(move |editor, _, _, cx| {
                                     editor.add_property_of_type(kind.clone(), cx);
@@ -476,8 +476,8 @@ impl Editor {
                         .enumerate()
                         .map(|(index, kind)| {
                             let is_current = discriminant(&kind) == discriminant(&definition.kind);
-                            menu_line(("change-type-to", index))
-                                .child(property_icon(&kind))
+                            menu_line(("change-type-to", index), cx)
+                                .child(property_icon(&kind, cx))
                                 .child(kind.label())
                                 .child(div().flex_1())
                                 .when(is_current, |line| line.child("✓"))
@@ -491,10 +491,10 @@ impl Editor {
             (MenuPage::EditProperty, Some(definition)) => {
                 lines.push(back_line("Edit property", cx));
                 if let PropertyType::Number { format } = &definition.kind {
-                    lines.push(menu_heading("Number format"));
+                    lines.push(menu_heading("Number format", cx));
                     lines.extend(number_formats().into_iter().enumerate().map(
                         |(index, (label, style))| {
-                            menu_line(("number-format", index))
+                            menu_line(("number-format", index), cx)
                                 .child(label)
                                 .child(div().flex_1())
                                 .when(format.style == style, |line| line.child("✓"))
@@ -505,20 +505,22 @@ impl Editor {
                         },
                     ));
                 } else {
-                    lines.push(menu_heading("Options · click one to change its colour"));
+                    lines.push(menu_heading("Options · click one to change its colour", cx));
                     lines.extend(options_of(&definition.kind).into_iter().enumerate().map(
                         |(index, (option, name, color))| {
-                            menu_line(("edit-option", index))
-                                .child(option_pill(name, color, false))
+                            menu_line(("edit-option", index), cx)
+                                .child(option_pill(name, color, false, cx))
                                 .child(div().flex_1())
                                 .child(
                                     div()
                                         .id(("remove-option", index))
                                         .px(px(6.))
                                         .rounded(px(4.))
-                                        .text_color(theme::text_muted())
+                                        .text_color(theme::palette(cx).text_muted)
                                         .hover(|style| {
-                                            style.bg(theme::border()).text_color(theme::danger())
+                                            style
+                                                .bg(theme::palette(cx).stroke)
+                                                .text_color(theme::palette(cx).danger)
                                         })
                                         .child("×")
                                         .on_click(cx.listener(move |editor, _, _, cx| {
@@ -544,9 +546,9 @@ impl Editor {
 
     /// The panel of the property menu, closing it on a click outside.
     fn property_menu_panel(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        menu::panel("property-menu")
+        menu::panel("property-menu", cx)
             .debug_selector(|| "property-menu".to_string())
-            .child(self.popover_layers())
+            .child(self.popover_layers(cx))
             .on_mouse_down_out(cx.listener(|editor, _, _, cx| editor.close_property_menu(cx)))
     }
 
@@ -570,6 +572,7 @@ impl Editor {
                 "icons/pencil-line.svg",
                 "Edit Property",
                 Shortcut::Submenu,
+                cx,
             )
             .debug_selector(|| "edit-property".to_string())
             .on_click(
@@ -583,6 +586,7 @@ impl Editor {
                 "icons/repeat-2.svg",
                 "Change Type",
                 Shortcut::Submenu,
+                cx,
             )
             .debug_selector(|| "change-type".to_string())
             .on_click(
@@ -619,7 +623,7 @@ impl Editor {
                 } else {
                     Shortcut::None
                 };
-                let button = menu::button(id, direction_icon(direction), label, tick)
+                let button = menu::button(id, direction_icon(direction), label, tick, cx)
                     .debug_selector(move || id.to_string())
                     .on_click(cx.listener(move |editor, _, _, cx| {
                         editor.sort_from_property_menu(direction, cx)
@@ -633,15 +637,22 @@ impl Editor {
                 "icons/filter.svg",
                 "Filter",
                 Shortcut::None,
+                cx,
             )
             .debug_selector(|| "filter-property".to_string())
             .on_click(cx.listener(|editor, _, _, cx| editor.filter_from_property_menu(cx)));
             view_group = view_group.child(self.with_menu_hover(filter, hover_key(8), cx));
         }
         if !is_title {
-            let hide = menu::button("hide-property", "icons/eye-off.svg", "Hide", Shortcut::None)
-                .debug_selector(|| "hide-property".to_string())
-                .on_click(cx.listener(|editor, _, _, cx| editor.hide_property(cx)));
+            let hide = menu::button(
+                "hide-property",
+                "icons/eye-off.svg",
+                "Hide",
+                Shortcut::None,
+                cx,
+            )
+            .debug_selector(|| "hide-property".to_string())
+            .on_click(cx.listener(|editor, _, _, cx| editor.hide_property(cx)));
             view_group = view_group.child(self.with_menu_hover(hide, hover_key(2), cx));
         }
 
@@ -652,14 +663,21 @@ impl Editor {
                 "icons/copy-plus.svg",
                 "Duplicate",
                 Shortcut::None,
+                cx,
             )
             .debug_selector(|| "duplicate-property".to_string())
             .on_click(cx.listener(|editor, _, _, cx| editor.duplicate_property(cx)));
             copy_group = copy_group.child(self.with_menu_hover(duplicate, hover_key(3), cx));
         }
-        let copy = menu::button("copy-property", "icons/copy.svg", "Copy", Shortcut::None)
-            .debug_selector(|| "copy-property".to_string())
-            .on_click(cx.listener(|editor, _, _, cx| editor.copy_property_name(cx)));
+        let copy = menu::button(
+            "copy-property",
+            "icons/copy.svg",
+            "Copy",
+            Shortcut::None,
+            cx,
+        )
+        .debug_selector(|| "copy-property".to_string())
+        .on_click(cx.listener(|editor, _, _, cx| editor.copy_property_name(cx)));
         copy_group = copy_group.child(self.with_menu_hover(copy, hover_key(4), cx));
         if !is_title {
             let delete = menu::destructive_button(
@@ -668,17 +686,19 @@ impl Editor {
                 "Delete Property",
                 Shortcut::None,
                 self.menu_hover_amount(hover_key(5)) >= 1.,
+                cx,
             )
             .debug_selector(|| "delete-property".to_string())
             .on_click(cx.listener(|editor, _, _, cx| editor.delete_property(cx)));
             copy_group = copy_group.child(self.with_menu_hover(delete, hover_key(5), cx));
         }
 
-        let name_field = menu.name.render(menu::name_box(), "Property name");
+        let name_field = menu.name.render(menu::name_box(cx), "Property name", cx);
         let target = IconTarget::Property(menu.owner.database(), definition.id);
         let icon_square = menu::icon_square(
             "property-icon",
-            property_icon_of(definition, theme::MENU_ICON_SIZE),
+            property_icon_of(definition, theme::MENU_ICON_SIZE, cx),
+            cx,
         )
         .debug_selector(|| "property-icon".to_string())
         .on_click(cx.listener(move |editor, _, window, cx| {
@@ -687,10 +707,10 @@ impl Editor {
         self.property_menu_panel(cx)
             .child(menu::name_header(icon_square, name_field))
             .when(!is_title, |panel| {
-                panel.child(type_group).child(menu::separator())
+                panel.child(type_group).child(menu::separator(cx))
             })
             .child(view_group)
-            .child(menu::separator())
+            .child(menu::separator(cx))
             .child(copy_group)
             .into_any_element()
     }
@@ -713,22 +733,22 @@ fn report<T>(
 }
 
 /// A small grey title inside a menu.
-fn menu_heading(text: &'static str) -> AnyElement {
+fn menu_heading(text: &'static str, cx: &gpui::App) -> AnyElement {
     div()
         .px(px(10.))
         .pt(px(6.))
         .pb(px(2.))
         .text_size(px(12.))
-        .text_color(theme::text_muted())
+        .text_color(theme::palette(cx).text_muted)
         .child(text)
         .into_any_element()
 }
 
 /// The first line of a sub-page: "‹" and its title, back to the first page.
 fn back_line(title: &'static str, cx: &mut Context<Editor>) -> AnyElement {
-    menu_line("menu-back")
+    menu_line("menu-back", cx)
         .font_weight(theme::UI_MEDIUM_WEIGHT)
-        .child(div().text_color(theme::text_muted()).child("‹"))
+        .child(div().text_color(theme::palette(cx).text_muted).child("‹"))
         .child(title)
         .on_click(cx.listener(|editor, _, _, cx| editor.show_menu_page(MenuPage::Main, cx)))
         .into_any_element()

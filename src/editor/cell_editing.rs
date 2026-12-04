@@ -716,13 +716,13 @@ impl Editor {
             return cell.into_any_element();
         };
         let container = cell
-            .bg(theme::surface())
+            .bg(theme::palette(cx).surface)
             .border_1()
-            .border_color(theme::accent())
+            .border_color(theme::palette(cx).accent)
             .cursor(CursorStyle::IBeam)
             // Clicking anywhere else saves the cell.
             .on_mouse_down_out(cx.listener(|editor, _, _, cx| editor.finish_cell_edit(cx)));
-        cell_editor.field.render(container, "")
+        cell_editor.field.render(container, "", cx)
     }
 
     /// The menu of an options cell, under it: the filter being typed, then
@@ -740,8 +740,9 @@ impl Editor {
                 .px(px(10.))
                 .h(px(32.))
                 .border_b_1()
-                .border_color(theme::border()),
+                .border_color(theme::palette(cx).stroke),
             "Search or create an option",
+            cx,
         );
 
         let choices: Vec<AnyElement> = self
@@ -749,8 +750,10 @@ impl Editor {
             .into_iter()
             .enumerate()
             .map(|(choice_index, choice)| {
-                let line = menu_line(("option-choice", choice_index))
-                    .when(choice_index == highlighted, |line| line.bg(theme::hover()));
+                let line = menu_line(("option-choice", choice_index), cx)
+                    .when(choice_index == highlighted, |line| {
+                        line.bg(theme::palette(cx).hover)
+                    });
                 let line = match &choice {
                     OptionChoice::Existing {
                         name,
@@ -758,14 +761,18 @@ impl Editor {
                         is_chosen,
                         ..
                     } => line
-                        .child(option_pill(name, *color, false))
+                        .child(option_pill(name, *color, false, cx))
                         .child(div().flex_1())
                         .when(*is_chosen, |line| {
-                            line.child(div().text_color(theme::text_muted()).child("✓"))
+                            line.child(div().text_color(theme::palette(cx).text_muted).child("✓"))
                         }),
                     OptionChoice::Create(name) => line
-                        .child(div().text_color(theme::text_muted()).child("Create"))
-                        .child(option_pill(name, OptionColor::Default, false)),
+                        .child(
+                            div()
+                                .text_color(theme::palette(cx).text_muted)
+                                .child("Create"),
+                        )
+                        .child(option_pill(name, OptionColor::Default, false, cx)),
                 };
                 line.on_click(cx.listener(move |editor, _, _, cx| {
                     editor.pick_choice(choice.clone(), cx);
@@ -774,7 +781,7 @@ impl Editor {
             })
             .collect();
 
-        menu_panel("options-menu")
+        self.menu_panel("options-menu", cx)
             .debug_selector(|| "options-menu".to_string())
             .child(filter_line)
             .child(div().pt(px(4.)).children(choices))
@@ -783,29 +790,30 @@ impl Editor {
             }))
             .into_any_element()
     }
-}
 
-/// A floating menu: white, rounded, with a shadow, over everything.
-pub(super) fn menu_panel(id: &'static str) -> gpui::Stateful<Div> {
-    div()
-        .id(id)
-        .occlude()
-        .w(px(260.))
-        .max_h(px(420.))
-        .overflow_y_scroll()
-        .mt(px(4.))
-        .pb(px(4.))
-        .rounded(px(6.))
-        .bg(theme::surface())
-        .border_1()
-        .border_color(theme::border())
-        .shadow_lg()
-        .text_size(px(14.))
-        .text_color(theme::text())
+    /// A small floating menu (the options of a cell, the icon and cover
+    /// pickers, the link, date and equation editors), over everything, in
+    /// the material of every menu: tracing paper in light mode, the Paper
+    /// in dark mode (see `popover_layers`).
+    pub(super) fn menu_panel(&self, id: &'static str, cx: &gpui::App) -> gpui::Stateful<Div> {
+        div()
+            .id(id)
+            .occlude()
+            .w(px(260.))
+            .max_h(px(420.))
+            .overflow_y_scroll()
+            .mt(px(4.))
+            .pb(px(4.))
+            .rounded(px(theme::MENU_RADIUS))
+            .shadow(vec![theme::palette(cx).overlay_shadow(1.)])
+            .text_size(px(14.))
+            .text_color(theme::palette(cx).text)
+            .child(self.popover_layers(cx))
+    }
 }
 
 /// One clickable line of a menu.
-pub(super) fn menu_line(id: impl Into<gpui::ElementId>) -> gpui::Stateful<Div> {
+pub(super) fn menu_line(id: impl Into<gpui::ElementId>, cx: &gpui::App) -> gpui::Stateful<Div> {
     div()
         .id(id)
         .flex()
@@ -817,5 +825,5 @@ pub(super) fn menu_line(id: impl Into<gpui::ElementId>) -> gpui::Stateful<Div> {
         .h(px(30.))
         .rounded(px(4.))
         .cursor(CursorStyle::PointingHand)
-        .hover(|style| style.bg(theme::hover()))
+        .hover(|style| style.bg(theme::palette(cx).hover))
 }

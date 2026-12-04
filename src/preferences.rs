@@ -12,19 +12,24 @@ use std::{
 };
 
 use crate::startup::app_data_folder;
-use crate::theme::PaperColor;
+#[cfg(test)]
+use crate::theme::Tint;
+use crate::theme::{Appearance, TintChoice};
 use crate::window_frame::WindowButtonsSide;
 
 const PREFERENCES_FILE_NAME: &str = "preferences.txt";
-const PAPER_COLOR_NAME: &str = "paper_color";
+const TINT_NAME: &str = "tint";
+const APPEARANCE_NAME: &str = "appearance";
 const WINDOW_BUTTONS_SIDE_NAME: &str = "window_buttons_side";
 const AUTOMATIC_UPDATES_NAME: &str = "automatic_updates";
 
 /// What the user chose for this device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DevicePreferences {
-    /// The color tinting the app's paper.
-    pub paper_color: PaperColor,
+    /// The app's tint (ADR 0044), or the system's accent (ADR 0046).
+    pub tint: TintChoice,
+    /// Light, dark, or as the system shows.
+    pub appearance: Appearance,
     /// Where the window buttons go (only used on Linux).
     pub window_buttons_side: WindowButtonsSide,
     /// Whether the app checks for, downloads and installs updates by
@@ -36,7 +41,8 @@ pub struct DevicePreferences {
 impl Default for DevicePreferences {
     fn default() -> Self {
         Self {
-            paper_color: PaperColor::default(),
+            tint: TintChoice::default(),
+            appearance: Appearance::default(),
             window_buttons_side: WindowButtonsSide::default(),
             automatic_updates: true,
         }
@@ -53,9 +59,14 @@ impl DevicePreferences {
                 continue;
             };
             match name.trim() {
-                PAPER_COLOR_NAME => {
-                    if let Some(paper_color) = PaperColor::from_storage_key(value.trim()) {
-                        preferences.paper_color = paper_color;
+                TINT_NAME => {
+                    if let Some(tint) = TintChoice::from_storage_key(value.trim()) {
+                        preferences.tint = tint;
+                    }
+                }
+                APPEARANCE_NAME => {
+                    if let Some(appearance) = Appearance::from_storage_key(value.trim()) {
+                        preferences.appearance = appearance;
                     }
                 }
                 WINDOW_BUTTONS_SIDE_NAME => {
@@ -76,9 +87,10 @@ impl DevicePreferences {
 
     fn to_text(self) -> String {
         format!(
-            "{PAPER_COLOR_NAME} = {}\n{WINDOW_BUTTONS_SIDE_NAME} = {}\n\
+            "{TINT_NAME} = {}\n{APPEARANCE_NAME} = {}\n{WINDOW_BUTTONS_SIDE_NAME} = {}\n\
              {AUTOMATIC_UPDATES_NAME} = {}\n",
-            self.paper_color.storage_key(),
+            self.tint.storage_key(),
+            self.appearance.storage_key(),
             self.window_buttons_side.storage_key(),
             if self.automatic_updates { "on" } else { "off" },
         )
@@ -129,7 +141,8 @@ mod tests {
 
     fn sage() -> DevicePreferences {
         DevicePreferences {
-            paper_color: PaperColor::Sage,
+            tint: TintChoice::Chosen(Tint::Sage),
+            appearance: Appearance::Dark,
             ..DevicePreferences::default()
         }
     }
@@ -143,15 +156,34 @@ mod tests {
     }
 
     #[test]
-    fn every_paper_color_survives_a_save() {
-        for paper_color in PaperColor::ALL {
-            let preferences = DevicePreferences {
-                paper_color,
-                ..DevicePreferences::default()
-            };
+    fn every_tint_and_appearance_survives_a_save() {
+        let tints = std::iter::once(TintChoice::System).chain(Tint::ALL.map(TintChoice::Chosen));
+        for tint in tints {
+            for appearance in Appearance::ALL {
+                let preferences = DevicePreferences {
+                    tint,
+                    appearance,
+                    ..DevicePreferences::default()
+                };
+                assert_eq!(
+                    DevicePreferences::from_text(&preferences.to_text()),
+                    preferences
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_paper_colour_of_an_earlier_version_falls_back_to_the_system_tint() {
+        // Before ADR 0044, the line was `paper_color`, with other colours.
+        for old_text in [
+            "paper_color = ice\n",
+            "paper_color = sage\n",
+            "tint = slate\n",
+        ] {
             assert_eq!(
-                DevicePreferences::from_text(&preferences.to_text()),
-                preferences
+                DevicePreferences::from_text(old_text).tint,
+                TintChoice::System
             );
         }
     }
@@ -168,7 +200,8 @@ mod tests {
         for damaged_text in [
             "",
             "nonsense",
-            "paper_color = plaid",
+            "tint = plaid",
+            "appearance = sepia",
             "= sage",
             "window_buttons_side = middle",
         ] {
@@ -183,7 +216,7 @@ mod tests {
     fn every_window_buttons_side_survives_a_save() {
         for window_buttons_side in WindowButtonsSide::ALL {
             let preferences = DevicePreferences {
-                paper_color: PaperColor::Lilac,
+                tint: TintChoice::Chosen(Tint::Lilac),
                 window_buttons_side,
                 ..DevicePreferences::default()
             };
@@ -208,7 +241,7 @@ mod tests {
 
     #[test]
     fn updates_are_automatic_by_default() {
-        let preferences = DevicePreferences::from_text("paper_color = sage\n");
+        let preferences = DevicePreferences::from_text("tint = sage\n");
         assert!(preferences.automatic_updates);
         assert!(DevicePreferences::from_text("automatic_updates = maybe").automatic_updates);
     }
@@ -229,6 +262,15 @@ mod tests {
     }
 
     #[test]
+    fn the_tint_follows_the_system_by_default() {
+        assert_eq!(DevicePreferences::default().tint, TintChoice::System);
+        assert_eq!(
+            DevicePreferences::from_text("tint = system\n").tint,
+            TintChoice::System
+        );
+    }
+
+    #[test]
     fn window_buttons_go_left_by_default() {
         assert_eq!(
             DevicePreferences::default().window_buttons_side,
@@ -238,7 +280,7 @@ mod tests {
 
     #[test]
     fn unknown_lines_do_not_hide_a_known_one() {
-        let text = "future_option = 3\npaper_color = sage\n";
+        let text = "future_option = 3\ntint = sage\nappearance = dark\n";
         assert_eq!(DevicePreferences::from_text(text), sage());
     }
 

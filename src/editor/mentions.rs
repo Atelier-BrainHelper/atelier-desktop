@@ -226,19 +226,19 @@ impl Editor {
             .mt(px(4.))
             .w(px(280.))
             .py(px(6.))
-            .bg(theme::surface())
+            .bg(theme::palette(cx).surface)
             .rounded(px(8.))
             .border_1()
-            .border_color(theme::border())
-            .shadow_lg()
+            .border_color(theme::palette(cx).stroke)
+            .shadow(vec![theme::palette(cx).overlay_shadow(1.)])
             .text_size(px(14.))
             .line_height(px(20.))
-            .text_color(theme::text())
+            .text_color(theme::palette(cx).text)
             .when(items.is_empty(), |menu| {
                 menu.child(
                     div()
                         .px(px(14.))
-                        .text_color(theme::text_muted())
+                        .text_color(theme::palette(cx).text_muted)
                         .child("Keep typing a date, like dec 25 or friday at 9am"),
                 )
             })
@@ -272,7 +272,7 @@ impl Editor {
                                 .pt(px(if item_index == 0 { 0. } else { 6. }))
                                 .pb(px(4.))
                                 .text_size(px(12.))
-                                .text_color(theme::text_muted())
+                                .text_color(theme::palette(cx).text_muted)
                                 .child(section_heading),
                         )
                     })
@@ -287,9 +287,9 @@ impl Editor {
                             .gap(px(8.))
                             .cursor(CursorStyle::PointingHand)
                             .when(item_index == highlighted_item, |item| {
-                                item.bg(theme::hover())
+                                item.bg(theme::palette(cx).hover)
                             })
-                            .hover(|style| style.bg(theme::hover()))
+                            .hover(|style| style.bg(theme::palette(cx).hover))
                             .child(icon)
                             .child(div().truncate().child(label))
                             .on_mouse_down(
@@ -322,13 +322,13 @@ impl Editor {
                 .mt(px(32.))
                 .pt(px(12.))
                 .border_t_1()
-                .border_color(theme::border())
+                .border_color(theme::palette(cx).stroke)
                 .text_size(px(14.))
                 .line_height(px(24.))
                 .child(
                     div()
                         .pb(px(4.))
-                        .text_color(theme::text_muted())
+                        .text_color(theme::palette(cx).text_muted)
                         .font_weight(theme::UI_MEDIUM_WEIGHT)
                         .child(heading),
                 )
@@ -343,7 +343,7 @@ impl Editor {
                         .px(px(4.))
                         .rounded(px(4.))
                         .cursor(CursorStyle::PointingHand)
-                        .hover(|style| style.bg(theme::hover()))
+                        .hover(|style| style.bg(theme::palette(cx).hover))
                         .child(displayed_icon(info))
                         .child(div().truncate().child(title))
                         .on_click(cx.listener(move |editor, _, window, cx| {
