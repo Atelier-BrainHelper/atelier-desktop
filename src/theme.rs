@@ -793,11 +793,12 @@ pub const SIDEBAR_HEADING_TEXT_SIZE: f32 = 13.;
 /// Space between the "Private" heading and its first page: less than
 /// between sections, so the heading reads as part of its list.
 pub const SIDEBAR_HEADING_TO_ROWS_GAP: f32 = 11.;
-/// How far the "Private" heading moves down from its section's grid line,
-/// so that the pages under it still start on one: the heading, the gap and
-/// this shift make two grid steps (18 + 11 + 7 = 36).
+/// How far the "Private" heading moves down from its section's grid line.
+/// None: the heading sits on the line, so its pages start 7 px above the
+/// next ones (18 + 11 = 29, not 36). Shifting it by
+/// `2 * DOT_PITCH - SIDEBAR_HEADING_HEIGHT - SIDEBAR_HEADING_TO_ROWS_GAP`
+/// (7) would put the pages back on the grid instead.
 pub const SIDEBAR_HEADING_TOP_SHIFT: f32 = 0.;
-// 2. * DOT_PITCH - SIDEBAR_HEADING_HEIGHT - SIDEBAR_HEADING_TO_ROWS_GAP;
 /// Size of the sidebar's icons (navigation, footer).
 pub const SIDEBAR_ICON_SIZE: f32 = 18.;
 /// Space between two icons of the sidebar: icons sit every other column of
