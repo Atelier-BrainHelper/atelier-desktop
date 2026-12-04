@@ -27,7 +27,7 @@ pub(super) fn palette(tint: Tint) -> Palette {
         field: grey(0.935, c2),
 
         text,
-        text_muted: grey(0.60, c2),
+        text_muted: grey(0.55, c2),
         icon: grey(0.55, c2),
         placeholder: text.opacity(0.30),
 

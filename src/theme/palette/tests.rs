@@ -66,13 +66,13 @@ fn the_text_reads_well_on_every_surface() {
 #[test]
 fn secondary_text_and_icons_stay_legible() {
     for palette in every_palette() {
-        // ADR 0044's muted text (lightness .60 in light mode) reads at
-        // about 3.9: under the 4.5 asked of body text, above the 3 of large
-        // text, and above the app's earlier grey.
+        // Secondary text (dates, shortcuts, descriptions) is body text:
+        // it needs the 4.5 of WCAG AA (ADR 0045). Icons need the 3 of
+        // graphics.
         let muted = contrast_ratio(palette.text_muted, palette.page);
         let icon = contrast_ratio(palette.icon, palette.page);
         assert!(
-            muted >= 3.5,
+            muted >= 4.5,
             "{:?} {:?}: {muted:.2}",
             palette.tint,
             palette.mode
