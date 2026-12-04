@@ -259,17 +259,27 @@ pub fn danger() -> Hsla {
     rgb(0xeb5757).into()
 }
 
-/// The sheet behind the page and the pinned sidebar.
-pub fn app_background() -> Hsla {
-    rgb(APP_BACKGROUND).into()
+/// The sheet behind the page and the pinned sidebar: the paper's color the
+/// user picked, or a light grey for the natural paper.
+pub fn app_background(paper_color: PaperColor) -> Hsla {
+    rgb(app_background_hex(paper_color)).into()
 }
 
-/// The app's background, in hexadecimal, for the colors mixed from it.
-const APP_BACKGROUND: u32 = 0xfbfbfa;
+/// The sheet's color for the natural paper.
+const NATURAL_APP_BACKGROUND: u32 = 0xfbfbfa;
 
-/// The dots of the app's background.
+/// [`app_background`], in hexadecimal, for the colors mixed from it.
+fn app_background_hex(paper_color: PaperColor) -> u32 {
+    match paper_color {
+        PaperColor::Natural => NATURAL_APP_BACKGROUND,
+        tinted => tinted.paper_hex(),
+    }
+}
+
+/// The dots of the app's background: a neutral grey, from the text's
+/// color, so they sit on the grey sheet without a blue cast.
 pub fn background_dot() -> Hsla {
-    rgba(0x8c99a157).into()
+    rgba(0x37352f30).into()
 }
 
 // --- The paper material (ADR 0015) -------------------------------------------
@@ -281,6 +291,8 @@ pub fn background_dot() -> Hsla {
 
 /// The paper's own color, before any tint.
 const NATURAL_PAPER: u32 = 0xf1f4f5;
+/// The Ice paper, from the design reference.
+const ICE_PAPER: u32 = 0xdfe8ea;
 /// How much of the chosen color goes into the paper.
 const PAPER_COLOR_STRENGTH: f32 = 0.16;
 /// How much the paper covers what is under it.
@@ -433,7 +445,12 @@ impl PaperColor {
     /// The paper once tinted: a small share of the color in the natural
     /// paper, so that every choice stays subtle.
     fn paper_hex(self) -> u32 {
-        mix(NATURAL_PAPER, self.swatch_hex(), PAPER_COLOR_STRENGTH)
+        match self {
+            // Ice, the default, is set from the design reference rather than
+            // mixed: the middle of its #E5ECEE to #D9E3E7 gradient.
+            Self::Ice => ICE_PAPER,
+            _ => mix(NATURAL_PAPER, self.swatch_hex(), PAPER_COLOR_STRENGTH),
+        }
     }
 }
 
@@ -454,7 +471,12 @@ fn mix(from: u32, to: u32, share: f32) -> u32 {
 /// floating.
 pub fn sidebar_scroll_fade(floating_amount: f32, paper_color: PaperColor) -> Hsla {
     let floating = mix(0xffffff, paper_color.paper_hex(), PAPER_OPACITY);
-    rgb(mix(APP_BACKGROUND, floating, floating_amount)).into()
+    rgb(mix(
+        app_background_hex(paper_color),
+        floating,
+        floating_amount,
+    ))
+    .into()
 }
 
 /// The small, close shadow under the floating sidebar, at full strength.
@@ -502,9 +524,10 @@ pub fn floating_sidebar_outline() -> Hsla {
     rgba(0x0000001a).into()
 }
 
-/// The soft shadow of the page's container.
-pub fn page_shadow() -> Hsla {
-    rgba(0x00000014).into()
+/// The thin line around the page's container. The container casts no
+/// shadow: it lies flat on the dotted sheet.
+pub fn page_outline() -> Hsla {
+    rgb(0xcbd8db).into()
 }
 
 /// Background of the open page's row in the sidebar.
@@ -738,22 +761,66 @@ pub const DATABASE_SIDE_PADDING: f32 = 96.;
 
 /// Width of the text column in pixels (the default page width).
 pub const PAGE_WIDTH: f32 = 708.;
-/// Width of the pinned sidebar in pixels.
-pub const SIDEBAR_WIDTH: f32 = 264.;
+/// Width of the pinned sidebar. It sits [`PAGE_INSET`] from the window's
+/// edges, like the page, so both start on a line of the dot grid.
+pub const SIDEBAR_WIDTH: f32 = 208.;
+/// Where the page's container starts when the sidebar is pinned: one gap
+/// after the sidebar, on a line of the dot grid (8 + 18 × 12).
+pub const PINNED_PAGE_LEFT: f32 = PAGE_INSET + SIDEBAR_WIDTH + PAGE_INSET;
 /// Width of the sidebar floating over the page.
 pub const FLOATING_SIDEBAR_WIDTH: f32 = 264.;
-/// Space between the sidebar's edges and its content.
-pub const SIDEBAR_PADDING: f32 = 12.;
-/// Height of a page row, and of the "Private" heading.
+/// Space between the floating sidebar's edges and its content. The pinned
+/// sidebar has none: its content lines up on the dot grid.
+pub const FLOATING_SIDEBAR_PADDING: f32 = 12.;
+/// Space left of an icon in a sidebar row (a page, the search field, the
+/// footer): it centres an 18 px icon on a column of dots.
+pub const SIDEBAR_CONTENT_INSET: f32 = 10.;
+/// Height of a page row.
 pub const SIDEBAR_ROW_HEIGHT: f32 = 32.;
-/// Space between two page rows.
+/// Space between two page rows: with the row, two grid steps.
 pub const SIDEBAR_ROW_GAP: f32 = 4.;
-/// Height of the search field.
-pub const SIDEBAR_SEARCH_HEIGHT: f32 = 42.;
+/// Space between the sidebar's sections (search, favourites, "Private"
+/// and its pages): one grid step.
+pub const SIDEBAR_SECTION_GAP: f32 = DOT_PITCH;
+/// Height of the "Private" heading: one grid step.
+pub const SIDEBAR_HEADING_HEIGHT: f32 = DOT_PITCH;
+/// Size of the sidebar's text: page titles and search.
+pub const SIDEBAR_TEXT_SIZE: f32 = 14.;
+/// Line height of the sidebar's text.
+pub const SIDEBAR_LINE_HEIGHT: f32 = 17.;
+/// Size of the "Private" heading, smaller than the pages under it.
+pub const SIDEBAR_HEADING_TEXT_SIZE: f32 = 13.;
+/// Space between the "Private" heading and its first page: less than
+/// between sections, so the heading reads as part of its list.
+pub const SIDEBAR_HEADING_TO_ROWS_GAP: f32 = 11.;
+/// How far the "Private" heading moves down from its section's grid line,
+/// so that the pages under it still start on one: the heading, the gap and
+/// this shift make two grid steps (18 + 11 + 7 = 36).
+pub const SIDEBAR_HEADING_TOP_SHIFT: f32 = 0.;
+///2. * DOT_PITCH - SIDEBAR_HEADING_HEIGHT - SIDEBAR_HEADING_TO_ROWS_GAP;
+/// Size of the sidebar's icons (navigation, footer).
+pub const SIDEBAR_ICON_SIZE: f32 = 18.;
+/// Space between two icons of the sidebar: icons sit every other column of
+/// dots.
+pub const SIDEBAR_ICON_GAP: f32 = DOT_PITCH;
+/// Space between the controls row and the search field: half a grid step,
+/// so that the field, [`SIDEBAR_SEARCH_HEIGHT`] tall, ends on a grid line.
+pub const SIDEBAR_SEARCH_TOP_GAP: f32 = DOT_PITCH / 2.;
+/// Height of the search field: two and a half grid steps, a larger target
+/// than a page row.
+pub const SIDEBAR_SEARCH_HEIGHT: f32 = 45.;
 /// Height of the row holding the window buttons and the navigation.
-pub const SIDEBAR_CONTROLS_HEIGHT: f32 = 28.;
+pub const SIDEBAR_CONTROLS_HEIGHT: f32 = 36.;
+/// Height of the footer's row of icons.
+pub const SIDEBAR_FOOTER_ICONS_HEIGHT: f32 = 36.;
 /// Height of the workspace switcher.
-pub const SIDEBAR_SWITCHER_HEIGHT: f32 = 42.;
+pub const SIDEBAR_SWITCHER_HEIGHT: f32 = 36.;
+/// How many favourite tiles the sidebar shows, and their size. The tiles
+/// are a placeholder for now: favourites don't exist yet.
+pub const FAVOURITE_TILE_COUNT: usize = 4;
+pub const FAVOURITE_TILE_WIDTH: f32 = 46.;
+pub const FAVOURITE_TILE_HEIGHT: f32 = 36.;
+pub const FAVOURITE_TILE_RADIUS: f32 = 6.;
 /// Space between the window's edges and the floating sidebar.
 pub const FLOATING_SIDEBAR_INSET: f32 = 16.;
 /// Rounding of the floating sidebar's corners.
@@ -761,27 +828,31 @@ pub const FLOATING_SIDEBAR_RADIUS: f32 = 8.;
 /// Space between the window's edges and the page's container.
 pub const PAGE_INSET: f32 = 8.;
 /// Rounding of the page container's corners.
-pub const PAGE_CORNER_RADIUS: f32 = 12.;
-/// The macOS window buttons, when the sidebar is pinned.
-pub const WINDOW_BUTTONS_PINNED: (f32, f32) = (12., 19.);
-/// The macOS window buttons, inside the floating sidebar.
-pub const WINDOW_BUTTONS_FLOATING: (f32, f32) = (28., 35.);
+pub const PAGE_CORNER_RADIUS: f32 = 8.;
+/// The macOS window buttons, when the sidebar is pinned: the close
+/// button (14 points wide) centred on the second column of dots, and the
+/// three buttons centred in the controls row. macOS sets their size.
+pub const WINDOW_BUTTONS_PINNED: (f32, f32) = (20., 19.);
+/// The macOS window buttons, inside the floating sidebar: in its padding
+/// corner, centred in the controls row.
+pub const WINDOW_BUTTONS_FLOATING: (f32, f32) = (28., 39.);
 /// The macOS window buttons of the small windows (unlocking a workspace…).
 pub const WINDOW_BUTTONS_SMALL_WINDOW: (f32, f32) = (14., 13.);
-/// Distance between the dots of the app's background.
+/// Distance between the dots of the app's background: the grid every panel
+/// of the window lines up on.
 pub const DOT_PITCH: f32 = 18.;
-/// Where the first dot of the background sits, from the window's corner.
-pub const DOT_ORIGIN: f32 = 18.;
-/// No dot closer than this to the window's edges.
-pub const DOT_EDGE_MARGIN: f32 = 14.;
+/// The centre of the first dot, from the window's corner. With
+/// [`PAGE_INSET`] at 8, the window's panels start on the first dot's top
+/// and left edges, and every [`DOT_PITCH`] after that is a grid line.
+pub const DOT_ORIGIN: f32 = 9.;
 /// Diameter of a paper color's swatch in the Settings panel.
 pub const PAPER_SWATCH_SIZE: f32 = 20.;
 /// Space between two paper color swatches.
 pub const PAPER_SWATCH_GAP: f32 = 6.;
-/// Height of the top bar (back and forward, breadcrumb), and of the empty
-/// band at the top of the sidebar that leaves room for the macOS window
-/// buttons.
-pub const TOP_BAR_HEIGHT: f32 = 40.;
+/// Height of the top bar (back and forward, breadcrumb): two grid steps,
+/// level with the sidebar's controls row. Also the title strip of the small
+/// windows.
+pub const TOP_BAR_HEIGHT: f32 = 36.;
 /// Width of the shadow around the window, when the app draws its frame
 /// (Linux). The mouse resizes the window from this margin.
 pub const WINDOW_SHADOW_SIZE: f32 = 12.;
@@ -1144,9 +1215,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_default_paper_is_the_ice_tint_tuned_in_the_prototype() {
+    fn the_default_paper_is_the_ice_tint_of_the_design_reference() {
         assert_eq!(PaperColor::default(), PaperColor::Ice);
-        assert_eq!(PaperColor::Ice.paper_hex(), 0xdfe8ec);
+        assert_eq!(PaperColor::Ice.paper_hex(), 0xdfe8ea);
+    }
+
+    #[test]
+    fn the_sheet_takes_the_papers_color_except_the_natural_one() {
+        assert_eq!(app_background_hex(PaperColor::Ice), 0xdfe8ea);
+        assert_eq!(
+            app_background_hex(PaperColor::Sage),
+            PaperColor::Sage.paper_hex()
+        );
+        assert_eq!(
+            app_background_hex(PaperColor::Natural),
+            NATURAL_APP_BACKGROUND
+        );
     }
 
     #[test]

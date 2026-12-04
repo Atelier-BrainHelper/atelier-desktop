@@ -4292,7 +4292,7 @@ impl Render for Editor {
             .size_full()
             .overflow_hidden()
             .map(|root| window_frame::round_like_window(root, window_corners))
-            .bg(theme::app_background())
+            .bg(theme::app_background(self.paper_color))
             .text_color(theme::text())
             .font_family(theme::UI_FONT_FAMILY)
             // While a screen covers the page, the editor's shortcuts are
@@ -4550,13 +4550,8 @@ impl Render for Editor {
                     .rounded(px(theme::PAGE_CORNER_RADIUS))
                     .overflow_hidden()
                     .bg(theme::background())
-                    .shadow(vec![BoxShadow {
-                        color: theme::page_shadow(),
-                        offset: point(px(0.), px(4.)),
-                        blur_radius: px(18.),
-                        spread_radius: px(0.),
-                        inset: false,
-                    }])
+                    .border_1()
+                    .border_color(theme::page_outline())
                     .flex()
                     .flex_col()
                     .child(self.render_top_bar(window, cx))

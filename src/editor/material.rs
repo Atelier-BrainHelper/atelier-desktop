@@ -40,20 +40,18 @@ static GRAIN_TILE: LazyLock<Arc<Image>> = LazyLock::new(|| {
     ))
 });
 
-/// The sheet behind the page: dots, then grain. Dots under the page are
-/// skipped, and none comes near the window's edges, which keeps the corners
-/// of the page clean.
+/// The sheet behind the page: dots, then grain. The dots cover the whole
+/// window, edge to edge, on the grid the panels line up on; those under the
+/// page are skipped.
 pub(super) fn app_background(page_left: f32) -> impl IntoElement {
     let dots = canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
             let width = f32::from(bounds.size.width);
             let height = f32::from(bounds.size.height);
-            let last_x =
-                (page_left + theme::PAGE_CORNER_RADIUS).min(width - theme::DOT_EDGE_MARGIN);
-            let last_y = height - theme::DOT_EDGE_MARGIN;
+            let last_x = (page_left + theme::PAGE_CORNER_RADIUS).min(width);
             let mut dot_y = theme::DOT_ORIGIN;
-            while dot_y <= last_y {
+            while dot_y <= height {
                 let mut dot_x = theme::DOT_ORIGIN;
                 while dot_x <= last_x {
                     paint_background_dot(bounds.origin + point(px(dot_x), px(dot_y)), 1., window);

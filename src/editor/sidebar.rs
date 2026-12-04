@@ -67,6 +67,25 @@ fn sidebar_icon_button(
         .child(sidebar_icon(icon_path, icon_size, theme::sidebar_icon()))
 }
 
+/// The row of favourite tiles under the search field. Favourites don't
+/// exist yet: the tiles are empty and do nothing, they only hold the place
+/// in the layout.
+fn render_favourites_placeholder() -> impl IntoElement {
+    div()
+        .id("sidebar-favourites")
+        .debug_selector(|| "sidebar-favourites".to_string())
+        .flex_none()
+        .flex()
+        .justify_between()
+        .children((0..theme::FAVOURITE_TILE_COUNT).map(|_| {
+            div()
+                .w(px(theme::FAVOURITE_TILE_WIDTH))
+                .h(px(theme::FAVOURITE_TILE_HEIGHT))
+                .rounded(px(theme::FAVOURITE_TILE_RADIUS))
+                .bg(theme::sidebar_control())
+        }))
+}
+
 /// The action of a back or forward button, for its tooltip.
 fn history_action(element_id: &str) -> Box<dyn gpui::Action> {
     if element_id.ends_with("back") {
@@ -245,7 +264,9 @@ impl Editor {
     }
 
     /// The sidebar, as designed in Figma ("Paper Mac"): the window controls,
-    /// search, the "Private" pages, and the workspace footer.
+    /// search, the favourites, the "Private" pages, and the workspace
+    /// footer. Pinned, every part starts on a line of the dot grid: the
+    /// rows are one or two grid steps tall (see `theme::DOT_PITCH`).
     /// Pinned, it sits on the app's background; floating, it is a frosted
     /// panel over the page (see `sidebar_motion`).
     pub(super) fn render_sidebar(
@@ -278,10 +299,9 @@ impl Editor {
             .top(px(layout.panel_inset))
             .bottom(px(layout.panel_inset))
             .w(px(layout.panel_width))
-            .p(px(theme::SIDEBAR_PADDING))
+            .p(px(layout.panel_padding))
             .flex()
             .flex_col()
-            .gap(px(12.))
             .rounded(px(theme::FLOATING_SIDEBAR_RADIUS))
             .when(is_floating, |sidebar| {
                 let strength = layout.floating_amount;
@@ -320,8 +340,8 @@ impl Editor {
                         },
                     ])
             })
-            .text_size(px(16.))
-            .line_height(px(18.))
+            .text_size(px(theme::SIDEBAR_TEXT_SIZE))
+            .line_height(px(theme::SIDEBAR_LINE_HEIGHT))
             .text_color(theme::text())
             .child(frost)
             .child(self.render_sidebar_controls(window, cx))
@@ -330,6 +350,7 @@ impl Editor {
                     .relative()
                     .flex_1()
                     .min_h_0()
+                    .mt(px(theme::SIDEBAR_SEARCH_TOP_GAP))
                     .child(
                         div()
                             .id("sidebar-tree")
@@ -338,13 +359,15 @@ impl Editor {
                             .track_scroll(&self.sidebar_scroll)
                             .flex()
                             .flex_col()
-                            .gap(px(8.))
+                            .gap(px(theme::SIDEBAR_SECTION_GAP))
                             .child(self.render_search_field(cx))
+                            .child(render_favourites_placeholder())
                             .child(
                                 div()
                                     .flex()
                                     .flex_col()
-                                    .gap(px(12.))
+                                    .pt(px(theme::SIDEBAR_HEADING_TOP_SHIFT))
+                                    .gap(px(theme::SIDEBAR_HEADING_TO_ROWS_GAP))
                                     .child(self.render_private_heading(cx))
                                     .child(div().flex().flex_col().children(rows)),
                             ),
@@ -355,7 +378,7 @@ impl Editor {
                                 layout.floating_amount,
                                 self.paper_color,
                             ),
-                            side_reach: theme::SIDEBAR_PADDING - 1.,
+                            side_reach: (layout.panel_padding - 1.).max(0.),
                             outer_reach: SIDEBAR_FADE_OUTER_REACH,
                         },
                         move || {
@@ -396,16 +419,19 @@ impl Editor {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(16.))
-                    .px(px(16.))
+                    .gap(px(theme::SIDEBAR_ICON_GAP))
                     .child(
-                        sidebar_icon_button("sidebar-toggle", "icons/panel-left-close.svg", 17.)
-                            .tooltip(tooltip::for_command(Box::new(ToggleSidebar)))
-                            .on_click(cx.listener(|editor, _, window, cx| {
-                                window.focus(&editor.focus_handle, cx);
-                                editor.sidebar_motion.toggle_pinned();
-                                cx.notify();
-                            })),
+                        sidebar_icon_button(
+                            "sidebar-toggle",
+                            "icons/panel-left-close.svg",
+                            theme::SIDEBAR_ICON_SIZE,
+                        )
+                        .tooltip(tooltip::for_command(Box::new(ToggleSidebar)))
+                        .on_click(cx.listener(|editor, _, window, cx| {
+                            window.focus(&editor.focus_handle, cx);
+                            editor.sidebar_motion.toggle_pinned();
+                            cx.notify();
+                        })),
                     )
                     .child(self.render_sidebar_history_button(
                         "sidebar-back",
@@ -441,7 +467,7 @@ impl Editor {
         div()
             .id(SharedString::from(element_id))
             .tooltip(tooltip::for_command(history_action(element_id)))
-            .size(px(17.))
+            .size(px(theme::SIDEBAR_ICON_SIZE))
             .rounded(px(4.))
             .when(enabled, |button| {
                 button
@@ -451,7 +477,11 @@ impl Editor {
                         cx.listener(move |editor, _, window, cx| on_press(editor, window, cx)),
                     )
             })
-            .child(sidebar_icon(icon_path, 17., icon_color))
+            .child(sidebar_icon(
+                icon_path,
+                theme::SIDEBAR_ICON_SIZE,
+                icon_color,
+            ))
     }
 
     /// The search field: a click opens the search of pages, as Cmd+K
@@ -465,17 +495,15 @@ impl Editor {
             .flex()
             .items_center()
             .justify_between()
-            .px(px(8.))
+            .px(px(theme::SIDEBAR_CONTENT_INSET))
             .rounded(px(8.))
             .bg(theme::sidebar_control())
+            .font_weight(theme::UI_MEDIUM_WEIGHT)
             .cursor(CursorStyle::PointingHand)
             .hover(|style| style.bg(theme::sidebar_selected()))
             .text_color(theme::sidebar_search_text())
             .child("Search")
-            .children(
-                commands::shortcut_label(&EditLink, cx)
-                    .map(|keys| div().text_size(px(12.)).line_height(px(14.)).child(keys)),
-            )
+            .children(commands::shortcut_label(&EditLink, cx).map(|keys| div().child(keys)))
             .on_click(cx.listener(|editor, _, window, cx| {
                 window.focus(&editor.focus_handle, cx);
                 editor.open_page_palette(PalettePurpose::Search, None, cx);
@@ -491,20 +519,24 @@ impl Editor {
         };
         div()
             .id("private-section")
-            .h(px(theme::SIDEBAR_ROW_HEIGHT))
+            .h(px(theme::SIDEBAR_HEADING_HEIGHT))
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(8.))
-            .px(px(4.))
+            .gap(px(6.))
+            .px(px(theme::SIDEBAR_CONTENT_INSET))
             .rounded(px(4.))
             .cursor(CursorStyle::PointingHand)
             .hover(|style| style.bg(theme::hover()))
-            .text_size(px(13.))
-            .line_height(px(15.))
+            .text_size(px(theme::SIDEBAR_HEADING_TEXT_SIZE))
+            .line_height(px(theme::SIDEBAR_HEADING_HEIGHT))
             .text_color(theme::sidebar_heading())
             .child("Private")
-            .child(sidebar_icon(chevron, 17., theme::sidebar_heading()))
+            .child(sidebar_icon(
+                chevron,
+                theme::SIDEBAR_ICON_SIZE,
+                theme::sidebar_heading(),
+            ))
             .on_click(cx.listener(|editor, _, _, cx| {
                 editor.private_section_open = !editor.private_section_open;
                 cx.notify();
@@ -518,34 +550,51 @@ impl Editor {
             .flex_none()
             .flex()
             .flex_col()
-            .gap(px(6.))
             .children(self.render_import_status(cx))
             .children(self.render_export_status(cx))
             .child(
                 div()
-                    .h(px(18.))
+                    .h(px(theme::SIDEBAR_FOOTER_ICONS_HEIGHT))
                     .flex()
                     .items_center()
-                    .gap(px(12.))
-                    .when(!self.is_read_only(), |footer| {
-                        footer.child(
-                            sidebar_icon_button("new-page", "icons/square-pen.svg", 18.)
-                                .tooltip(tooltip::plain("New page"))
-                                .on_click(cx.listener(|editor, _, window, cx| {
-                                    window.focus(&editor.focus_handle, cx);
-                                    editor.create_top_level_page(cx);
-                                })),
-                        )
-                    })
+                    .gap(px(theme::SIDEBAR_ICON_GAP))
+                    .pl(px(theme::SIDEBAR_CONTENT_INSET))
                     .child(self.render_settings_entry(cx))
-                    .child(div().flex_1())
                     .when(!self.is_read_only(), |footer| {
                         footer
                             .child(
                                 sidebar_icon_button(
+                                    "new-page",
+                                    "icons/square-pen.svg",
+                                    theme::SIDEBAR_ICON_SIZE,
+                                )
+                                .tooltip(tooltip::plain("New page"))
+                                .on_click(cx.listener(
+                                    |editor, _, window, cx| {
+                                        window.focus(&editor.focus_handle, cx);
+                                        editor.create_top_level_page(cx);
+                                    },
+                                )),
+                            )
+                            .child(
+                                sidebar_icon_button(
+                                    "new-database",
+                                    "icons/database.svg",
+                                    theme::SIDEBAR_ICON_SIZE,
+                                )
+                                .tooltip(tooltip::plain("New database"))
+                                .on_click(cx.listener(
+                                    |editor, _, window, cx| {
+                                        window.focus(&editor.focus_handle, cx);
+                                        editor.create_top_level_database(cx);
+                                    },
+                                )),
+                            )
+                            .child(
+                                sidebar_icon_button(
                                     "new-whiteboard",
                                     "icons/presentation.svg",
-                                    18.,
+                                    theme::SIDEBAR_ICON_SIZE,
                                 )
                                 .tooltip(tooltip::plain("New whiteboard"))
                                 .on_click(cx.listener(
@@ -555,15 +604,10 @@ impl Editor {
                                     },
                                 )),
                             )
-                            .child(
-                                sidebar_icon_button("new-database", "icons/database.svg", 18.)
-                                    .tooltip(tooltip::plain("New database"))
-                                    .on_click(cx.listener(|editor, _, window, cx| {
-                                        window.focus(&editor.focus_handle, cx);
-                                        editor.create_top_level_database(cx);
-                                    })),
-                            )
                     })
+                    // The Bin stays at the far end, apart from the buttons
+                    // that create.
+                    .child(div().flex_1())
                     .child(self.render_trash_entry(cx)),
             )
             .child(self.render_workspace_name(cx))
@@ -667,9 +711,10 @@ impl Editor {
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(8.))
-            .pl(px(8. + 16. * row.depth as f32))
+            .gap(px(4.))
+            .pl(px(theme::SIDEBAR_CONTENT_INSET + 16. * row.depth as f32))
             .pr(px(4.))
+            .font_weight(theme::UI_MEDIUM_WEIGHT)
             .rounded(px(theme::HOVER_ROW_RADIUS))
             .cursor(CursorStyle::PointingHand)
             .when(hover_amount > 0., |row_element| {
@@ -743,7 +788,7 @@ impl Editor {
 
         let is_keyboard_row = self.sidebar_keyboard_target() == Some(page_id);
         let row_bounds = self.sidebar_row_bounds.clone();
-        let line_left = 8. + 16. * row.depth as f32;
+        let line_left = theme::SIDEBAR_CONTENT_INSET + 16. * row.depth as f32;
         // The slot opens first, pushing the rows below; the row then fades in.
         div()
             .h(px(
@@ -827,9 +872,10 @@ impl Editor {
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(8.))
-            .pl(px(8. + 16. * row.depth as f32))
+            .gap(px(4.))
+            .pl(px(theme::SIDEBAR_CONTENT_INSET + 16. * row.depth as f32))
             .pr(px(4.))
+            .font_weight(theme::UI_MEDIUM_WEIGHT)
             .rounded(px(theme::HOVER_ROW_RADIUS))
             .cursor(CursorStyle::PointingHand)
             .hover(|style| style.bg(theme::hover()))

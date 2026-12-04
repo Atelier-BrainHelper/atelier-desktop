@@ -70,8 +70,9 @@ impl Editor {
             .flex()
             .items_center()
             .gap(px(8.))
-            .border_t_1()
-            .border_color(theme::sidebar_control())
+            // The avatar's centre on a column of dots, like the icons above.
+            .pl(px(theme::SIDEBAR_CONTENT_INSET + 1.))
+            .pr(px(8.))
             .text_size(px(15.))
             .line_height(px(17.))
             .cursor(CursorStyle::IBeam)
