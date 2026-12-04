@@ -109,6 +109,35 @@ cargo run --release -- --bench 10000 --scroll-test
 cargo run --release -- --workspace /tmp/try --insecure-dev-keys --typing-test --timings
 ```
 
+### Shortcuts: cargo aliases
+
+`.cargo/config.toml` gives the usual runs a short name. `cargo --list`
+shows them, and zsh's completion for cargo offers them on `cargo <Tab>`.
+Extra words go to the app: `cargo bench-page 50000`.
+
+| Alias | Runs |
+|---|---|
+| `cargo try` | A throwaway workspace in `/tmp/atelier-try`, key in a plain file |
+| `cargo typing-test` | The same workspace, release build, `--typing-test --timings` |
+| `cargo bench-page` | `--bench`, release build |
+| `cargo stress` | `--stress`, release build |
+| `cargo stress-db` | `--stress-databases`, release build |
+| `cargo sim-update` | `--simulate-update` |
+| `cargo sim-failed-update` | `--simulate-failed-update` |
+| `cargo sim-newer` | `--simulate-newer-workspace` |
+
+To turn on zsh's completion for cargo (once per computer):
+
+```bash
+mkdir -p ~/.zfunc && rustup completions zsh cargo > ~/.zfunc/_cargo
+```
+
+Then, in `~/.zshrc`:
+
+```bash
+fpath=(~/.zfunc $fpath); autoload -Uz compinit && compinit
+```
+
 ### Databases and images: `--stress-databases`
 
 `--stress-databases [row count]` builds four pages; `--open` picks the one
