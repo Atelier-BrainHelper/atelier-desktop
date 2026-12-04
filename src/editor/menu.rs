@@ -500,6 +500,7 @@ impl Editor {
         let palette = theme::palette(cx);
         let corners = PaperCorners::Rounded(theme::MENU_RADIUS);
         div()
+            .debug_selector(|| "menu-material".to_string())
             .absolute()
             .top_0()
             .left_0()

@@ -69,8 +69,9 @@ fn sidebar_icon_button(
 
 /// The row of favourite tiles under the search field. Favourites don't
 /// exist yet: the tiles are empty and do nothing, they only hold the place
-/// in the layout.
-fn render_favourites_placeholder(cx: &gpui::App) -> impl IntoElement {
+/// in the layout. `floating_amount` says how far the sidebar floats, which
+/// sets the tiles' fill.
+fn render_favourites_placeholder(floating_amount: f32, cx: &gpui::App) -> impl IntoElement {
     div()
         .id("sidebar-favourites")
         .debug_selector(|| "sidebar-favourites".to_string())
@@ -82,7 +83,7 @@ fn render_favourites_placeholder(cx: &gpui::App) -> impl IntoElement {
                 .w(px(theme::FAVOURITE_TILE_WIDTH))
                 .h(px(theme::FAVOURITE_TILE_HEIGHT))
                 .rounded(px(theme::FAVOURITE_TILE_RADIUS))
-                .bg(theme::palette(cx).field)
+                .bg(theme::palette(cx).sidebar_field(floating_amount))
         }))
 }
 
@@ -333,8 +334,8 @@ impl Editor {
                             .flex()
                             .flex_col()
                             .gap(px(theme::SIDEBAR_SECTION_GAP))
-                            .child(self.render_search_field(cx))
-                            .child(render_favourites_placeholder(cx))
+                            .child(self.render_search_field(layout.floating_amount, cx))
+                            .child(render_favourites_placeholder(layout.floating_amount, cx))
                             .child(
                                 div()
                                     .flex()
@@ -464,8 +465,16 @@ impl Editor {
     }
 
     /// The search field: a click opens the search of pages, as Cmd+K
-    /// does (see `page_palette`).
-    fn render_search_field(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// does (see `page_palette`). `floating_amount` says how far the
+    /// sidebar floats, which sets the field's fill.
+    fn render_search_field(
+        &self,
+        floating_amount: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let palette = theme::palette(cx);
+        let fill = palette.sidebar_field(floating_amount);
+        let hover_fill = palette.sidebar_field_hover(floating_amount);
         div()
             .id("sidebar-search")
             .debug_selector(|| "sidebar-search".to_string())
@@ -476,10 +485,10 @@ impl Editor {
             .justify_between()
             .px(px(theme::SIDEBAR_CONTENT_INSET))
             .rounded(px(8.))
-            .bg(theme::palette(cx).field)
+            .bg(fill)
             .font_weight(theme::UI_MEDIUM_WEIGHT)
             .cursor(CursorStyle::PointingHand)
-            .hover(|style| style.bg(theme::palette(cx).selected_row))
+            .hover(move |style| style.bg(hover_fill))
             .text_color(theme::palette(cx).text_muted)
             .child("Search")
             .children(commands::shortcut_label(&EditLink, cx).map(|keys| div().child(keys)))

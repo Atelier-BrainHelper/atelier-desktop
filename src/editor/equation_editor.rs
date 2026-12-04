@@ -16,7 +16,6 @@ use atelier_core::{Caret, EditKind, previous_boundary};
 use gpui::{AnyElement, Context, Pixels, Point, anchored, deferred, div, prelude::*, px};
 
 use super::Editor;
-use super::cell_editing::menu_panel;
 use super::text_field::TextField;
 use crate::theme;
 
@@ -260,7 +259,7 @@ impl Editor {
                     .position(equation_editor.position)
                     .snap_to_window_with_margin(px(8.))
                     .child(
-                        menu_panel("equation-editor", cx)
+                        self.menu_panel("equation-editor", cx)
                             .w(px(360.))
                             .pt(px(4.))
                             .on_mouse_down_out(cx.listener(|editor, _, _, cx| {

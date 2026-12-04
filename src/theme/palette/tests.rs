@@ -170,6 +170,28 @@ fn the_page_and_the_sheet_are_nearly_grey() {
 }
 
 #[test]
+fn sidebar_fields_show_on_the_sheet_and_on_the_floating_paper() {
+    for palette in every_palette() {
+        let floating_paper = palette.page.blend(palette.paper_tint());
+        for (place, background, floating_amount) in [
+            ("sheet", palette.app_background, 0.),
+            ("Paper", floating_paper, 1.),
+        ] {
+            let field = background.blend(palette.sidebar_field(floating_amount));
+            let difference = (field.to_rgb().r - background.to_rgb().r).abs()
+                + (field.to_rgb().g - background.to_rgb().g).abs()
+                + (field.to_rgb().b - background.to_rgb().b).abs();
+            assert!(
+                difference > 0.06,
+                "{:?} {:?}: a field on the {place} differs by {difference:.3}",
+                palette.tint,
+                palette.mode
+            );
+        }
+    }
+}
+
+#[test]
 fn the_page_stands_out_from_the_sheet_in_both_modes() {
     for tint in Tint::ALL {
         let light = Palette::new(tint, Mode::Light);

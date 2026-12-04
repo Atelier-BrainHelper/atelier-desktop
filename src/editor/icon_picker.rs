@@ -24,7 +24,6 @@ use gpui::{
 };
 
 use super::Editor;
-use super::cell_editing::menu_panel;
 use super::text_field::TextField;
 use crate::icon_search::comparable_words;
 use crate::{page_icons, theme};
@@ -510,7 +509,8 @@ impl Editor {
                     .position(picker.position)
                     .snap_to_window_with_margin(px(8.))
                     .child(
-                        menu_panel("icon-picker", cx)
+                        self.menu_panel("icon-picker", cx)
+                            .debug_selector(|| "icon-picker".to_string())
                             .w(px(theme::ICON_PICKER_CELL * ICONS_PER_ROW as f32 + 14.))
                             .max_h(px(theme::ICON_PICKER_LIST_HEIGHT + 100.))
                             .on_mouse_down_out(cx.listener(|editor, _, _, cx| {
@@ -658,6 +658,18 @@ mod tests {
         });
         cx.simulate_keystrokes("secondary-z");
         assert_eq!(page_icon(&editor, cx), None, "one undo step");
+    }
+
+    #[gpui::test]
+    fn the_picker_is_drawn_in_the_material_of_every_menu(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
+        open_picker(&editor, cx);
+        cx.run_until_parked();
+        let picker = cx.debug_bounds("icon-picker").expect("the picker is drawn");
+        let material = cx
+            .debug_bounds("menu-material")
+            .expect("the picker has the material of a menu");
+        assert_eq!(material, picker);
     }
 
     #[gpui::test]

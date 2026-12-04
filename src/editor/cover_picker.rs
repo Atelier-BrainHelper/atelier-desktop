@@ -21,7 +21,6 @@ use gpui::{
 };
 
 use super::Editor;
-use super::cell_editing::menu_panel;
 use super::cover_pattern::{pattern_canvas, pattern_label};
 use crate::theme;
 
@@ -183,7 +182,7 @@ impl Editor {
                     .position(picker.position)
                     .snap_to_window_with_margin(px(8.))
                     .child(
-                        menu_panel("cover-picker", cx)
+                        self.menu_panel("cover-picker", cx)
                             .debug_selector(|| "cover-picker".to_string())
                             .w(px(theme::COVER_PICKER_WIDTH))
                             .max_h(px(theme::COVER_PICKER_MAX_HEIGHT))

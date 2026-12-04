@@ -18,7 +18,6 @@ use atelier_core::{CalendarDate, Caret, EditKind};
 use gpui::{AnyElement, Context, Pixels, Point, anchored, deferred, div, prelude::*, px};
 
 use super::Editor;
-use super::cell_editing::menu_panel;
 use super::text_field::TextField;
 use crate::theme;
 
@@ -195,7 +194,7 @@ impl Editor {
                     .position(date_editor.position)
                     .snap_to_window_with_margin(px(8.))
                     .child(
-                        menu_panel("date-editor", cx)
+                        self.menu_panel("date-editor", cx)
                             .w(px(300.))
                             .pt(px(4.))
                             .on_mouse_down_out(cx.listener(|editor, _, _, cx| {

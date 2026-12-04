@@ -101,6 +101,20 @@ impl Palette {
         mix(self.app_background, floating, floating_amount)
     }
 
+    /// The fill of the sidebar's search field and favourite tiles: a
+    /// field on the sheet when pinned, a field of the Paper when floating
+    /// (an opaque field would vanish into the dark Paper), and in between
+    /// while it moves (`floating_amount` from 0 to 1).
+    pub fn sidebar_field(&self, floating_amount: f32) -> Hsla {
+        mix(self.field, self.paper_field, floating_amount)
+    }
+
+    /// The sidebar's search field under the pointer, pinned or floating
+    /// as in [`Palette::sidebar_field`].
+    pub fn sidebar_field_hover(&self, floating_amount: f32) -> Hsla {
+        mix(self.selected_row, self.paper_selected_row, floating_amount)
+    }
+
     /// The one shadow of the app, under what floats (the floating sidebar,
     /// menus, the search palette), at `strength` (1 when fully shown).
     pub fn overlay_shadow(&self, strength: f32) -> BoxShadow {

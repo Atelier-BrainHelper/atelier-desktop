@@ -781,7 +781,7 @@ impl Editor {
             })
             .collect();
 
-        menu_panel("options-menu", cx)
+        self.menu_panel("options-menu", cx)
             .debug_selector(|| "options-menu".to_string())
             .child(filter_line)
             .child(div().pt(px(4.)).children(choices))
@@ -790,25 +790,26 @@ impl Editor {
             }))
             .into_any_element()
     }
-}
 
-/// A floating menu: white, rounded, with a shadow, over everything.
-pub(super) fn menu_panel(id: &'static str, cx: &gpui::App) -> gpui::Stateful<Div> {
-    div()
-        .id(id)
-        .occlude()
-        .w(px(260.))
-        .max_h(px(420.))
-        .overflow_y_scroll()
-        .mt(px(4.))
-        .pb(px(4.))
-        .rounded(px(6.))
-        .bg(theme::palette(cx).surface)
-        .border_1()
-        .border_color(theme::palette(cx).stroke)
-        .shadow(vec![theme::palette(cx).overlay_shadow(1.)])
-        .text_size(px(14.))
-        .text_color(theme::palette(cx).text)
+    /// A small floating menu (the options of a cell, the icon and cover
+    /// pickers, the link, date and equation editors), over everything, in
+    /// the material of every menu: tracing paper in light mode, the Paper
+    /// in dark mode (see `popover_layers`).
+    pub(super) fn menu_panel(&self, id: &'static str, cx: &gpui::App) -> gpui::Stateful<Div> {
+        div()
+            .id(id)
+            .occlude()
+            .w(px(260.))
+            .max_h(px(420.))
+            .overflow_y_scroll()
+            .mt(px(4.))
+            .pb(px(4.))
+            .rounded(px(theme::MENU_RADIUS))
+            .shadow(vec![theme::palette(cx).overlay_shadow(1.)])
+            .text_size(px(14.))
+            .text_color(theme::palette(cx).text)
+            .child(self.popover_layers(cx))
+    }
 }
 
 /// One clickable line of a menu.
