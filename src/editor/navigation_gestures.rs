@@ -24,6 +24,9 @@
 //! [`Editor::scroll_moved_content_sideways`], when it really moved; a
 //! gesture that moved content is never a swipe. A table already scrolled to
 //! its edge doesn't move, so the swipe then goes back, as in a browser.
+//! The sidebar and the top bar's breadcrumb never swipe at all
+//! ([`Editor::keep_gesture_from_the_swipe`]): the fingers there scroll
+//! them, or do nothing.
 //! Once a gesture is a swipe, it keeps the scroll events until fingers
 //! touch the trackpad again ([`SwipeTracker::holds_gesture`]): the end of
 //! the fingers' move and the momentum never scroll the document it opened
@@ -333,6 +336,13 @@ impl Editor {
         if self.swipe.arrow() != arrow_before {
             cx.notify();
         }
+    }
+
+    /// Marks the scroll event being handled as not a swipe, whatever it
+    /// does: for the parts of the window where the fingers never go back
+    /// or forward (the sidebar, the breadcrumb).
+    pub(super) fn keep_gesture_from_the_swipe(&mut self) {
+        self.scroll_moved_content_sideways = true;
     }
 
     /// Whether content that scrolls sideways (a table, a board, the
@@ -661,8 +671,18 @@ mod tests {
     }
 
     fn trackpad_scroll(phase: TouchPhase, travel_x: f32, cx: &mut VisualTestContext) {
+        trackpad_scroll_at(point(px(800.), px(400.)), phase, travel_x, cx);
+    }
+
+    /// A trackpad scroll event with the pointer at `position`.
+    fn trackpad_scroll_at(
+        position: gpui::Point<gpui::Pixels>,
+        phase: TouchPhase,
+        travel_x: f32,
+        cx: &mut VisualTestContext,
+    ) {
         cx.simulate_event(ScrollEvent {
-            position: point(px(800.), px(400.)),
+            position,
             delta: ScrollDelta::Pixels(point(px(travel_x), px(0.))),
             touch_phase: phase,
             ..ScrollEvent::default()
@@ -699,6 +719,38 @@ mod tests {
         }
         trackpad_scroll(TouchPhase::Ended, 0., cx);
         assert_eq!(current(&editor, cx), second, "to the left: forward");
+    }
+
+    /// A full swipe to the right (back) with the pointer over `selector`.
+    fn swipe_back_over(selector: &'static str, cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        let position = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is drawn"))
+            .center();
+        trackpad_scroll_at(position, TouchPhase::Started, 0., cx);
+        for _ in 0..4 {
+            trackpad_scroll_at(position, TouchPhase::Moved, 50., cx);
+        }
+        trackpad_scroll_at(position, TouchPhase::Ended, 0., cx);
+    }
+
+    #[gpui::test]
+    fn a_swipe_over_the_breadcrumb_never_goes_back(cx: &mut TestAppContext) {
+        let (editor, cx, [_, second]) = window_after_two_pages(cx);
+        swipe_back_over("breadcrumb", cx);
+        assert_eq!(
+            current(&editor, cx),
+            second,
+            "the breadcrumb scrolls instead"
+        );
+    }
+
+    #[gpui::test]
+    fn a_swipe_over_the_sidebar_never_goes_back(cx: &mut TestAppContext) {
+        let (editor, cx, [_, second]) = window_after_two_pages(cx);
+        swipe_back_over("sidebar-search", cx);
+        assert_eq!(current(&editor, cx), second);
     }
 
     #[gpui::test]

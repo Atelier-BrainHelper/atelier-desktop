@@ -433,8 +433,9 @@ pub struct Editor {
     /// (see `navigation_gestures`).
     swipe: navigation_gestures::SwipeTracker,
     /// Set by content that scrolls sideways (a table, a board, the
-    /// whiteboard) when the scroll event being handled moved it: the
-    /// gesture is then theirs, not a swipe. Read and cleared by
+    /// whiteboard) when the scroll event being handled moved it, and by the
+    /// parts that never swipe (the sidebar, the breadcrumb): the gesture is
+    /// then theirs, not a swipe. Read and cleared by
     /// [`Editor::follow_swipe`], which hears the event last.
     scroll_moved_content_sideways: bool,
     /// The swipe's arrow sliding back out after the fingers left.
@@ -654,6 +655,13 @@ pub struct Editor {
     private_section_open: bool,
     /// How far the sidebar's list is scrolled.
     sidebar_scroll: ScrollHandle,
+    /// How far the top bar's breadcrumb is scrolled, when it is wider than
+    /// its room.
+    breadcrumb_scroll: ScrollHandle,
+    /// The document the breadcrumb last scrolled to its end for: opening
+    /// another one brings its own crumb into view once, then the user may
+    /// scroll freely.
+    breadcrumb_scrolled_for: Cell<Option<DocumentId>>,
     /// The pages unfolding or folding in the sidebar's tree.
     sidebar_folds: SidebarFolds,
     /// Whether the sidebar is hidden, floating or pinned, and its animation.
@@ -890,6 +898,8 @@ impl Editor {
             text_menu_place: Rc::default(),
             private_section_open: true,
             sidebar_scroll: ScrollHandle::new(),
+            breadcrumb_scroll: ScrollHandle::new(),
+            breadcrumb_scrolled_for: Cell::new(None),
             sidebar_folds: SidebarFolds::default(),
             sidebar_motion: SidebarMotion::new(),
             #[cfg(target_os = "macos")]

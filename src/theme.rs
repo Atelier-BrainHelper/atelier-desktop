@@ -797,7 +797,7 @@ pub const SIDEBAR_HEADING_TO_ROWS_GAP: f32 = 11.;
 /// so that the pages under it still start on one: the heading, the gap and
 /// this shift make two grid steps (18 + 11 + 7 = 36).
 pub const SIDEBAR_HEADING_TOP_SHIFT: f32 = 0.;
-///2. * DOT_PITCH - SIDEBAR_HEADING_HEIGHT - SIDEBAR_HEADING_TO_ROWS_GAP;
+// 2. * DOT_PITCH - SIDEBAR_HEADING_HEIGHT - SIDEBAR_HEADING_TO_ROWS_GAP;
 /// Size of the sidebar's icons (navigation, footer).
 pub const SIDEBAR_ICON_SIZE: f32 = 18.;
 /// Space between two icons of the sidebar: icons sit every other column of
