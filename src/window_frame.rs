@@ -205,7 +205,10 @@ fn resize_edge(
 /// its own title bar).
 ///
 /// The move only starts once the mouse moves with the button down, so a
-/// plain click or a double-click still reaches the window.
+/// plain click or a double-click still reaches the window. A press here
+/// stops at the area: what lies behind it (a board, the page) never hears
+/// it. Buttons and links placed on top of an area must stop their own
+/// presses, or pressing them would also move the window.
 pub fn drag_area(id: &'static str, window: &mut Window, cx: &mut App) -> Stateful<Div> {
     let area = div().id(id);
     if !matches!(window.window_decorations(), Decorations::Client { .. }) {
@@ -217,7 +220,10 @@ pub fn drag_area(id: &'static str, window: &mut Window, cx: &mut App) -> Statefu
     let can_maximize = window.window_controls().maximize && window.is_resizable();
     area.on_mouse_down(MouseButton::Left, {
         let pressed = pressed.clone();
-        move |_, _, cx| pressed.write(cx, true)
+        move |_, _, cx| {
+            pressed.write(cx, true);
+            cx.stop_propagation();
+        }
     })
     .on_mouse_up(MouseButton::Left, {
         let pressed = pressed.clone();
@@ -248,10 +254,10 @@ pub enum WindowButtonsSide {
     /// Where the desktop puts them, in its order (GNOME's `button-layout`
     /// setting, which other desktops share through the XDG portal).
     System,
-    /// On the left, close first.
+    /// On the left: close, maximize, minimize.
     #[default]
     Left,
-    /// On the right, close last.
+    /// On the right: maximize, minimize, close.
     Right,
 }
 
@@ -323,12 +329,12 @@ fn buttons_at(
         }
         WindowButtonsSide::Left if end == TitleBarEnd::Left => vec![
             WindowButton::Close,
-            WindowButton::Minimize,
             WindowButton::Maximize,
+            WindowButton::Minimize,
         ],
         WindowButtonsSide::Right if end == TitleBarEnd::Right => vec![
-            WindowButton::Minimize,
             WindowButton::Maximize,
+            WindowButton::Minimize,
             WindowButton::Close,
         ],
         WindowButtonsSide::Left | WindowButtonsSide::Right => Vec::new(),
@@ -545,21 +551,21 @@ mod tests {
     }
 
     #[test]
-    fn left_puts_close_first_on_the_left_whatever_the_desktop_says() {
+    fn left_puts_close_then_maximize_then_minimize_whatever_the_desktop_says() {
         let desktop = desktop_layout(&[], &[Minimize, Maximize, Close]);
         assert_eq!(
             buttons(TitleBarEnd::Left, WindowButtonsSide::Left, desktop),
-            [Close, Minimize, Maximize]
+            [Close, Maximize, Minimize]
         );
         assert!(buttons(TitleBarEnd::Right, WindowButtonsSide::Left, desktop).is_empty());
     }
 
     #[test]
-    fn right_puts_close_last_on_the_right_whatever_the_desktop_says() {
+    fn right_puts_maximize_then_minimize_then_close_whatever_the_desktop_says() {
         let desktop = desktop_layout(&[Close, Minimize, Maximize], &[]);
         assert_eq!(
             buttons(TitleBarEnd::Right, WindowButtonsSide::Right, desktop),
-            [Minimize, Maximize, Close]
+            [Maximize, Minimize, Close]
         );
         assert!(buttons(TitleBarEnd::Left, WindowButtonsSide::Right, desktop).is_empty());
     }
@@ -593,7 +599,7 @@ mod tests {
                     WindowButtonsSide::System,
                     missing_layout
                 ),
-                [Minimize, Maximize, Close]
+                [Maximize, Minimize, Close]
             );
             assert!(
                 buttons_at(TitleBarEnd::Left, WindowButtonsSide::System, missing_layout).is_empty()

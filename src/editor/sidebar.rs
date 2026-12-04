@@ -389,6 +389,14 @@ impl Editor {
                                     .gap(px(theme::SIDEBAR_HEADING_TO_ROWS_GAP))
                                     .child(self.render_private_heading(cx))
                                     .child(div().flex().flex_col().children(rows)),
+                            )
+                            // The empty space under the pages moves the
+                            // window. It shrinks to nothing once the pages
+                            // fill the sidebar.
+                            .child(
+                                window_frame::drag_area("sidebar-empty-space", window, cx)
+                                    .flex_1()
+                                    .w_full(),
                             ),
                     )
                     .child(material::scroll_fades(
@@ -967,6 +975,8 @@ impl Editor {
                     .rounded(px(4.))
                     .cursor(CursorStyle::PointingHand)
                     .hover(|style| style.bg(theme::hover()))
+                    // The bar behind moves the window.
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(displayed_icon(info))
                     .child(title)
                     .on_click(cx.listener(move |editor, _, window, cx| {
@@ -987,7 +997,9 @@ impl Editor {
                 .set_offset(point(-Pixels::MAX, px(0.)));
         }
 
-        div()
+        // The whole bar moves the window, like a title bar; its crumbs and
+        // arrows stop their own presses.
+        window_frame::drag_area("top-bar-drag-area", window, cx)
             .h(px(theme::TOP_BAR_HEIGHT))
             .flex_none()
             .flex()
@@ -1042,11 +1054,7 @@ impl Editor {
                     .gap(px(2.))
                     .children(breadcrumb),
             )
-            .child(
-                window_frame::drag_area("top-bar-drag-area", window, cx)
-                    .flex_1()
-                    .h_full(),
-            )
+            .child(div().flex_1().h_full())
             .children(window_frame::window_buttons(
                 window_frame::TitleBarEnd::Right,
                 window,
@@ -1078,6 +1086,8 @@ impl Editor {
                         .text_color(theme::text())
                         .cursor(CursorStyle::PointingHand)
                         .hover(|style| style.bg(theme::hover()))
+                        // The bar behind moves the window.
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(
                             cx.listener(move |editor, _, window, cx| on_press(editor, window, cx)),
                         )

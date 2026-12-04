@@ -4550,6 +4550,17 @@ impl Render for Editor {
                     // The board's title field receives typed text.
                     .child(self.render_input_fallback(cx))
             }))
+            // The strip above the page and the pinned sidebar moves the
+            // window. Not over a board: the board reaches the window's top
+            // edge, and its own top bar moves the window there.
+            .children((!showing_whiteboard).then(|| {
+                window_frame::drag_area("top-edge-drag-area", window, cx)
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w_full()
+                    .h(px(theme::PAGE_INSET))
+            }))
             .children((!showing_whiteboard).then(|| {
                 div()
                     .absolute()
