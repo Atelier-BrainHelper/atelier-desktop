@@ -1,5 +1,8 @@
 # Continuous integration: runs the same checks as `scripts/check.sh`, for the
-# core and the desktop app, on macOS and Linux, at every push and pull request.
+# core and the desktop app, on macOS and Linux, when `main` changes (a
+# release merges `proto` into it) or on demand. Pushes to `proto` run
+# nothing: `scripts/check.sh` runs before every commit, and `release.sh`
+# runs it again before a release.
 #
 # The repositories are private, so the core is cloned with a read-only deploy
 # key stored in the secret `CORE_DEPLOY_KEY` (see docs: "Making a release").
@@ -7,9 +10,11 @@ name: CI
 
 on:
   push:
-    branches: [proto, main]
+    branches: [main]
   pull_request:
-    branches: [proto, main]
+    branches: [main]
+  # The "Run workflow" button of the Actions tab, on any branch.
+  workflow_dispatch:
 
 # A new push on the same branch cancels the run still in progress.
 concurrency:
