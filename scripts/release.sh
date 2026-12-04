@@ -9,8 +9,9 @@
 #
 #   1. Checks every repository: on `proto`, nothing uncommitted, in sync with
 #      GitHub, tag not used yet, `main` not ahead of what we have.
-#   2. Checks that the version in Cargo.toml (core and desktop) matches.
-#   3. From 0.1.0-rc.1 on, checks that the core has this version's golden
+#   2. Checks that the version in Cargo.toml (core and desktop) is exactly
+#      the version released.
+#   3. From 0.1.0 on, checks that the core has this version's golden
 #      workspace committed (`scripts/check-golden-workspace.sh`, ADR 0037).
 #   4. Removes old bundles (`--clean`: also the whole `target/` folders).
 #   5. Runs `scripts/check.sh` of the core and of the desktop app.
@@ -25,8 +26,13 @@
 #
 #   scripts/release.sh [--dry-run] [--clean] <version>
 #
-# Example: `scripts/release.sh 0.0.1-alpha` creates the tag `v0.0.1-alpha`.
+# Example: `scripts/release.sh 0.0.4` creates the tag `v0.0.4`.
 # `--dry-run` runs every check but changes and pushes nothing.
+#
+# Only official releases go through this script, and their version is a
+# plain number (X.Y.Z, no suffix): a release candidate (`0.0.5-rc.1`) is
+# built and installed on this computer by `scripts/install-candidate.sh`,
+# never tagged or published (ADR 0043).
 #
 # Before running it, look at the "CI" workflow on GitHub (Actions tab): the
 # script cannot see whether it is green.
@@ -56,12 +62,13 @@ for argument in "$@"; do
     esac
 done
 
-[[ -n "${version}" ]] || fail "usage: scripts/release.sh [--dry-run] [--clean] <version>   (example: 0.0.1-alpha)"
-# 1.2.3, optionally followed by -alpha, -beta.1, -rc.2…
-[[ "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] ||
-    fail "'${version}' is not a valid version (expected X.Y.Z or X.Y.Z-alpha)"
+[[ -n "${version}" ]] || fail "usage: scripts/release.sh [--dry-run] [--clean] <version>   (example: 0.0.4)"
+if [[ "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+-.+$ ]]; then
+    fail "'${version}' has a suffix: official versions are plain numbers (X.Y.Z). A release candidate is installed with scripts/install-candidate.sh."
+fi
+[[ "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
+    fail "'${version}' is not a valid version (expected X.Y.Z, for example 0.0.4)"
 tag="v${version}"
-base_version="${version%%-*}" # 0.0.1-alpha -> 0.0.1
 
 # The repositories, in the order they are released: the core first.
 core="$(cd .. && pwd)/atelier-core"
@@ -95,8 +102,8 @@ done
 step "Checking the versions"
 for repository in "${core}" "${desktop}"; do
     cargo_version="$(sed -n 's/^version = "\(.*\)"/\1/p' "${repository}/Cargo.toml" | head -n 1)"
-    [[ "${cargo_version}" == "${base_version}" ]] ||
-        fail "$(basename "${repository}")/Cargo.toml says ${cargo_version}, but ${tag} needs ${base_version}."
+    [[ "${cargo_version}" == "${version}" ]] ||
+        fail "$(basename "${repository}")/Cargo.toml says ${cargo_version}, but ${tag} needs exactly ${version}."
     echo "ok: $(basename "${repository}") ${cargo_version}"
 done
 

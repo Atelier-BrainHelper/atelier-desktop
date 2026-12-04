@@ -693,6 +693,29 @@ mod tests {
         }
 
         #[test]
+        fn a_local_release_candidate_takes_the_official_release() {
+            // Both are signed ad hoc, on Alexandre's Mac and by the release
+            // workflow: neither has a team, so the team check passes
+            // (ADR 0043).
+            let folder = tempfile::tempdir().unwrap();
+            let installed = folder.path().join("Applications/Atelier.app");
+            make_app(&installed, BUNDLE_ID, "0.0.5-rc.1", "candidate");
+            let built = folder.path().join("build/Atelier.app");
+            make_app(&built, BUNDLE_ID, "0.0.5", "official");
+            let archive = folder.path().join("Atelier-0.0.5-macos-aarch64.zip");
+            zip(&built, &archive);
+            let target = InstallTarget::MacApp(installed.clone());
+
+            let staged = target.prepare(&archive, "0.0.5").unwrap();
+            assert_eq!(staged.install().unwrap(), installed);
+            assert!(executable_text(&installed).contains("official"));
+            assert_eq!(
+                mac::plist_value(&installed, "CFBundleShortVersionString").unwrap(),
+                "0.0.5"
+            );
+        }
+
+        #[test]
         fn an_ad_hoc_signature_has_no_team() {
             let folder = tempfile::tempdir().unwrap();
             let app = folder.path().join("Atelier.app");

@@ -8,7 +8,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
-use super::feed::{self, AvailableUpdate, Channel, FEED_SIZE_LIMIT, FeedError};
+use super::feed::{self, AvailableUpdate, FEED_FILE_NAME, FEED_SIZE_LIMIT, FeedError};
 use super::install::{InstallError, InstallTarget, StagedUpdate};
 use super::signature::{SignatureError, TrustedKeys};
 use crate::network::{NetworkClient, NetworkError};
@@ -51,8 +51,8 @@ impl FeedSource {
         }
     }
 
-    fn feed_address(&self, channel: Channel) -> String {
-        format!("{}{}", self.feeds_address, channel.feed_file_name())
+    fn feed_address(&self) -> String {
+        format!("{}{FEED_FILE_NAME}", self.feeds_address)
     }
 }
 
@@ -85,17 +85,16 @@ impl fmt::Display for UpdateError {
 
 impl std::error::Error for UpdateError {}
 
-/// Reads the feed of `channel` and says which newer version this computer
+/// Reads the feed and says which newer version this computer
 /// can install, if any. `running_format` is the running app's workspace
 /// format.
 pub fn find_update(
     source: &FeedSource,
-    channel: Channel,
     running_version: &str,
     running_format: u32,
     platform: &str,
 ) -> Result<Option<AvailableUpdate>, UpdateError> {
-    let feed_address = source.feed_address(channel);
+    let feed_address = source.feed_address();
     let feed_bytes = source
         .client
         .get_bytes(&feed_address, FEED_SIZE_LIMIT)
@@ -105,8 +104,8 @@ pub fn find_update(
         .get_bytes(&format!("{feed_address}.minisig"), SIGNATURE_SIZE_LIMIT)
         .map_err(UpdateError::Network)?;
     let signature_text = String::from_utf8_lossy(&signature_bytes);
-    let feed = feed::read_feed(&feed_bytes, &signature_text, channel, &source.keys)
-        .map_err(UpdateError::Feed)?;
+    let feed =
+        feed::read_feed(&feed_bytes, &signature_text, &source.keys).map_err(UpdateError::Feed)?;
     feed::available_update(
         &feed,
         &feed_address,
@@ -184,7 +183,7 @@ mod tests {
     fn a_newer_version_is_found_downloaded_and_prepared() {
         let server = serve(fixture("update.bin"));
         let source = FeedSource::local_test(&server.address("/feeds"));
-        let update = find_update(&source, Channel::Stable, "0.1.0", 11, PLATFORM)
+        let update = find_update(&source, "0.1.0", 11, PLATFORM)
             .unwrap()
             .unwrap();
         assert_eq!(update.version, "0.2.0");
@@ -217,10 +216,7 @@ mod tests {
     fn nothing_is_found_when_the_app_is_up_to_date() {
         let server = serve(fixture("update.bin"));
         let source = FeedSource::local_test(&server.address("/feeds/"));
-        assert_eq!(
-            find_update(&source, Channel::Stable, "0.2.0", 11, PLATFORM).unwrap(),
-            None
-        );
+        assert_eq!(find_update(&source, "0.2.0", 11, PLATFORM).unwrap(), None);
     }
 
     #[test]
@@ -229,7 +225,7 @@ mod tests {
         changed[0] ^= 1;
         let server = serve(changed);
         let source = FeedSource::local_test(&server.address("/feeds"));
-        let update = find_update(&source, Channel::Stable, "0.1.0", 11, PLATFORM)
+        let update = find_update(&source, "0.1.0", 11, PLATFORM)
             .unwrap()
             .unwrap();
 
@@ -266,7 +262,7 @@ mod tests {
             TestResponse::ok(fixture("stable.json")),
         )]);
         let source = FeedSource::local_test(&server.address("/feeds"));
-        let error = find_update(&source, Channel::Stable, "0.1.0", 11, PLATFORM).unwrap_err();
+        let error = find_update(&source, "0.1.0", 11, PLATFORM).unwrap_err();
         assert!(
             matches!(error, UpdateError::Network(NetworkError::Status(404))),
             "{error:?}"
@@ -279,8 +275,8 @@ mod tests {
         assert!(source.feeds_address.starts_with("https://"));
         assert!(source.feeds_address.ends_with('/'));
         assert_eq!(
-            source.feed_address(Channel::ReleaseCandidates),
-            format!("{}candidates.json", feed::OFFICIAL_FEEDS_ADDRESS)
+            source.feed_address(),
+            format!("{}stable.json", feed::OFFICIAL_FEEDS_ADDRESS)
         );
     }
 }

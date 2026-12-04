@@ -164,7 +164,7 @@ const TITLE: &str = "This workspace was updated by a newer Atelier";
 /// What the screen says first: who updated the workspace, and that
 /// nothing was changed.
 fn explanation_text(written_by: Option<&str>) -> String {
-    let running = env!("CARGO_PKG_VERSION");
+    let running = crate::build_kind::APP_VERSION;
     let who = match written_by {
         Some(version) => format!("Atelier {version}"),
         None => "A newer version of Atelier".to_string(),
@@ -281,7 +281,7 @@ mod tests {
     fn the_explanation_names_both_versions_and_says_nothing_changed() {
         let text = explanation_text(Some("0.3.0"));
         assert!(text.starts_with("Atelier 0.3.0 updated it"));
-        assert!(text.contains(env!("CARGO_PKG_VERSION")));
+        assert!(text.contains(crate::build_kind::APP_VERSION));
         assert!(text.contains("Nothing was changed."));
         assert!(explanation_text(None).starts_with("A newer version of Atelier"));
     }

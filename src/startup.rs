@@ -5,20 +5,21 @@
 //!   `~/Library/Application Support/Atelier/workspaces/<id>/` on macOS. The
 //!   first launch creates it with the welcome pages; the next ones open it
 //!   again, with everything written since. Only an official build uses
-//!   that folder; every other build uses "Atelier Dev" (`OFFICIAL_BUILD`).
+//!   that folder (and a local release candidate); every other build uses
+//!   "Atelier Dev" (`build_kind`).
 //! - `--workspace <folder>`: the workspace in that folder (created if
 //!   needed). Useful to try things without touching one's real notes.
 //! - `--stress`, `--bench <n>` and `--stress-databases [n]` (see
 //!   `stress_databases`): generated workspaces, in memory only, so they
 //!   never mix with real notes.
-//! - `--simulate-update` and `--simulate-failed-update` (builds that
-//!   aren't official only): the workspace opens as if a newer version
+//! - `--simulate-update` and `--simulate-failed-update` (development
+//!   builds only): the workspace opens as if a newer version
 //!   were making it ready, to see the short screen, then the card of an
 //!   update (or the failure screen). Nothing is changed on disk.
-//! - `--simulate-newer-workspace` (builds that aren't official only): the
+//! - `--simulate-newer-workspace` (development builds only): the
 //!   screen of a workspace a newer Atelier updated; "Restore" opens the
 //!   workspace as it is. Nothing is changed on disk.
-//! - `--simulate-read-only-workspace` (builds that aren't official only):
+//! - `--simulate-read-only-workspace` (development builds only):
 //!   the workspace opens read-only, as when a newer Atelier updated it in
 //!   a way this version can still read (ADR 0039). Nothing is written.
 //!
@@ -38,6 +39,7 @@ use atelier_core::{
     open_workspace_folder,
 };
 
+use crate::build_kind::BUILD_KIND;
 use crate::sample;
 use crate::stress_databases::StressDatabases;
 
@@ -128,7 +130,9 @@ pub fn open_from_args() -> Startup {
     };
     let startup = open_folder(&folder, vault);
     match (startup, simulation) {
-        (Startup::Ready(workspace, start_page), Some(simulation)) if !OFFICIAL_BUILD => {
+        (Startup::Ready(workspace, start_page), Some(simulation))
+            if !BUILD_KIND.is_installed_app() =>
+        {
             match simulation {
                 Simulation::Update(update) => {
                     Startup::SimulatedUpdate(workspace, start_page, update)
@@ -274,37 +278,43 @@ fn default_workspace_folder() -> Result<PathBuf, String> {
     Ok(workspaces.join(DocumentId::new().0.to_string()))
 }
 
-/// Whether this is an official build: one made by the release workflow
-/// (`.github/workflows/release.yml`), which sets `ATELIER_OFFICIAL_BUILD`
-/// when it compiles the app. Every other build (`cargo run`,
-/// `scripts/run.sh`, a disk image made on a laptop, the tests) is not, and
-/// keeps its data in a folder of its own, so it can never change the
-/// workspace of the installed app (ADR 0039 in the docs repository).
-pub(crate) const OFFICIAL_BUILD: bool = option_env!("ATELIER_OFFICIAL_BUILD").is_some();
-
 /// Where this build keeps its data (workspaces, backups, preferences): the
-/// folder each OS expects, named "Atelier" for an official build and
-/// "Atelier Dev" for every other one.
+/// folder each OS expects, named "Atelier" for the installed app (an
+/// official build or a local release candidate) and "Atelier Dev" for a
+/// development build, so that one can never change the installed app's
+/// workspace (ADRs 0039 and 0043 in the docs repository).
 pub(crate) fn app_data_folder() -> Result<PathBuf, String> {
-    data_folder(OFFICIAL_BUILD, |name| {
+    data_folder(BUILD_KIND.is_installed_app(), |name| {
         std::env::var_os(name).map(PathBuf::from)
     })
 }
 
-/// The data folder of an official build or not, read from `environment`
-/// (the process's variables, or fake ones in the tests).
+/// The data folder of the installed app or of a development build, read
+/// from `environment` (the process's variables, or fake ones in the tests).
 fn data_folder(
-    official: bool,
+    installed_app: bool,
     environment: impl Fn(&str) -> Option<PathBuf>,
 ) -> Result<PathBuf, String> {
     let folder = if cfg!(target_os = "macos") {
-        let name = if official { "Atelier" } else { "Atelier Dev" };
+        let name = if installed_app {
+            "Atelier"
+        } else {
+            "Atelier Dev"
+        };
         environment("HOME").map(|home| home.join("Library/Application Support").join(name))
     } else if cfg!(target_os = "windows") {
-        let name = if official { "Atelier" } else { "Atelier Dev" };
+        let name = if installed_app {
+            "Atelier"
+        } else {
+            "Atelier Dev"
+        };
         environment("APPDATA").map(|app_data| app_data.join(name))
     } else {
-        let name = if official { "atelier" } else { "atelier-dev" };
+        let name = if installed_app {
+            "atelier"
+        } else {
+            "atelier-dev"
+        };
         environment("XDG_DATA_HOME")
             .or_else(|| environment("HOME").map(|home| home.join(".local/share")))
             .map(|data| data.join(name))
@@ -322,13 +332,7 @@ mod tests {
     }
 
     #[test]
-    fn the_tests_are_not_an_official_build() {
-        // Guards the real data folder: `cargo test` must never write there.
-        const { assert!(!OFFICIAL_BUILD) };
-    }
-
-    #[test]
-    fn a_build_that_is_not_official_keeps_its_data_apart() {
+    fn a_development_build_keeps_its_data_apart() {
         let folder = data_folder(false, home_only).unwrap();
         let name = folder.file_name().unwrap().to_string_lossy().into_owned();
         assert!(
@@ -343,7 +347,7 @@ mod tests {
     }
 
     #[test]
-    fn an_official_build_uses_the_atelier_folder() {
+    fn the_installed_app_uses_the_atelier_folder() {
         let folder = data_folder(true, home_only).unwrap();
         let name = folder.file_name().unwrap().to_string_lossy().into_owned();
         assert!(

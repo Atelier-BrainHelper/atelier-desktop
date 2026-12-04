@@ -51,7 +51,7 @@ impl Editor {
     /// from `previous_version` to this one, with a link to what's new
     /// (`main` asks `last_version` once, then tells the window it opens).
     pub fn announce_update(&mut self, previous_version: &str, cx: &mut Context<Self>) {
-        let running = env!("CARGO_PKG_VERSION");
+        let running = crate::build_kind::APP_VERSION;
         self.show_notification_card(
             "Atelier was updated",
             versions_text(previous_version, running),
@@ -314,9 +314,9 @@ mod tests {
         click("notification-card-button", cx);
         assert_eq!(
             cx.opened_url(),
-            Some(crate::last_version::release_notes_address(env!(
-                "CARGO_PKG_VERSION"
-            )))
+            Some(crate::last_version::release_notes_address(
+                crate::build_kind::APP_VERSION
+            ))
         );
         assert!(
             !is_drawn("notification-card", cx),

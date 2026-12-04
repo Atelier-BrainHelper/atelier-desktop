@@ -1,15 +1,15 @@
 //! The updater (ADR 0038 in the docs repository): checks for a newer
 //! version, downloads it, checks it, and installs it when the app quits.
 //!
-//! - [`feed`]: the signed list of the newest version, per channel;
+//! - [`feed`]: the signed list of the newest official release;
 //! - [`signature`]: the minisign signatures and the keys the app trusts;
 //! - [`install`]: the update put in place of the app when it quits;
 //! - [`check`]: the work itself, blocking, without any interface;
 //! - [`Updater`]: the app-wide object that schedules that work on
 //!   background threads and keeps its state for Settings.
 //!
-//! It runs only in official builds (`startup::OFFICIAL_BUILD`, ADR 0039),
-//! or in a development build given `--update-feed <address>` (feeds served
+//! It runs only in the installed app, an official build or a local release
+//! candidate (`build_kind`, ADRs 0039 and 0043), or in a development build given `--update-feed <address>` (feeds served
 //! on this computer, signed by the test key). Views only read its state
 //! and ask it to act; they never touch the network themselves.
 
@@ -26,11 +26,12 @@ use std::time::Duration;
 use gpui::{App, AppContext, Context, Entity, Global, Task};
 
 use check::{FeedSource, UpdateError};
-use feed::{AvailableUpdate, Channel};
+use feed::AvailableUpdate;
 use install::{CannotUpdateHere, InstallTarget, StagedUpdate};
 
+use crate::build_kind::{APP_VERSION, BUILD_KIND};
 use crate::preferences::{DevicePreferences, PreferencesFile};
-use crate::startup::{OFFICIAL_BUILD, app_data_folder};
+use crate::startup::app_data_folder;
 
 /// How long after launch the first check waits: the app's own start
 /// comes first.
@@ -107,7 +108,7 @@ impl UpdaterSetup {
         let arguments: Vec<String> = std::env::args().collect();
         let source = if let Some(manager) = UPDATED_BY {
             Err(format!("Atelier is updated by {manager}."))
-        } else if OFFICIAL_BUILD {
+        } else if BUILD_KIND.is_installed_app() {
             Ok(FeedSource::official())
         } else if let Some(address) = update_feed_option(&arguments) {
             log::info!("updates: reading the test feeds at {address}");
@@ -126,17 +127,17 @@ impl UpdaterSetup {
             preferences_file: data_folder
                 .map(|_| PreferencesFile::in_app_data_folder())
                 .and_then(Result::ok),
-            running_version: env!("CARGO_PKG_VERSION").to_string(),
+            running_version: APP_VERSION.to_string(),
             running_format: atelier_core::SCHEMA_VERSION,
             platform: feed::this_platform(),
         }
     }
 }
 
-/// The address after `--update-feed`, accepted only by builds that aren't
-/// official: the test key it trusts signs anything anyone wants.
+/// The address after `--update-feed`, accepted only by development builds:
+/// the test key it trusts signs anything anyone wants.
 fn update_feed_option(arguments: &[String]) -> Option<String> {
-    if OFFICIAL_BUILD {
+    if BUILD_KIND.is_installed_app() {
         return None;
     }
     let position = arguments
@@ -157,7 +158,6 @@ pub struct Updater {
     running_format: u32,
     platform: String,
     automatic: bool,
-    channel: Channel,
     /// The update prepared next to the app, installed when it quits.
     staged: Option<StagedUpdate>,
     /// Whether the window was told that the prepared update is ready
@@ -212,7 +212,6 @@ impl Updater {
             running_format: setup.running_format,
             platform: setup.platform,
             automatic: preferences.automatic_updates,
-            channel: preferences.update_channel,
             staged: None,
             announced_ready: false,
             received: Arc::new(AtomicU64::new(0)),
@@ -256,11 +255,6 @@ impl Updater {
     /// Whether "Update automatically" is on.
     pub fn automatic(&self) -> bool {
         self.automatic
-    }
-
-    /// The channel followed.
-    pub fn channel(&self) -> Channel {
-        self.channel
     }
 
     /// The update that just became ready, the first time it is asked
@@ -312,7 +306,6 @@ impl Updater {
         }
         self.state = UpdaterState::Checking;
         cx.notify();
-        let channel = self.channel;
         let running_version = self.running_version.clone();
         let running_format = self.running_format;
         let platform = self.platform.clone();
@@ -320,13 +313,7 @@ impl Updater {
             let found = cx
                 .background_executor()
                 .spawn(async move {
-                    check::find_update(
-                        &source,
-                        channel,
-                        &running_version,
-                        running_format,
-                        &platform,
-                    )
+                    check::find_update(&source, &running_version, running_format, &platform)
                 })
                 .await;
             let _ = updater.update(cx, |updater, cx| updater.found(found, user_asked, cx));
@@ -465,34 +452,12 @@ impl Updater {
         cx.notify();
     }
 
-    /// Follows `channel` from now on, keeps the choice, and checks again
-    /// when updates are automatic.
-    pub fn set_channel(&mut self, channel: Channel, cx: &mut Context<Self>) {
-        if channel == self.channel {
-            return;
-        }
-        self.channel = channel;
-        self.save_preferences();
-        if !self.is_busy() && self.staged.is_none() {
-            self.state = if self.source.is_some() {
-                UpdaterState::Idle
-            } else {
-                self.state.clone()
-            };
-            if self.automatic {
-                self.check(false, cx);
-            }
-        }
-        cx.notify();
-    }
-
     fn save_preferences(&self) {
         let Some(file) = &self.preferences_file else {
             return;
         };
         let preferences = DevicePreferences {
             automatic_updates: self.automatic,
-            update_channel: self.channel,
             ..file.load()
         };
         if let Err(error) = file.save(preferences) {
@@ -721,7 +686,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_choices_are_kept(cx: &mut TestAppContext) {
+    fn the_choice_is_kept(cx: &mut TestAppContext) {
         let server = serve();
         let folder = tempfile::tempdir().unwrap();
         let setup = setup(&server, folder.path(), "0.2.0");
@@ -729,10 +694,7 @@ mod tests {
         let updater = cx.update(|cx| Updater::start(setup, cx));
         updater.update(cx, |updater, cx| {
             updater.set_automatic(false, cx);
-            updater.set_channel(Channel::ReleaseCandidates, cx);
         });
-        let kept = file.load();
-        assert!(!kept.automatic_updates);
-        assert_eq!(kept.update_channel, Channel::ReleaseCandidates);
+        assert!(!file.load().automatic_updates);
     }
 }

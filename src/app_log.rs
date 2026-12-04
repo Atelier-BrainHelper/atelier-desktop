@@ -45,11 +45,11 @@ static LOG_PATH: OnceLock<PathBuf> = OnceLock::new();
 static CRASHED_LAST_TIME: AtomicBool = AtomicBool::new(false);
 
 /// The folder of the log on this system, `None` without a home folder.
-/// Like the data folder, a build that isn't official logs apart ("Atelier
-/// Dev"), so its crashes never make the installed app say it crashed.
+/// Like the data folder, a development build logs apart ("Atelier Dev"),
+/// so its crashes never make the installed app say it crashed.
 pub fn log_folder() -> Option<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    let official = crate::startup::OFFICIAL_BUILD;
+    let official = crate::build_kind::BUILD_KIND.is_installed_app();
     if cfg!(target_os = "macos") {
         let name = if official { "Atelier" } else { "Atelier Dev" };
         return home.map(|home| home.join("Library/Logs").join(name));

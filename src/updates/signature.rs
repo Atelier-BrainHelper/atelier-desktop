@@ -4,8 +4,8 @@
 //! A signature covers the file **and** its trusted comment, which says
 //! what the file is ("atelier feed stable", "atelier 0.2.0
 //! macos-aarch64"). Checking the comment too means a correctly signed file
-//! can't be passed off as another one: the candidates' feed as the stable
-//! one, or an older update as the newest.
+//! can't be passed off as another one: the candidates' feed of older
+//! versions as the stable one, or an older update as the newest.
 
 use std::fmt;
 use std::fs::File;

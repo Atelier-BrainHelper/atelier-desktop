@@ -1,6 +1,5 @@
 //! The "Updates" section of Settings (ADR 0038): what the updater is
-//! doing, "Update automatically", the channel, "Check now", "Restart to
-//! update", and the download page when this copy can't update itself.
+//! doing, "Update automatically", "Check now", "Restart to update", and the download page when this copy can't update itself.
 //!
 //! The section only reads the [`Updater`]'s state and asks it to act: it
 //! never touches the network.
@@ -11,7 +10,6 @@ use super::Editor;
 use super::settings::settings_button;
 use crate::last_version::LATEST_RELEASE_ADDRESS;
 use crate::theme;
-use crate::updates::feed::Channel;
 use crate::updates::{Updater, UpdaterState};
 
 impl Editor {
@@ -19,16 +17,15 @@ impl Editor {
     /// UI tests).
     pub(super) fn render_updates_rows(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let updater: Entity<Updater> = Updater::global(cx)?;
-        let (state, automatic, channel, is_on) = {
+        let (state, automatic, is_on) = {
             let updater = updater.read(cx);
             (
                 updater.state().clone(),
                 updater.automatic(),
-                updater.channel(),
                 updater.is_on(),
             )
         };
-        let status = update_status_lines(&state, env!("CARGO_PKG_VERSION"), automatic, channel);
+        let status = update_status_lines(&state, crate::build_kind::APP_VERSION, automatic);
         let mut section = div()
             .id("settings-updates")
             .debug_selector(|| "settings-updates".to_string())
@@ -93,27 +90,8 @@ impl Editor {
             [("On", true), ("Off", false)],
             automatic,
             "settings-update-automatic",
-            {
-                let updater = updater.clone();
-                move |automatic, cx: &mut gpui::App| {
-                    updater.update(cx, |updater, cx| updater.set_automatic(automatic, cx));
-                }
-            },
-        ));
-        section = section.child(choice_row(
-            "Channel",
-            "Release candidates come before each release, for testing",
-            [
-                (Channel::Stable.label(), Channel::Stable),
-                (
-                    Channel::ReleaseCandidates.label(),
-                    Channel::ReleaseCandidates,
-                ),
-            ],
-            channel,
-            "settings-update-channel",
-            move |channel, cx: &mut gpui::App| {
-                updater.update(cx, |updater, cx| updater.set_channel(channel, cx));
+            move |automatic, cx: &mut gpui::App| {
+                updater.update(cx, |updater, cx| updater.set_automatic(automatic, cx));
             },
         ));
         Some(section)
@@ -168,12 +146,7 @@ fn choice_row<Value: Copy + PartialEq + 'static>(
 
 /// The lines saying what the updater does or knows, for the version
 /// `running`.
-fn update_status_lines(
-    state: &UpdaterState,
-    running: &str,
-    automatic: bool,
-    channel: Channel,
-) -> Vec<String> {
+fn update_status_lines(state: &UpdaterState, running: &str, automatic: bool) -> Vec<String> {
     let mut lines = match state {
         UpdaterState::Off(reason) => vec![reason.clone()],
         UpdaterState::Idle if automatic => {
@@ -209,12 +182,13 @@ fn update_status_lines(
         }
         UpdaterState::Failed(message) => vec![message.clone()],
     };
-    // Going back to Stable from a candidate never installs an older
-    // version: say how long this one stays.
-    if channel == Channel::Stable && running.contains('-') && !matches!(state, UpdaterState::Off(_))
+    // A release candidate (ADR 0043) is replaced by the official release
+    // it leads to, never by an older one: say how long it stays.
+    if let Some((release, _)) = running.split_once('-')
+        && !matches!(state, UpdaterState::Off(_))
     {
         lines.push(format!(
-            "You keep Atelier {running} until a newer stable release comes out."
+            "You keep Atelier {running} until {release} or newer comes out."
         ));
     }
     lines
@@ -240,7 +214,7 @@ mod tests {
 
     #[test]
     fn a_ready_update_says_when_it_installs() {
-        let lines = update_status_lines(&ready(false), "0.1.0", true, Channel::Stable);
+        let lines = update_status_lines(&ready(false), "0.1.0", true);
         assert_eq!(
             lines,
             ["Atelier 0.2.0 is ready. It is installed when you quit."]
@@ -249,7 +223,7 @@ mod tests {
 
     #[test]
     fn an_update_that_readies_the_workspace_says_so_before_installing() {
-        let lines = update_status_lines(&ready(true), "0.1.0", true, Channel::Stable);
+        let lines = update_status_lines(&ready(true), "0.1.0", true);
         assert_eq!(lines.len(), 2);
         assert!(lines[1].contains("older versions of Atelier"));
     }
@@ -262,7 +236,7 @@ mod tests {
             size: 100,
         };
         assert_eq!(
-            update_status_lines(&state, "0.1.0", true, Channel::Stable),
+            update_status_lines(&state, "0.1.0", true),
             ["Downloading Atelier 0.2.0… 25%"]
         );
         let empty = UpdaterState::Downloading {
@@ -271,7 +245,7 @@ mod tests {
             size: 0,
         };
         assert_eq!(
-            update_status_lines(&empty, "0.1.0", true, Channel::Stable),
+            update_status_lines(&empty, "0.1.0", true),
             ["Downloading Atelier 0.2.0… 0%"]
         );
     }
@@ -283,7 +257,7 @@ mod tests {
             reason: CannotUpdateHere::Translocated,
         };
         assert_eq!(
-            update_status_lines(&state, "0.1.0", true, Channel::Stable),
+            update_status_lines(&state, "0.1.0", true),
             [
                 "Atelier 0.2.0 is available. Move Atelier to your Applications folder, then open it again."
             ]
@@ -291,23 +265,19 @@ mod tests {
     }
 
     #[test]
-    fn a_candidate_on_the_stable_channel_says_it_stays() {
-        let lines =
-            update_status_lines(&UpdaterState::UpToDate, "0.2.0-rc.3", true, Channel::Stable);
+    fn a_release_candidate_says_until_when_it_stays() {
+        let lines = update_status_lines(&UpdaterState::UpToDate, "0.2.0-rc.3", true);
         assert_eq!(
             lines,
             [
                 "Atelier 0.2.0-rc.3 is up to date.",
-                "You keep Atelier 0.2.0-rc.3 until a newer stable release comes out."
+                "You keep Atelier 0.2.0-rc.3 until 0.2.0 or newer comes out."
             ]
         );
-        let candidates = update_status_lines(
-            &UpdaterState::UpToDate,
-            "0.2.0-rc.3",
-            true,
-            Channel::ReleaseCandidates,
+        assert_eq!(
+            update_status_lines(&UpdaterState::UpToDate, "0.2.0", true).len(),
+            1
         );
-        assert_eq!(candidates.len(), 1);
     }
 
     #[gpui::test]
@@ -340,7 +310,7 @@ mod tests {
     #[test]
     fn idle_says_whether_updates_are_automatic() {
         assert_eq!(
-            update_status_lines(&UpdaterState::Idle, "0.1.0", false, Channel::Stable),
+            update_status_lines(&UpdaterState::Idle, "0.1.0", false),
             ["Atelier doesn't check for updates by itself."]
         );
     }

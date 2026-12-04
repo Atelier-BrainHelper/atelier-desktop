@@ -12,8 +12,10 @@ test update). Official builds never trust it.
   by the real `minisign` tool (0.12) with a throwaway key whose secret was
   deleted, as "atelier 0.2.0 linux-x86_64": the release workflow's format.
 - `stable.json`, `candidates.json`: the same feed of version 0.2.0 (workspace
-  format 11), signed
-  for the Stable channel and for the Release candidates channel.
+  format 11), signed as "atelier feed stable" and as "atelier feed
+  candidates". There is one feed now (ADR 0043): the second one, the
+  candidates' feed of older versions, checks that a feed signed as another
+  one is refused.
 
 To make them again (the signatures change, the tests don't):
 

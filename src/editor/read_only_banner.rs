@@ -40,7 +40,8 @@ impl Editor {
             .last_upgrade
             .as_ref()
             .map(|upgrade| upgrade.by.as_str());
-        let message: SharedString = read_only_message(updated_by, env!("CARGO_PKG_VERSION")).into();
+        let message: SharedString =
+            read_only_message(updated_by, crate::build_kind::APP_VERSION).into();
         Some(
             div()
                 .debug_selector(|| "read-only-banner".to_string())

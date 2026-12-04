@@ -21,9 +21,10 @@
 #
 #   scripts/bundle-macos.sh [label]
 #
-# `label` only names the .dmg file (default: the version in Cargo.toml), for
-# example `0.0.1-alpha`. The version inside the app always comes from
-# Cargo.toml.
+# `label` only names the .dmg file (default: the app's version). The version
+# inside the app comes from Cargo.toml, or from `ATELIER_CANDIDATE_VERSION`
+# for a local release candidate (`scripts/install-candidate.sh`, ADR 0043):
+# the same version the app says it is (`src/build_kind.rs`).
 
 # -e: stop on the first failing command. -u: error on undefined variables.
 # -o pipefail: a pipeline fails if any command in it fails.
@@ -41,6 +42,7 @@ step() { printf '\n\033[1m==> %s\033[0m\n' "$1"; }
 
 # The first `version = "…"` line of Cargo.toml is the package's version.
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+version="${ATELIER_CANDIDATE_VERSION:-${version}}"
 label="${1:-${version}}"
 arch="$(uname -m)" # arm64 (Apple Silicon) or x86_64 (Intel)
 
