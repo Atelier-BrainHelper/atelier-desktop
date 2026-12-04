@@ -233,7 +233,7 @@ impl Default for NetworkClient {
 /// The user agent sent with every request: the app and its version,
 /// nothing that identifies the user or the device.
 pub fn user_agent() -> String {
-    format!("Atelier/{}", env!("CARGO_PKG_VERSION"))
+    format!("Atelier/{}", crate::build_kind::APP_VERSION)
 }
 
 #[cfg(test)]
@@ -245,7 +245,7 @@ mod tests {
     fn the_user_agent_names_only_the_app_and_its_version() {
         assert_eq!(
             user_agent(),
-            format!("Atelier/{}", env!("CARGO_PKG_VERSION"))
+            format!("Atelier/{}", crate::build_kind::APP_VERSION)
         );
     }
 

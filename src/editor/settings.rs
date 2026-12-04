@@ -18,6 +18,7 @@ use gpui::{
 use super::Editor;
 use super::sidebar::sidebar_icon;
 use super::text_field::TextField;
+use crate::build_kind::BuildKind;
 use crate::preferences::{DevicePreferences, PreferencesFile};
 use crate::theme::{self, PaperColor};
 use crate::window_frame::WindowButtonsSide;
@@ -272,8 +273,8 @@ impl Editor {
     /// created it or last updated it, when and from which.
     fn render_about_row(&self) -> impl IntoElement {
         let (app_line, workspace_lines) = about_lines(
-            env!("CARGO_PKG_VERSION"),
-            crate::startup::OFFICIAL_BUILD,
+            crate::build_kind::APP_VERSION,
+            crate::build_kind::BUILD_KIND,
             self.workspace.versions(),
         );
         div()
@@ -571,17 +572,17 @@ impl Editor {
 
 /// A small button of the Settings panel.
 /// The lines of the "About" section: "Atelier 0.2.0" (and whether this is
-/// a development build), then the workspace's format and where it comes
+/// a release candidate or a development build), then the workspace's format and where it comes
 /// from. The user's word for a new format is "updated".
 fn about_lines(
     app_version: &str,
-    official_build: bool,
+    build_kind: BuildKind,
     versions: &WorkspaceVersions,
 ) -> (String, Vec<String>) {
-    let app_line = if official_build {
-        format!("Atelier {app_version}")
-    } else {
-        format!("Atelier {app_version} · development build")
+    let app_line = match build_kind {
+        BuildKind::Official => format!("Atelier {app_version}"),
+        BuildKind::ReleaseCandidate => format!("Atelier {app_version} · release candidate"),
+        BuildKind::Development => format!("Atelier {app_version} · development build"),
     };
     let mut workspace_lines = vec![format!("Workspace format {}", versions.format)];
     if let Some(upgrade) = &versions.last_upgrade {
@@ -646,7 +647,7 @@ mod tests {
                 at: None,
             }),
         };
-        let (app_line, workspace_lines) = about_lines("0.2.0", true, &versions);
+        let (app_line, workspace_lines) = about_lines("0.2.0", BuildKind::Official, &versions);
         assert_eq!(app_line, "Atelier 0.2.0");
         assert_eq!(
             workspace_lines,
@@ -660,14 +661,27 @@ mod tests {
 
     #[test]
     fn about_tells_a_development_build_and_a_workspace_without_history() {
-        let (app_line, workspace_lines) =
-            about_lines("0.2.0", false, &atelier_core::WorkspaceVersions::default());
+        let (app_line, workspace_lines) = about_lines(
+            "0.2.0",
+            BuildKind::Development,
+            &atelier_core::WorkspaceVersions::default(),
+        );
         assert_eq!(app_line, "Atelier 0.2.0 · development build");
         assert_eq!(workspace_lines.len(), 1, "only its format");
         for line in workspace_lines.iter().chain([&app_line]) {
             let lowercase = line.to_lowercase();
             assert!(!lowercase.contains("upgrade") && !lowercase.contains("layout"));
         }
+    }
+
+    #[test]
+    fn about_shows_a_release_candidate_with_its_full_version() {
+        let (app_line, _) = about_lines(
+            "0.0.5-rc.1",
+            BuildKind::ReleaseCandidate,
+            &atelier_core::WorkspaceVersions::default(),
+        );
+        assert_eq!(app_line, "Atelier 0.0.5-rc.1 · release candidate");
     }
 
     #[gpui::test]

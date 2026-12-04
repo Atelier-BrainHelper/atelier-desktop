@@ -8,8 +8,8 @@
 //! - [`Updater`]: the app-wide object that schedules that work on
 //!   background threads and keeps its state for Settings.
 //!
-//! It runs only in official builds (`startup::OFFICIAL_BUILD`, ADR 0039),
-//! or in a development build given `--update-feed <address>` (feeds served
+//! It runs only in the installed app, an official build or a local release
+//! candidate (`build_kind`, ADRs 0039 and 0043), or in a development build given `--update-feed <address>` (feeds served
 //! on this computer, signed by the test key). Views only read its state
 //! and ask it to act; they never touch the network themselves.
 
@@ -29,8 +29,9 @@ use check::{FeedSource, UpdateError};
 use feed::{AvailableUpdate, Channel};
 use install::{CannotUpdateHere, InstallTarget, StagedUpdate};
 
+use crate::build_kind::{APP_VERSION, BUILD_KIND};
 use crate::preferences::{DevicePreferences, PreferencesFile};
-use crate::startup::{OFFICIAL_BUILD, app_data_folder};
+use crate::startup::app_data_folder;
 
 /// How long after launch the first check waits: the app's own start
 /// comes first.
@@ -107,7 +108,7 @@ impl UpdaterSetup {
         let arguments: Vec<String> = std::env::args().collect();
         let source = if let Some(manager) = UPDATED_BY {
             Err(format!("Atelier is updated by {manager}."))
-        } else if OFFICIAL_BUILD {
+        } else if BUILD_KIND.is_installed_app() {
             Ok(FeedSource::official())
         } else if let Some(address) = update_feed_option(&arguments) {
             log::info!("updates: reading the test feeds at {address}");
@@ -126,17 +127,17 @@ impl UpdaterSetup {
             preferences_file: data_folder
                 .map(|_| PreferencesFile::in_app_data_folder())
                 .and_then(Result::ok),
-            running_version: env!("CARGO_PKG_VERSION").to_string(),
+            running_version: APP_VERSION.to_string(),
             running_format: atelier_core::SCHEMA_VERSION,
             platform: feed::this_platform(),
         }
     }
 }
 
-/// The address after `--update-feed`, accepted only by builds that aren't
-/// official: the test key it trusts signs anything anyone wants.
+/// The address after `--update-feed`, accepted only by development builds:
+/// the test key it trusts signs anything anyone wants.
 fn update_feed_option(arguments: &[String]) -> Option<String> {
-    if OFFICIAL_BUILD {
+    if BUILD_KIND.is_installed_app() {
         return None;
     }
     let position = arguments

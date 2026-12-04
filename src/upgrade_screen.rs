@@ -226,7 +226,7 @@ fn upgrade(pending: PendingUpgrade) -> Result<UpgradedWorkspace, Box<FailedUpgra
 fn running_title() -> String {
     format!(
         "Getting your workspace ready for Atelier {}…",
-        env!("CARGO_PKG_VERSION")
+        crate::build_kind::APP_VERSION
     )
 }
 
@@ -388,7 +388,7 @@ mod tests {
 
     #[test]
     fn the_short_screen_names_this_version_of_atelier() {
-        assert!(running_title().contains(env!("CARGO_PKG_VERSION")));
+        assert!(running_title().contains(crate::build_kind::APP_VERSION));
     }
 
     #[test]

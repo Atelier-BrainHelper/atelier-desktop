@@ -28,7 +28,8 @@ impl Editor {
                 updater.is_on(),
             )
         };
-        let status = update_status_lines(&state, env!("CARGO_PKG_VERSION"), automatic, channel);
+        let status =
+            update_status_lines(&state, crate::build_kind::APP_VERSION, automatic, channel);
         let mut section = div()
             .id("settings-updates")
             .debug_selector(|| "settings-updates".to_string())

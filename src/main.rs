@@ -8,6 +8,7 @@
 //! - [`navigation`]: back and forward between pages;
 //! - [`network`]: the app's only HTTP client;
 //! - [`theme`]: colors and typography (design tokens);
+//! - [`build_kind`]: official, release candidate or development build;
 //! - [`startup`]: which workspace opens at launch, and where it is saved;
 //! - [`key_screens`]: the recovery phrase to keep, or to type;
 //! - [`last_version`]: which version last ran here, to tell about an update;
@@ -25,6 +26,7 @@
 
 mod app_log;
 mod assets;
+mod build_kind;
 mod commands;
 mod editor;
 mod fonts;
@@ -74,7 +76,7 @@ fn main() {
         }
         None => eprintln!("no home folder: the log is only written to the terminal"),
     }
-    log::info!("Atelier {} starts", env!("CARGO_PKG_VERSION"));
+    log::info!("Atelier {} starts", crate::build_kind::APP_VERSION);
     let startup = startup::open_from_args();
 
     // Everything below runs once the app has launched. The program ends when
@@ -249,7 +251,7 @@ fn open_editor_window_after_update(
 /// updated since (read once: the next launch says nothing).
 fn updated_from() -> Option<String> {
     let file = last_version::LastVersionFile::in_app_data_folder().ok()?;
-    file.record_launch(env!("CARGO_PKG_VERSION"))
+    file.record_launch(crate::build_kind::APP_VERSION)
 }
 
 /// Opens a small window (the recovery phrase screens, messages) with the

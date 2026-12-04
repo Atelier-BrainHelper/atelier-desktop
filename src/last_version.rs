@@ -218,7 +218,7 @@ mod tests {
 
     #[test]
     fn this_build_has_a_version() {
-        assert!(ReleaseVersion::parse(env!("CARGO_PKG_VERSION")).is_some());
+        assert!(ReleaseVersion::parse(crate::build_kind::APP_VERSION).is_some());
     }
 
     #[test]
