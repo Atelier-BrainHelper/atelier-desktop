@@ -10,3 +10,23 @@
 # Run `cargo report future-incompatibilities` to see the details, and remove
 # this setting when GPUI updates them.
 frequency = "never"
+
+[alias]
+# Short names for the ways we run the app, so `cargo <Tab>` offers them
+# (with zsh's completion for cargo, which reads `cargo --list`). Every option
+# is explained in the README's "Options" table. Extra words go to the app:
+# `cargo bench-page 50000`, `cargo stress-db --open gallery`.
+
+# A throwaway workspace with its key in a plain file: never your real notes.
+try = "run -- --workspace /tmp/atelier-try --insecure-dev-keys"
+typing-test = "run --release -- --workspace /tmp/atelier-try --insecure-dev-keys --typing-test --timings"
+
+# Generated workspaces in memory, nothing saved, in a release build.
+bench-page = "run --release -- --bench"
+stress = "run --release -- --stress"
+stress-db = "run --release -- --stress-databases"
+
+# The screens around an update, changing nothing.
+sim-update = "run -- --simulate-update"
+sim-failed-update = "run -- --simulate-failed-update"
+sim-newer = "run -- --simulate-newer-workspace"

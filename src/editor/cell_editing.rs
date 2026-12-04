@@ -21,7 +21,7 @@ use atelier_core::{
     CalendarDate, DocumentId, EditKind, OptionColor, Property, PropertyId, PropertyType,
     PropertyValue, SelectOptionId,
 };
-use gpui::{AnyElement, ClipboardItem, Context, CursorStyle, Div, div, prelude::*, px};
+use gpui::{AnyElement, ClipboardItem, Context, CursorStyle, Div, Window, div, prelude::*, px};
 
 use super::Editor;
 use super::table::option_pill;
@@ -258,9 +258,9 @@ impl Editor {
     }
 
     /// Enter in a field.
-    pub(super) fn field_enter(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn field_enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.page_palette.is_some() {
-            return self.choose_in_page_palette(None, cx);
+            return self.choose_in_page_palette(None, window, cx);
         }
         if self.finish_renaming_workspace(cx) {
             return;
@@ -490,7 +490,7 @@ impl Editor {
         property: PropertyId,
         cx: &mut Context<Self>,
     ) {
-        if self.is_editing(row, property) {
+        if self.is_editing(row, property) || self.is_read_only() {
             return;
         }
         self.close_fields(cx);

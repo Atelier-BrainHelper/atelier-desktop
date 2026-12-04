@@ -164,8 +164,9 @@ impl Editor {
         event: &MouseDownEvent,
         cx: &mut Context<Self>,
     ) {
-        // A sorted view decides the order (its handles are hidden anyway).
-        if self.view_is_sorted(owner) {
+        // A sorted view decides the order (its handles are hidden anyway),
+        // and a read-only workspace keeps it.
+        if self.view_is_sorted(owner) || self.is_read_only() {
             return;
         }
         self.close_fields(cx);
@@ -202,6 +203,7 @@ impl Editor {
             drag.moved = true;
         }
         if drag.moved {
+            crate::haptics::tick_on_new_drop_target(&drag.gap, &gap, cx);
             drag.gap = gap;
         }
         cx.notify();
@@ -315,6 +317,7 @@ mod tests {
 
     use super::*;
     use crate::editor::test_support::{click, is_drawn, open_editor_on};
+    use crate::haptics::{HapticFeedback, HapticRecorder};
 
     /// A "Books" database with four rows, and their ids.
     fn books() -> (Workspace, DocumentId, Vec<DocumentId>) {
@@ -407,6 +410,18 @@ mod tests {
         );
         cx.simulate_keystrokes("secondary-z");
         assert_eq!(row_order(&editor, books, cx), rows);
+    }
+
+    #[gpui::test]
+    fn the_trackpad_ticks_when_a_dragged_row_reaches_a_gap(cx: &mut TestAppContext) {
+        let haptics = HapticRecorder::install(cx);
+        let (workspace, books, _) = books();
+        let (_, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        let below_sapiens = cx.debug_bounds("row-box-2").unwrap().bottom() + px(2.);
+        drag_handle("row-handle-0", below_sapiens, cx);
+        let played = haptics.played();
+        assert!(!played.is_empty());
+        assert!(played.iter().all(|tick| *tick == HapticFeedback::Alignment));
     }
 
     #[gpui::test]

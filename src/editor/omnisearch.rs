@@ -8,6 +8,10 @@
 //! "db", Tab, Tab searches the rows of the first database. Backspace in the
 //! empty field removes the chip.
 //!
+//! "cmd" (or "command", or ">"), then Tab, lists the app's commands
+//! instead of documents (the command registry, ADR 0033): choosing one
+//! runs it, as its shortcut would.
+//!
 //! The results are computed when the query or the filter changes, not on
 //! every frame: a search reads the database.
 
@@ -34,7 +38,21 @@ pub(super) struct Omnisearch {
     pub(super) filter: SearchFilter,
     /// The results of the current query and filter, best first.
     pub(super) results: Vec<SearchResult>,
+    /// Whether the palette lists commands instead of documents (the
+    /// "Commands" chip).
+    pub(super) lists_commands: bool,
 }
+
+/// Whether `typed` is the keyword that, with Tab, lists the commands.
+fn is_commands_keyword(typed: &str) -> bool {
+    matches!(
+        typed.trim().to_lowercase().as_str(),
+        ">" | "cmd" | "command" | "commands"
+    )
+}
+
+/// The name of the commands' chip.
+const COMMANDS_FILTER_NAME: &str = "Commands";
 
 impl Omnisearch {
     /// The excerpt of `document` in the results, when its content matched.
@@ -61,9 +79,13 @@ fn filter_label(filter: SearchFilter, inside_title: &str) -> String {
     }
 }
 
-/// What the empty field says under a filter.
-pub(super) fn placeholder(filter: SearchFilter) -> &'static str {
-    match filter {
+/// What the empty field says under a filter, or while the palette lists
+/// commands.
+pub(super) fn placeholder(omnisearch: &Omnisearch) -> &'static str {
+    if omnisearch.lists_commands {
+        return "Search commands";
+    }
+    match omnisearch.filter {
         SearchFilter::Everything => "Search in workspace",
         SearchFilter::PagesFirst => "Search, pages first",
         SearchFilter::Databases => "Search database names",
@@ -90,6 +112,9 @@ impl Editor {
         if palette.purpose != PalettePurpose::Search {
             return;
         }
+        if palette.omnisearch.lists_commands {
+            return;
+        }
         let query = palette.search_field.text().to_string();
         let filter = palette.omnisearch.filter;
         let results = self
@@ -114,6 +139,13 @@ impl Editor {
         let Some(palette) = &self.page_palette else {
             return false;
         };
+        if omnisearch.lists_commands {
+            return true;
+        }
+        if is_commands_keyword(palette.search_field.text()) {
+            self.set_omnisearch_filter(SearchFilter::Everything, true, cx);
+            return true;
+        }
         let new_filter = SearchFilter::from_keyword(palette.search_field.text()).or_else(|| {
             omnisearch
                 .results
@@ -121,7 +153,7 @@ impl Editor {
                 .map(|result| SearchFilter::Inside(result.document))
         });
         if let Some(new_filter) = new_filter {
-            self.set_omnisearch_filter(new_filter, cx);
+            self.set_omnisearch_filter(new_filter, false, cx);
         }
         true
     }
@@ -137,17 +169,26 @@ impl Editor {
             .page_palette
             .as_ref()
             .is_some_and(|palette| palette.search_field.text().is_empty());
-        if omnisearch.filter == SearchFilter::Everything || !field_is_empty {
+        let has_filter = omnisearch.filter != SearchFilter::Everything || omnisearch.lists_commands;
+        if !has_filter || !field_is_empty {
             return false;
         }
-        self.set_omnisearch_filter(SearchFilter::Everything, cx);
+        self.set_omnisearch_filter(SearchFilter::Everything, false, cx);
         true
     }
 
-    /// Applies `filter`, empties the field and searches again.
-    fn set_omnisearch_filter(&mut self, filter: SearchFilter, cx: &mut Context<Self>) {
+    /// Applies `filter` (or lists the commands), empties the field and
+    /// searches again.
+    fn set_omnisearch_filter(
+        &mut self,
+        filter: SearchFilter,
+        lists_commands: bool,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(palette) = &mut self.page_palette {
             palette.omnisearch.filter = filter;
+            palette.omnisearch.lists_commands = lists_commands;
+            palette.omnisearch.results.clear();
             palette.search_field = TextField::new("");
             palette.highlighted_choice = 0;
         }
@@ -187,7 +228,8 @@ impl Editor {
     /// The chip of the current filter, at the start of the field, `None`
     /// without a filter.
     pub(super) fn render_omnisearch_chip(&self) -> Option<Div> {
-        let filter = self.omnisearch()?.filter;
+        let omnisearch = self.omnisearch()?;
+        let filter = omnisearch.filter;
         let inside_title = match filter {
             SearchFilter::Inside(document) => self
                 .workspace
@@ -195,7 +237,11 @@ impl Editor {
                 .map_or("", |info| info.title.as_str()),
             _ => "",
         };
-        let label = filter_label(filter, inside_title);
+        let label = if omnisearch.lists_commands {
+            COMMANDS_FILTER_NAME.to_string()
+        } else {
+            filter_label(filter, inside_title)
+        };
         if label.is_empty() {
             return None;
         }
@@ -220,9 +266,15 @@ impl Editor {
     /// The hint above the results when what is typed is a keyword: Tab
     /// turns it into a filter.
     pub(super) fn render_omnisearch_hint(&self) -> Option<AnyElement> {
-        self.omnisearch()?;
+        if self.omnisearch()?.lists_commands {
+            return None;
+        }
         let typed = self.page_palette.as_ref()?.search_field.text();
-        let filter = SearchFilter::from_keyword(typed)?;
+        let filter_name = if is_commands_keyword(typed) {
+            COMMANDS_FILTER_NAME.to_string()
+        } else {
+            filter_label(SearchFilter::from_keyword(typed)?, "")
+        };
         Some(
             div()
                 .debug_selector(|| "omnisearch-hint".to_string())
@@ -233,7 +285,7 @@ impl Editor {
                 .text_color(theme::menu_text_secondary())
                 .child(format!(
                     "Press Tab to search {}",
-                    filter_label(filter, "").to_lowercase()
+                    filter_name.to_lowercase()
                 ))
                 .into_any_element(),
         )
@@ -270,7 +322,7 @@ mod tests {
 
     use super::*;
     use crate::editor::page_palette::PaletteChoice;
-    use crate::editor::test_support::open_editor_on;
+    use crate::editor::test_support::{is_drawn, open_editor_on};
 
     /// A page "Today" (opened), a page "Trip notes" saying where to sleep,
     /// a database "Books" with the rows "Dune" and "Kyoto guide", a
@@ -341,6 +393,63 @@ mod tests {
                 .text()
                 .to_string()
         })
+    }
+
+    fn lists_commands(editor: &gpui::Entity<Editor>, cx: &mut VisualTestContext) -> bool {
+        editor.read_with(cx, |editor, _| {
+            editor
+                .omnisearch()
+                .is_some_and(|search| search.lists_commands)
+        })
+    }
+
+    #[gpui::test]
+    fn cmd_then_tab_lists_the_commands_and_enter_runs_one(cx: &mut TestAppContext) {
+        let sample = sample();
+        let (editor, cx) = open_editor_on(cx, sample.workspace, sample.today, Caret::new(1, 0));
+        cx.simulate_keystrokes("secondary-k");
+        cx.simulate_input("cmd");
+        assert!(is_drawn("omnisearch-hint", cx), "Tab is suggested");
+        cx.simulate_keystrokes("tab");
+        assert!(lists_commands(&editor, cx));
+        assert!(is_drawn("omnisearch-filter", cx), "the chip shows");
+        cx.simulate_input("turn head 2");
+        let choices = editor.read_with(cx, |editor, _| editor.page_palette_choices());
+        assert_eq!(choices.len(), 1);
+        assert!(matches!(choices[0], PaletteChoice::Command(_)));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, _| {
+            assert!(editor.page_palette.is_none());
+            assert_eq!(editor.page().blocks[1].kind, BlockKind::Heading2);
+        });
+    }
+
+    #[gpui::test]
+    fn backspace_in_the_empty_field_lists_documents_again(cx: &mut TestAppContext) {
+        let sample = sample();
+        let (editor, cx) = open_editor_on(cx, sample.workspace, sample.today, Caret::new(1, 0));
+        cx.simulate_keystrokes("secondary-k");
+        cx.simulate_input(">");
+        cx.simulate_keystrokes("tab");
+        assert!(lists_commands(&editor, cx));
+        cx.simulate_keystrokes("backspace");
+        assert!(!lists_commands(&editor, cx));
+        cx.simulate_input("trip");
+        assert_eq!(found(&editor, cx), [sample.trip]);
+    }
+
+    #[gpui::test]
+    fn moving_the_cursor_is_not_a_command_of_the_palette(cx: &mut TestAppContext) {
+        let sample = sample();
+        let (editor, cx) = open_editor_on(cx, sample.workspace, sample.today, Caret::new(1, 0));
+        cx.simulate_keystrokes("secondary-k");
+        cx.simulate_input("cmd");
+        cx.simulate_keystrokes("tab");
+        cx.simulate_input("move left");
+        let choices = editor.read_with(cx, |editor, _| editor.page_palette_choices());
+        assert!(choices.is_empty());
+        assert!(is_drawn("page-palette", cx));
     }
 
     #[gpui::test]

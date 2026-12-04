@@ -1,6 +1,7 @@
 //! How a page unfolds in the sidebar's tree (ADR 0015), in two beats: the
 //! rows below are pushed down first, then the sub-pages fade into the room
-//! that opened. Folding plays the same path backward.
+//! that opened. Folding plays the same path backward. The "Private" section
+//! opens and closes its pages the same way.
 //!
 //! One progress value per moving page carries both beats, so a click in the
 //! middle of a transition simply reverses it from where it is.
@@ -48,6 +49,16 @@ fn ease_out(amount: f32) -> f32 {
     1. - (1. - amount.clamp(0., 1.)).powi(3)
 }
 
+/// What folds or unfolds: the pages under one page, or the whole "Private"
+/// section.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum FoldTarget {
+    /// The "Private" section's pages, under its heading.
+    PrivateSection,
+    /// The sub-pages (and view blocks) under this page.
+    Page(DocumentId),
+}
+
 #[derive(Clone, Copy, Debug)]
 struct FoldMotion {
     /// 0 folded, 1 unfolded.
@@ -55,18 +66,18 @@ struct FoldMotion {
     is_opening: bool,
 }
 
-/// The pages folding or unfolding right now.
+/// The pages and sections folding or unfolding right now.
 #[derive(Debug, Default)]
 pub(super) struct SidebarFolds {
-    moving: HashMap<DocumentId, FoldMotion>,
+    moving: HashMap<FoldTarget, FoldMotion>,
     last_step: Option<Instant>,
 }
 
 impl SidebarFolds {
-    /// Starts unfolding or folding `page_id`, from where it is if it was
+    /// Starts unfolding or folding `target`, from where it is if it was
     /// already moving.
-    pub(super) fn start(&mut self, page_id: DocumentId, is_opening: bool) {
-        let motion = self.moving.entry(page_id).or_insert(FoldMotion {
+    pub(super) fn start(&mut self, target: FoldTarget, is_opening: bool) {
+        let motion = self.moving.entry(target).or_insert(FoldMotion {
             progress: if is_opening { 0. } else { 1. },
             is_opening,
         });
@@ -104,16 +115,16 @@ impl SidebarFolds {
         !self.moving.is_empty()
     }
 
-    /// Whether `page_id` is folding or unfolding: its sub-pages are drawn
-    /// even while it is on its way to folded.
-    pub(super) fn is_moving(&self, page_id: DocumentId) -> bool {
-        self.moving.contains_key(&page_id)
+    /// Whether `target` is folding or unfolding: its pages are drawn even
+    /// while it is on its way to folded.
+    pub(super) fn is_moving(&self, target: FoldTarget) -> bool {
+        self.moving.contains_key(&target)
     }
 
-    /// How far the sub-pages of `page_id` are shown.
-    pub(super) fn amount(&self, page_id: DocumentId) -> FoldAmount {
+    /// How far the pages under `target` are shown.
+    pub(super) fn amount(&self, target: FoldTarget) -> FoldAmount {
         self.moving
-            .get(&page_id)
+            .get(&target)
             .map_or(FoldAmount::OPEN, |motion| FoldAmount::at(motion.progress))
     }
 }
@@ -125,8 +136,8 @@ mod tests {
 
     const FRAME: Duration = Duration::from_millis(16);
 
-    fn a_page() -> DocumentId {
-        Workspace::new().create_page("Page")
+    fn a_page() -> FoldTarget {
+        FoldTarget::Page(Workspace::new().create_page("Page"))
     }
 
     /// Plays frames for `duration`, and returns the time reached.

@@ -15,6 +15,11 @@
 //!   toggles become the child of the block above): the line shows the depth
 //!   the blocks will really get.
 //! - Near the top or bottom edge of the page, the page scrolls.
+//! - Page blocks dragged without other blocks (sub-pages, sub-databases or
+//!   sub-whiteboards, one or several) can leave the page for the sidebar's
+//!   tree, to be moved there (see `document_drop`). Dropped on the middle
+//!   of another page block of the page, they go inside its document, as on
+//!   a row of the tree: that block lights up.
 //!
 //! The drag uses plain mouse events (like the text selection), not GPUI's
 //! drag and drop: the drop place needs the rows' positions anyway, and this
@@ -22,10 +27,12 @@
 
 use std::ops::Range;
 
-use atelier_core::{BlockKind, BlockPlace, EditKind};
+use atelier_core::{BlockKind, BlockPlace, DocumentId, EditKind, PagePlace};
 use gpui::{Context, MouseDownEvent, Pixels, Point, Window, px};
 
 use super::Editor;
+use super::document_drop::DocumentDrop;
+use super::sidebar_drag::ROW_EDGE_SHARE;
 use crate::theme;
 
 /// How far the mouse may move, in pixels, between pressing and releasing
@@ -52,8 +59,55 @@ pub(super) struct BlockDrag {
     /// click.
     moved: bool,
     /// Where the blocks would land if released now, with a depth the tree
-    /// allows; `None` before the mouse moves, or over their own place.
+    /// allows; `None` before the mouse moves, over their own place, or
+    /// over the sidebar.
     pub(super) drop: Option<BlockPlace>,
+    /// The documents of the dragged page blocks, in the page's order, when
+    /// the group holds only page blocks: they can go to the sidebar's tree
+    /// or into another page block. Empty for any other group.
+    documents: Vec<DocumentId>,
+    /// The document of the page block the mouse is over the middle of,
+    /// when the dragged documents can go inside it: the drop is then
+    /// there, not between blocks.
+    into_document: Option<DocumentId>,
+    /// Where the mouse is now.
+    position: Point<Pixels>,
+    /// Whether the mouse is over the sidebar with a document: the drop is
+    /// then in the tree.
+    over_sidebar: bool,
+    /// Where the document would land in the tree, over the sidebar.
+    tree_drop: Option<PagePlace>,
+}
+
+/// Where a block drag would land, as the haptic feedback follows it: a
+/// place in the page, in the sidebar's tree, or inside a page block's
+/// document. At most one of them is set at a time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BlockDropTarget {
+    Page(BlockPlace),
+    Tree(PagePlace),
+    IntoDocument(DocumentId),
+}
+
+impl BlockDropTarget {
+    /// The target among a drag's three possible ones, or `None` when the
+    /// blocks would land nowhere (no line drawn).
+    fn new(
+        drop: Option<BlockPlace>,
+        tree_drop: Option<PagePlace>,
+        into_document: Option<DocumentId>,
+    ) -> Option<Self> {
+        drop.map(Self::Page)
+            .or(tree_drop.map(Self::Tree))
+            .or(into_document.map(Self::IntoDocument))
+    }
+}
+
+impl BlockDrag {
+    /// Where the blocks would land now (see [`BlockDropTarget`]).
+    fn drop_target(&self) -> Option<BlockDropTarget> {
+        BlockDropTarget::new(self.drop, self.tree_drop, self.into_document)
+    }
 }
 
 impl Editor {
@@ -66,6 +120,9 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.is_read_only() {
+            return;
+        }
         window.focus(&self.focus_handle, cx);
         let already_selected = self
             .selected_group()
@@ -81,6 +138,13 @@ impl Editor {
             .map(|block| block.depth)
             .min()
             .unwrap_or(0);
+        // Only a group of page blocks can leave the page: text has no
+        // place in the tree.
+        let documents: Vec<DocumentId> = self.page().blocks[group.clone()]
+            .iter()
+            .map(|block| block.kind.linked_page())
+            .collect::<Option<_>>()
+            .unwrap_or_default();
         self.block_drag = Some(BlockDrag {
             group,
             group_depth,
@@ -88,28 +152,67 @@ impl Editor {
             start_position: event.position,
             moved: false,
             drop: None,
+            documents,
+            into_document: None,
+            position: event.position,
+            over_sidebar: false,
+            tree_drop: None,
         });
         cx.notify();
     }
 
     /// The mouse moved with the button held during a drag: updates where
-    /// the blocks would land, and scrolls near the edges.
+    /// the blocks would land, and scrolls near the edges. Page blocks
+    /// dragged over the sidebar would land in the tree instead, and over
+    /// the middle of another page block, inside its document.
     pub(super) fn update_block_drag(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         let Some(drag) = &self.block_drag else {
             return;
         };
-        let drop = self.drop_place_at(drag, position);
+        let to_tree = !drag.documents.is_empty() && self.pointer_is_on_sidebar(position);
+        let into_document = if to_tree {
+            None
+        } else {
+            self.page_block_to_go_into(drag, position)
+        };
+        let (drop, tree_drop) = if to_tree {
+            (None, self.sidebar_drop_at(&drag.documents, position))
+        } else if into_document.is_some() {
+            (None, None)
+        } else {
+            (self.drop_place_at(drag, position), None)
+        };
         if let Some(drag) = &mut self.block_drag {
             let distance = position - drag.start_position;
             if distance.x.abs() > px(CLICK_TOLERANCE) || distance.y.abs() > px(CLICK_TOLERANCE) {
                 drag.moved = true;
             }
-            if drag.drop != drop {
-                drag.drop = drop;
+            let over_sidebar = to_tree;
+            crate::haptics::tick_on_new_drop_target(
+                &drag.drop_target(),
+                &BlockDropTarget::new(drop, tree_drop, into_document),
+                cx,
+            );
+            if drag.drop != drop
+                || drag.tree_drop != tree_drop
+                || drag.into_document != into_document
+                || drag.over_sidebar != over_sidebar
+                || over_sidebar
+            {
                 cx.notify();
             }
+            drag.drop = drop;
+            drag.tree_drop = tree_drop;
+            drag.into_document = into_document;
+            drag.over_sidebar = over_sidebar;
+            drag.position = position;
         }
-        self.scroll_near_edges(position.y, cx);
+        self.follow_tree_place(tree_drop, cx);
+        if to_tree {
+            self.scroll_sidebar_near_edges(position.y);
+        } else {
+            self.scroll_near_edges(position.y, cx);
+        }
     }
 
     /// The mouse button was released: moves the dragged blocks where the
@@ -119,7 +222,15 @@ impl Editor {
         let Some(drag) = self.block_drag.take() else {
             return false;
         };
-        if let Some(place) = drag.drop {
+        self.pending_unfold = None;
+        if drag.over_sidebar {
+            // Over the sidebar, the page blocks go to the tree, or stay.
+            if let Some(place) = drag.tree_drop {
+                self.move_documents_in_tree(&drag.documents, place, cx);
+            }
+        } else if let Some(target) = drag.into_document {
+            self.move_documents_in_tree(&drag.documents, PagePlace::Inside(target), cx);
+        } else if let Some(place) = drag.drop {
             self.start_undo_step(EditKind::Other);
             if let Some(moved) = self.edit_page(|page| page.move_blocks(drag.group, place)) {
                 self.select_blocks(moved.start, moved.end - 1, cx);
@@ -138,8 +249,48 @@ impl Editor {
         if self.block_drag.take().is_none() {
             return false;
         }
+        self.pending_unfold = None;
         cx.notify();
         true
+    }
+
+    /// The document of the page block whose middle the mouse is over, when
+    /// the dragged page blocks can all go inside it (see
+    /// `Workspace::can_move_pages`). The top and bottom quarters of the
+    /// row still drop between blocks, as on a row of the tree.
+    fn page_block_to_go_into(
+        &self,
+        drag: &BlockDrag,
+        position: Point<Pixels>,
+    ) -> Option<DocumentId> {
+        if drag.documents.is_empty() {
+            return None;
+        }
+        let page = self.page();
+        let (index, bounds) = (1..page.blocks.len())
+            .filter(|index| !self.hidden_blocks.get(*index).copied().unwrap_or(false))
+            .filter_map(|index| Some((index, self.block_list.bounds_for_item(index)?)))
+            .find(|(_, bounds)| bounds.top() <= position.y && position.y < bounds.bottom())?;
+        if drag.group.contains(&index) {
+            return None;
+        }
+        let target = page.blocks[index].kind.linked_page()?;
+        let share_down = (position.y - bounds.top()) / bounds.size.height;
+        if !(ROW_EDGE_SHARE..1. - ROW_EDGE_SHARE).contains(&share_down) {
+            return None;
+        }
+        self.workspace
+            .can_move_pages(&drag.documents, PagePlace::Inside(target))
+            .then_some(target)
+    }
+
+    /// Whether the block at `block_index` is the page block that the
+    /// dragged page blocks would go inside (it lights up).
+    pub(super) fn is_page_block_drop_target(&self, block_index: usize) -> bool {
+        let Some(target) = self.block_drag.as_ref().and_then(|drag| drag.into_document) else {
+            return false;
+        };
+        self.page().blocks[block_index].kind.linked_page() == Some(target)
     }
 
     /// Where the dragged group would land with the mouse at `position`:
@@ -148,6 +299,27 @@ impl Editor {
     /// allows. `None` over the group's own place at its own depth (nothing
     /// would change), or where it can't go.
     fn drop_place_at(&self, drag: &BlockDrag, position: Point<Pixels>) -> Option<BlockPlace> {
+        let page = self.page();
+        let before = self.drop_index_at(position)?;
+
+        let steps = ((position.x - drag.start_x) / px(theme::INDENT_WIDTH)).round() as isize;
+        let wished_depth = (drag.group_depth as isize + steps).max(0) as usize;
+        let allowed = page.depths_for_drag(&drag.group, before)?;
+        let depth = wished_depth.clamp(*allowed.start(), *allowed.end());
+
+        let stays_in_place = before == drag.group.start || before == drag.group.end;
+        if stays_in_place && depth == drag.group_depth {
+            return None;
+        }
+        Some(BlockPlace { before, depth })
+    }
+
+    /// The index of the block that something dropped with the mouse at
+    /// `position` would go above: the row under the mouse, above it in its
+    /// upper half, below it in its lower half (below a closed toggle is
+    /// after its hidden children). Never above the title; `None` when no
+    /// row is drawn.
+    pub(super) fn drop_index_at(&self, position: Point<Pixels>) -> Option<usize> {
         let page = self.page();
         let block_count = page.blocks.len();
         // The visible row under the mouse, and whether the mouse is in its
@@ -179,22 +351,12 @@ impl Editor {
             (index, false) if page.blocks[index].kind.is_closed_toggle() => page.subtree_end(index),
             (index, false) => index + 1,
         };
-
-        let steps = ((position.x - drag.start_x) / px(theme::INDENT_WIDTH)).round() as isize;
-        let wished_depth = (drag.group_depth as isize + steps).max(0) as usize;
-        let allowed = page.depths_for_drag(&drag.group, before)?;
-        let depth = wished_depth.clamp(*allowed.start(), *allowed.end());
-
-        let stays_in_place = before == drag.group.start || before == drag.group.end;
-        if stays_in_place && depth == drag.group_depth {
-            return None;
-        }
-        Some(BlockPlace { before, depth })
+        Some(before)
     }
 
     /// During a drag, near the top or bottom edge of the page: scrolls it,
     /// faster closer to the edge.
-    fn scroll_near_edges(&mut self, mouse_y: Pixels, cx: &mut Context<Self>) {
+    pub(super) fn scroll_near_edges(&mut self, mouse_y: Pixels, cx: &mut Context<Self>) {
         let viewport = self.block_list.viewport_bounds();
         let edge = px(DRAG_SCROLL_EDGE);
         let distance = if mouse_y < viewport.top() + edge {
@@ -209,35 +371,67 @@ impl Editor {
     }
 
     /// Whether a block has a drag handle: every block of an ordinary page
-    /// but the title (a database page holds only its title).
+    /// but the title (a database page holds only its title), unless the
+    /// workspace can only be read.
     pub(super) fn has_drag_handle(&self, block_index: usize) -> bool {
-        block_index > 0
+        !self.is_read_only()
+            && block_index > 0
             && !self.page().is_database()
             && self.page().blocks[block_index].kind != BlockKind::Title
     }
 
     /// Whether a block is being dragged (it fades).
     pub(super) fn is_dragged(&self, block_index: usize) -> bool {
-        self.block_drag
-            .as_ref()
-            .is_some_and(|drag| drag.drop.is_some() && drag.group.contains(&block_index))
+        self.block_drag.as_ref().is_some_and(|drag| {
+            (drag.drop.is_some() || drag.over_sidebar || drag.into_document.is_some())
+                && drag.group.contains(&block_index)
+        })
     }
 
     /// The drop line to draw at the top of a list item (before the block at
     /// `item_index`, or at the end when it is the item after the last
-    /// block): its depth, `None` when the line isn't there.
+    /// block): its depth, `None` when the line isn't there. It shows where
+    /// dragged blocks, or a page dragged from the tree, would land.
     pub(super) fn drop_line_depth(&self, item_index: usize) -> Option<usize> {
-        let drop = self.block_drag.as_ref()?.drop?;
+        let drop = match self.sidebar_drag_drop() {
+            Some(DocumentDrop::Page(place)) => place,
+            _ => self.block_drag.as_ref()?.drop?,
+        };
         (drop.before == item_index).then_some(drop.depth)
+    }
+
+    /// The page blocks' documents carried toward the tree, once the mouse
+    /// moved; empty for a group that can't leave the page.
+    pub(super) fn block_drag_documents(&self) -> Vec<DocumentId> {
+        self.block_drag
+            .as_ref()
+            .filter(|drag| drag.moved)
+            .map(|drag| drag.documents.clone())
+            .unwrap_or_default()
+    }
+
+    /// Where the dragged page blocks' documents would land in the tree.
+    pub(super) fn block_drag_tree_place(&self) -> Option<PagePlace> {
+        self.block_drag.as_ref()?.tree_drop
+    }
+
+    /// Over the sidebar, the dragged page blocks' documents and the
+    /// pointer, for their label.
+    pub(super) fn block_drag_label_place(&self) -> Option<(Vec<DocumentId>, Point<Pixels>)> {
+        let drag = self.block_drag.as_ref().filter(|drag| drag.over_sidebar)?;
+        (!drag.documents.is_empty()).then(|| (drag.documents.clone(), drag.position))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use atelier_core::{BlockKind, BlockPlace, Caret};
-    use gpui::{Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext};
+    use gpui::{
+        Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext, point, px,
+    };
 
     use crate::editor::test_support::{handle_of_block, open_editor, outline, point_in_row};
+    use crate::haptics::{HapticFeedback, HapticRecorder};
     use crate::theme::INDENT_WIDTH;
 
     const TITLE: BlockKind = BlockKind::Title;
@@ -314,6 +508,31 @@ mod tests {
             assert_eq!(editor.selected_group(), Some(1..3), "\"a\" with its child");
             assert_eq!(editor.block_drag, None);
         });
+    }
+
+    #[gpui::test]
+    fn the_trackpad_ticks_once_each_time_the_drop_line_moves(cx: &mut TestAppContext) {
+        let haptics = HapticRecorder::install(cx);
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(4, 0));
+        let handle = handle_of_block(&editor, 1, cx);
+        press(handle, cx);
+        let below_c = point_in_row(&editor, 4, LOWER_HALF, handle, 0., cx);
+        move_to(below_c, cx);
+        assert_eq!(haptics.played(), [HapticFeedback::Alignment]);
+
+        move_to(below_c + point(px(0.), px(2.)), cx);
+        assert_eq!(haptics.played().len(), 1, "the line stays: no tick");
+
+        let above_c = point_in_row(&editor, 4, UPPER_HALF, handle, 0., cx);
+        move_to(above_c, cx);
+        assert_eq!(haptics.played().len(), 2, "a new place: one more tick");
+
+        let own_place = point_in_row(&editor, 3, UPPER_HALF, handle, 0., cx);
+        move_to(own_place, cx);
+        assert_eq!(haptics.played().len(), 2, "no line over its own place");
+
+        release(own_place, cx);
+        assert_eq!(haptics.played().len(), 2, "dropping plays nothing more");
     }
 
     #[gpui::test]

@@ -10,17 +10,20 @@ use std::time::Instant;
 use atelier_core::{DocumentId, DocumentKind, ViewBlock};
 use gpui::{
     AnyElement, BoxShadow, Context, CursorStyle, Div, FontWeight, Hsla, IntoElement, MouseButton,
-    SharedString, Stateful, Svg, Window, canvas, div, linear_color_stop, linear_gradient, point,
-    prelude::*, px, svg,
+    Pixels, SharedString, Stateful, Svg, Window, canvas, div, linear_color_stop, linear_gradient,
+    point, prelude::*, px, svg,
 };
 
 use super::material::{PaperCorners, ScrollFade};
 use super::page_palette::PalettePurpose;
 use super::sidebar_drag::{RowDropMark, SidebarRowBounds};
-use super::sidebar_folds::FoldAmount;
+use super::sidebar_folds::{FoldAmount, FoldTarget};
 use super::sidebar_motion::SidebarMode;
-use super::{Editor, GoBack, GoForward, displayed_icon, displayed_title, material};
-use crate::{theme, window_frame};
+use super::tooltip;
+use super::{
+    EditLink, Editor, GoBack, GoForward, ToggleSidebar, displayed_icon, displayed_title, material,
+};
+use crate::{commands, theme, window_frame};
 
 /// One visible row of the sidebar's tree.
 struct SidebarRow {
@@ -64,15 +67,50 @@ fn sidebar_icon_button(
         .child(sidebar_icon(icon_path, icon_size, theme::sidebar_icon()))
 }
 
+/// The row of favourite tiles under the search field. Favourites don't
+/// exist yet: the tiles are empty and do nothing, they only hold the place
+/// in the layout.
+fn render_favourites_placeholder() -> impl IntoElement {
+    div()
+        .id("sidebar-favourites")
+        .debug_selector(|| "sidebar-favourites".to_string())
+        .flex_none()
+        .flex()
+        .justify_between()
+        .children((0..theme::FAVOURITE_TILE_COUNT).map(|_| {
+            div()
+                .w(px(theme::FAVOURITE_TILE_WIDTH))
+                .h(px(theme::FAVOURITE_TILE_HEIGHT))
+                .rounded(px(theme::FAVOURITE_TILE_RADIUS))
+                .bg(theme::sidebar_control())
+        }))
+}
+
+/// The action of a back or forward button, for its tooltip.
+fn history_action(element_id: &str) -> Box<dyn gpui::Action> {
+    if element_id.ends_with("back") {
+        Box::new(GoBack)
+    } else {
+        Box::new(GoForward)
+    }
+}
+
 impl Editor {
     /// Visible rows of the sidebar, top to bottom: the top-level pages, and
     /// the sub-pages of unfolded pages right under their parent, then the
     /// databases their view blocks show ("*database* – *view*", ADR 0023).
     /// The rows of a database are never listed (there may be thousands):
     /// its table shows them. A database made by a view block is listed only
-    /// through the pages that show it, as long as one does.
+    /// through the pages that show it, as long as one does. None while the
+    /// "Private" section is folded; all of them, fading, while it folds.
     fn sidebar_rows(&self) -> Vec<SidebarRow> {
         let mut rows = Vec::new();
+        let private_section_shows_pages =
+            self.private_section_open || self.sidebar_folds.is_moving(FoldTarget::PrivateSection);
+        if !private_section_shows_pages {
+            return rows;
+        }
+        let section_fold = self.sidebar_folds.amount(FoldTarget::PrivateSection);
         // Rows still to place, the next one last: popping from the end walks
         // the tree depth first, which is the order of the sidebar.
         let mut pending_rows: Vec<SidebarRow> = self
@@ -84,18 +122,18 @@ impl Editor {
                 page_id,
                 view_block: None,
                 depth: 0,
-                fold: FoldAmount::OPEN,
+                fold: section_fold,
             })
             .collect();
         while let Some(row) = pending_rows.pop() {
             let shows_children = row.view_block.is_none()
                 && (self.expanded_in_sidebar.contains(&row.page_id)
-                    || self.sidebar_folds.is_moving(row.page_id));
+                    || self.sidebar_folds.is_moving(FoldTarget::Page(row.page_id)));
             if shows_children
                 && let Some(info) = self.workspace.info(row.page_id)
                 && info.kind != DocumentKind::Database
             {
-                let own_fold = self.sidebar_folds.amount(row.page_id);
+                let own_fold = self.sidebar_folds.amount(FoldTarget::Page(row.page_id));
                 let child_fold = FoldAmount {
                     push: row.fold.push * own_fold.push,
                     reveal: row.fold.reveal * own_fold.reveal,
@@ -156,7 +194,17 @@ impl Editor {
         if is_opening {
             self.expanded_in_sidebar.insert(page_id);
         }
-        self.sidebar_folds.start(page_id, is_opening);
+        self.sidebar_folds
+            .start(FoldTarget::Page(page_id), is_opening);
+        cx.notify();
+    }
+
+    /// Folds or unfolds the "Private" section's pages, with the same
+    /// two-beat animation as a page's sub-pages.
+    pub(super) fn toggle_private_section(&mut self, cx: &mut Context<Self>) {
+        self.private_section_open = !self.private_section_open;
+        self.sidebar_folds
+            .start(FoldTarget::PrivateSection, self.private_section_open);
         cx.notify();
     }
 
@@ -233,7 +281,9 @@ impl Editor {
     }
 
     /// The sidebar, as designed in Figma ("Paper Mac"): the window controls,
-    /// search, the "Private" pages, and the workspace footer.
+    /// search, the favourites, the "Private" pages, and the workspace
+    /// footer. Pinned, every part starts on a line of the dot grid: the
+    /// rows are one or two grid steps tall (see `theme::DOT_PITCH`).
     /// Pinned, it sits on the app's background; floating, it is a frosted
     /// panel over the page (see `sidebar_motion`).
     pub(super) fn render_sidebar(
@@ -241,18 +291,15 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let rows: Vec<AnyElement> = if self.private_section_open {
-            self.sidebar_rows()
-                .into_iter()
-                .enumerate()
-                .map(|(row_index, row)| match row.view_block.clone() {
-                    Some(view_block) => self.render_view_block_row(row_index, &row, view_block, cx),
-                    None => self.render_sidebar_row(row_index, row, cx),
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let rows: Vec<AnyElement> = self
+            .sidebar_rows()
+            .into_iter()
+            .enumerate()
+            .map(|(row_index, row)| match row.view_block.clone() {
+                Some(view_block) => self.render_view_block_row(row_index, &row, view_block, cx),
+                None => self.render_sidebar_row(row_index, row, cx),
+            })
+            .collect();
         let layout = self.sidebar_motion.layout();
         let is_floating = layout.floating_amount > 0.01;
         let sidebar_scroll = self.sidebar_scroll.clone();
@@ -262,14 +309,18 @@ impl Editor {
 
         div()
             .absolute()
+            // Fingers moving sideways over the sidebar never go back or
+            // forward: the sidebar is a place to pick a page, not the page.
+            .on_scroll(cx.listener(|editor, _, _, _| {
+                editor.keep_gesture_from_the_swipe();
+            }))
             .left(px(layout.panel_left))
             .top(px(layout.panel_inset))
             .bottom(px(layout.panel_inset))
             .w(px(layout.panel_width))
-            .p(px(theme::SIDEBAR_PADDING))
+            .p(px(layout.panel_padding))
             .flex()
             .flex_col()
-            .gap(px(12.))
             .rounded(px(theme::FLOATING_SIDEBAR_RADIUS))
             .when(is_floating, |sidebar| {
                 let strength = layout.floating_amount;
@@ -308,8 +359,8 @@ impl Editor {
                         },
                     ])
             })
-            .text_size(px(16.))
-            .line_height(px(18.))
+            .text_size(px(theme::SIDEBAR_TEXT_SIZE))
+            .line_height(px(theme::SIDEBAR_LINE_HEIGHT))
             .text_color(theme::text())
             .child(frost)
             .child(self.render_sidebar_controls(window, cx))
@@ -318,6 +369,7 @@ impl Editor {
                     .relative()
                     .flex_1()
                     .min_h_0()
+                    .mt(px(theme::SIDEBAR_SEARCH_TOP_GAP))
                     .child(
                         div()
                             .id("sidebar-tree")
@@ -326,15 +378,25 @@ impl Editor {
                             .track_scroll(&self.sidebar_scroll)
                             .flex()
                             .flex_col()
-                            .gap(px(8.))
+                            .gap(px(theme::SIDEBAR_SECTION_GAP))
                             .child(self.render_search_field(cx))
+                            .child(render_favourites_placeholder())
                             .child(
                                 div()
                                     .flex()
                                     .flex_col()
-                                    .gap(px(12.))
+                                    .pt(px(theme::SIDEBAR_HEADING_TOP_SHIFT))
+                                    .gap(px(theme::SIDEBAR_HEADING_TO_ROWS_GAP))
                                     .child(self.render_private_heading(cx))
                                     .child(div().flex().flex_col().children(rows)),
+                            )
+                            // The empty space under the pages moves the
+                            // window. It shrinks to nothing once the pages
+                            // fill the sidebar.
+                            .child(
+                                window_frame::drag_area("sidebar-empty-space", window, cx)
+                                    .flex_1()
+                                    .w_full(),
                             ),
                     )
                     .child(material::scroll_fades(
@@ -343,7 +405,7 @@ impl Editor {
                                 layout.floating_amount,
                                 self.paper_color,
                             ),
-                            side_reach: theme::SIDEBAR_PADDING - 1.,
+                            side_reach: (layout.panel_padding - 1.).max(0.),
                             outer_reach: SIDEBAR_FADE_OUTER_REACH,
                         },
                         move || {
@@ -384,15 +446,19 @@ impl Editor {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(16.))
-                    .px(px(16.))
+                    .gap(px(theme::SIDEBAR_ICON_GAP))
                     .child(
-                        sidebar_icon_button("sidebar-toggle", "icons/panel-left-close.svg", 17.)
-                            .on_click(cx.listener(|editor, _, window, cx| {
-                                window.focus(&editor.focus_handle, cx);
-                                editor.sidebar_motion.toggle_pinned();
-                                cx.notify();
-                            })),
+                        sidebar_icon_button(
+                            "sidebar-toggle",
+                            "icons/panel-left-close.svg",
+                            theme::SIDEBAR_ICON_SIZE,
+                        )
+                        .tooltip(tooltip::for_command(Box::new(ToggleSidebar)))
+                        .on_click(cx.listener(|editor, _, window, cx| {
+                            window.focus(&editor.focus_handle, cx);
+                            editor.sidebar_motion.toggle_pinned();
+                            cx.notify();
+                        })),
                     )
                     .child(self.render_sidebar_history_button(
                         "sidebar-back",
@@ -427,7 +493,8 @@ impl Editor {
         };
         div()
             .id(SharedString::from(element_id))
-            .size(px(17.))
+            .tooltip(tooltip::for_command(history_action(element_id)))
+            .size(px(theme::SIDEBAR_ICON_SIZE))
             .rounded(px(4.))
             .when(enabled, |button| {
                 button
@@ -437,7 +504,11 @@ impl Editor {
                         cx.listener(move |editor, _, window, cx| on_press(editor, window, cx)),
                     )
             })
-            .child(sidebar_icon(icon_path, 17., icon_color))
+            .child(sidebar_icon(
+                icon_path,
+                theme::SIDEBAR_ICON_SIZE,
+                icon_color,
+            ))
     }
 
     /// The search field: a click opens the search of pages, as Cmd+K
@@ -451,14 +522,15 @@ impl Editor {
             .flex()
             .items_center()
             .justify_between()
-            .px(px(8.))
+            .px(px(theme::SIDEBAR_CONTENT_INSET))
             .rounded(px(8.))
             .bg(theme::sidebar_control())
+            .font_weight(theme::UI_MEDIUM_WEIGHT)
             .cursor(CursorStyle::PointingHand)
             .hover(|style| style.bg(theme::sidebar_selected()))
             .text_color(theme::sidebar_search_text())
             .child("Search")
-            .child(div().text_size(px(12.)).line_height(px(14.)).child("⌘ K"))
+            .children(commands::shortcut_label(&EditLink, cx).map(|keys| div().child(keys)))
             .on_click(cx.listener(|editor, _, window, cx| {
                 window.focus(&editor.focus_handle, cx);
                 editor.open_page_palette(PalettePurpose::Search, None, cx);
@@ -474,24 +546,25 @@ impl Editor {
         };
         div()
             .id("private-section")
-            .h(px(theme::SIDEBAR_ROW_HEIGHT))
+            .h(px(theme::SIDEBAR_HEADING_HEIGHT))
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(8.))
-            .px(px(4.))
+            .gap(px(6.))
+            .px(px(theme::SIDEBAR_CONTENT_INSET))
             .rounded(px(4.))
             .cursor(CursorStyle::PointingHand)
             .hover(|style| style.bg(theme::hover()))
-            .text_size(px(13.))
-            .line_height(px(15.))
+            .text_size(px(theme::SIDEBAR_HEADING_TEXT_SIZE))
+            .line_height(px(theme::SIDEBAR_HEADING_HEIGHT))
             .text_color(theme::sidebar_heading())
             .child("Private")
-            .child(sidebar_icon(chevron, 17., theme::sidebar_heading()))
-            .on_click(cx.listener(|editor, _, _, cx| {
-                editor.private_section_open = !editor.private_section_open;
-                cx.notify();
-            }))
+            .child(sidebar_icon(
+                chevron,
+                theme::SIDEBAR_ICON_SIZE,
+                theme::sidebar_heading(),
+            ))
+            .on_click(cx.listener(|editor, _, _, cx| editor.toggle_private_section(cx)))
     }
 
     /// The footer: a new page, the settings, a new database and the trash,
@@ -501,39 +574,64 @@ impl Editor {
             .flex_none()
             .flex()
             .flex_col()
-            .gap(px(6.))
             .children(self.render_import_status(cx))
+            .children(self.render_export_status(cx))
             .child(
                 div()
-                    .h(px(18.))
+                    .h(px(theme::SIDEBAR_FOOTER_ICONS_HEIGHT))
                     .flex()
                     .items_center()
-                    .gap(px(12.))
-                    .child(
-                        sidebar_icon_button("new-page", "icons/square-pen.svg", 18.).on_click(
-                            cx.listener(|editor, _, window, cx| {
-                                window.focus(&editor.focus_handle, cx);
-                                editor.create_top_level_page(cx);
-                            }),
-                        ),
-                    )
+                    .gap(px(theme::SIDEBAR_ICON_GAP))
+                    .pl(px(theme::SIDEBAR_CONTENT_INSET))
                     .child(self.render_settings_entry(cx))
+                    .when(!self.is_read_only(), |footer| {
+                        footer
+                            .child(
+                                sidebar_icon_button(
+                                    "new-page",
+                                    "icons/square-pen.svg",
+                                    theme::SIDEBAR_ICON_SIZE,
+                                )
+                                .tooltip(tooltip::plain("New page"))
+                                .on_click(cx.listener(
+                                    |editor, _, window, cx| {
+                                        window.focus(&editor.focus_handle, cx);
+                                        editor.create_top_level_page(cx);
+                                    },
+                                )),
+                            )
+                            .child(
+                                sidebar_icon_button(
+                                    "new-database",
+                                    "icons/database.svg",
+                                    theme::SIDEBAR_ICON_SIZE,
+                                )
+                                .tooltip(tooltip::plain("New database"))
+                                .on_click(cx.listener(
+                                    |editor, _, window, cx| {
+                                        window.focus(&editor.focus_handle, cx);
+                                        editor.create_top_level_database(cx);
+                                    },
+                                )),
+                            )
+                            .child(
+                                sidebar_icon_button(
+                                    "new-whiteboard",
+                                    "icons/presentation.svg",
+                                    theme::SIDEBAR_ICON_SIZE,
+                                )
+                                .tooltip(tooltip::plain("New whiteboard"))
+                                .on_click(cx.listener(
+                                    |editor, _, window, cx| {
+                                        window.focus(&editor.focus_handle, cx);
+                                        editor.create_top_level_whiteboard(cx);
+                                    },
+                                )),
+                            )
+                    })
+                    // The Bin stays at the far end, apart from the buttons
+                    // that create.
                     .child(div().flex_1())
-                    .child(
-                        sidebar_icon_button("new-whiteboard", "icons/presentation.svg", 18.)
-                            .on_click(cx.listener(|editor, _, window, cx| {
-                                window.focus(&editor.focus_handle, cx);
-                                editor.create_top_level_whiteboard(cx);
-                            })),
-                    )
-                    .child(
-                        sidebar_icon_button("new-database", "icons/database.svg", 18.).on_click(
-                            cx.listener(|editor, _, window, cx| {
-                                window.focus(&editor.focus_handle, cx);
-                                editor.create_top_level_database(cx);
-                            }),
-                        ),
-                    )
                     .child(self.render_trash_entry(cx)),
             )
             .child(self.render_workspace_name(cx))
@@ -637,9 +735,10 @@ impl Editor {
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(8.))
-            .pl(px(8. + 16. * row.depth as f32))
+            .gap(px(4.))
+            .pl(px(theme::SIDEBAR_CONTENT_INSET + 16. * row.depth as f32))
             .pr(px(4.))
+            .font_weight(theme::UI_MEDIUM_WEIGHT)
             .rounded(px(theme::HOVER_ROW_RADIUS))
             .cursor(CursorStyle::PointingHand)
             .when(hover_amount > 0., |row_element| {
@@ -713,7 +812,7 @@ impl Editor {
 
         let is_keyboard_row = self.sidebar_keyboard_target() == Some(page_id);
         let row_bounds = self.sidebar_row_bounds.clone();
-        let line_left = 8. + 16. * row.depth as f32;
+        let line_left = theme::SIDEBAR_CONTENT_INSET + 16. * row.depth as f32;
         // The slot opens first, pushing the rows below; the row then fades in.
         div()
             .h(px(
@@ -797,9 +896,10 @@ impl Editor {
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(8.))
-            .pl(px(8. + 16. * row.depth as f32))
+            .gap(px(4.))
+            .pl(px(theme::SIDEBAR_CONTENT_INSET + 16. * row.depth as f32))
             .pr(px(4.))
+            .font_weight(theme::UI_MEDIUM_WEIGHT)
             .rounded(px(theme::HOVER_ROW_RADIUS))
             .cursor(CursorStyle::PointingHand)
             .hover(|style| style.bg(theme::hover()))
@@ -854,6 +954,7 @@ impl Editor {
             if crumb_index > 0 {
                 breadcrumb.push(
                     div()
+                        .flex_none()
                         .text_color(theme::text_muted())
                         .child("/")
                         .into_any_element(),
@@ -865,6 +966,8 @@ impl Editor {
                 div()
                     .id(("breadcrumb", crumb_index))
                     .h(px(26.))
+                    .flex_none()
+                    .whitespace_nowrap()
                     .flex()
                     .items_center()
                     .gap(px(6.))
@@ -872,6 +975,8 @@ impl Editor {
                     .rounded(px(4.))
                     .cursor(CursorStyle::PointingHand)
                     .hover(|style| style.bg(theme::hover()))
+                    // The bar behind moves the window.
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(displayed_icon(info))
                     .child(title)
                     .on_click(cx.listener(move |editor, _, window, cx| {
@@ -882,7 +987,19 @@ impl Editor {
             );
         }
 
-        div()
+        // Opening another document shows the end of its path, where its own
+        // crumb is; afterwards the scroll stays where the user leaves it.
+        if self.breadcrumb_scrolled_for.get() != Some(open_page) {
+            self.breadcrumb_scrolled_for.set(Some(open_page));
+            // As far right as can be: the bar clamps it to the path's real
+            // end when it lays out, the very first frame included.
+            self.breadcrumb_scroll
+                .set_offset(point(-Pixels::MAX, px(0.)));
+        }
+
+        // The whole bar moves the window, like a title bar; its crumbs and
+        // arrows stop their own presses.
+        window_frame::drag_area("top-bar-drag-area", window, cx)
             .h(px(theme::TOP_BAR_HEIGHT))
             .flex_none()
             .flex()
@@ -920,12 +1037,24 @@ impl Editor {
                         .child(div().w(px(8.)))
                 },
             )
-            .children(breadcrumb)
             .child(
-                window_frame::drag_area("top-bar-drag-area", window, cx)
-                    .flex_1()
-                    .h_full(),
+                // A long path scrolls sideways (a vertical wheel scrolls it
+                // too) instead of pushing the window buttons out.
+                div()
+                    .id("breadcrumb")
+                    .debug_selector(|| "breadcrumb".to_string())
+                    .min_w_0()
+                    .overflow_x_scroll()
+                    .track_scroll(&self.breadcrumb_scroll)
+                    .on_scroll(cx.listener(|editor, _, _, _| {
+                        editor.keep_gesture_from_the_swipe();
+                    }))
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .children(breadcrumb),
             )
+            .child(div().flex_1().h_full())
             .children(window_frame::window_buttons(
                 window_frame::TitleBarEnd::Right,
                 window,
@@ -944,6 +1073,7 @@ impl Editor {
     ) -> impl IntoElement {
         div()
             .id(SharedString::from(element_id))
+            .tooltip(tooltip::for_command(history_action(element_id)))
             .size(px(28.))
             .flex()
             .items_center()
@@ -956,6 +1086,8 @@ impl Editor {
                         .text_color(theme::text())
                         .cursor(CursorStyle::PointingHand)
                         .hover(|style| style.bg(theme::hover()))
+                        // The bar behind moves the window.
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(
                             cx.listener(move |editor, _, window, cx| on_press(editor, window, cx)),
                         )
@@ -975,6 +1107,48 @@ mod tests {
     use gpui::TestAppContext;
 
     use crate::editor::test_support::open_editor_on;
+
+    #[gpui::test]
+    fn a_long_breadcrumb_scrolls_to_the_open_page_inside_the_top_bar(cx: &mut TestAppContext) {
+        let mut workspace = Workspace::new();
+        let mut open_page = workspace.create_page("A page with a rather long title");
+        for depth in 1..10 {
+            open_page = workspace
+                .create_sub_page(open_page, 1, format!("Sub-page number {depth} of the path"))
+                .unwrap();
+        }
+        let (editor, cx) = open_editor_on(cx, workspace, open_page, Caret::new(0, 0));
+        cx.run_until_parked();
+        let window_width = cx.update(|window, _| window.viewport_size().width);
+        let breadcrumb = cx.debug_bounds("breadcrumb").expect("drawn");
+        assert!(
+            breadcrumb.right() <= window_width,
+            "the path stays inside the window"
+        );
+        editor.read_with(cx, |editor, _| {
+            let hidden_width = editor.breadcrumb_scroll.max_offset().x;
+            assert!(
+                hidden_width > gpui::px(0.),
+                "the path is wider than its room"
+            );
+            assert_eq!(
+                editor.breadcrumb_scroll.offset().x,
+                -hidden_width,
+                "the open page's crumb, at the end, is shown"
+            );
+        });
+        // Scrolled back by the user, it stays there while the page is open.
+        editor.update(cx, |editor, cx| {
+            editor
+                .breadcrumb_scroll
+                .set_offset(gpui::point(gpui::px(0.), gpui::px(0.)));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.breadcrumb_scroll.offset().x, gpui::px(0.));
+        });
+    }
 
     #[gpui::test]
     fn a_database_made_in_a_page_shows_under_it_with_its_view(cx: &mut TestAppContext) {
@@ -1002,6 +1176,41 @@ mod tests {
             assert_eq!(view_block.view_name, "Table");
             // The keyboard walks pages only.
             assert_eq!(editor.visible_sidebar_pages(), [notes]);
+        });
+    }
+
+    #[gpui::test]
+    fn the_private_section_folds_and_unfolds_like_a_page(cx: &mut TestAppContext) {
+        let mut workspace = Workspace::new();
+        let page = workspace.create_page("Today");
+        workspace.create_page("Tomorrow");
+        let (editor, cx) = open_editor_on(cx, workspace, page, Caret::new(0, 0));
+        editor.update(cx, |editor, cx| {
+            let play_to_the_end = |editor: &mut super::Editor, start: Instant| {
+                editor.sidebar_folds.advance(start);
+                for step in 1..40 {
+                    editor
+                        .sidebar_folds
+                        .advance(start + Duration::from_millis(16 * step));
+                }
+            };
+
+            editor.toggle_private_section(cx);
+            assert_eq!(editor.sidebar_rows().len(), 2, "still drawn while folding");
+            assert!(
+                editor.visible_sidebar_pages().is_empty(),
+                "the keyboard skips the pages at once"
+            );
+            let later = Instant::now() + Duration::from_secs(1);
+            play_to_the_end(editor, later);
+            assert!(editor.sidebar_rows().is_empty(), "gone once folded");
+
+            editor.toggle_private_section(cx);
+            let rows = editor.sidebar_rows();
+            assert_eq!(rows.len(), 2, "unfolding shows the pages");
+            assert_eq!(rows[0].fold.push, 0., "room not open yet");
+            play_to_the_end(editor, later + Duration::from_secs(2));
+            assert_eq!(editor.sidebar_rows()[1].fold.reveal, 1., "fully shown");
         });
     }
 

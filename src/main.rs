@@ -6,12 +6,18 @@
 //!
 //! - [`editor`]: the window: sidebar, top bar and block editor;
 //! - [`navigation`]: back and forward between pages;
+//! - [`network`]: the app's only HTTP client;
 //! - [`theme`]: colors and typography (design tokens);
 //! - [`startup`]: which workspace opens at launch, and where it is saved;
 //! - [`key_screens`]: the recovery phrase to keep, or to type;
+//! - [`last_version`]: which version last ran here, to tell about an update;
+//! - [`updates`]: the updater: new versions checked, downloaded, installed;
+//! - [`update_atelier_button`]: "Update Atelier", through the updater;
+//! - [`upgrade_screen`]: a workspace saved by an older release made ready;
 //! - [`sample`]: the welcome pages, and big generated workspaces;
 //! - [`perf`]: timings printed with `--timings`;
 //! - [`fonts`]: the fonts shipped with the app;
+//! - [`haptics`]: the trackpad's haptic feedback;
 //! - [`window_frame`]: the window's shadow, edges and buttons on Linux.
 //!
 //! The editing rules themselves live in `atelier-core` (the core repository,
@@ -19,11 +25,16 @@
 
 mod app_log;
 mod assets;
+mod commands;
 mod editor;
 mod fonts;
+mod haptics;
 mod icon_search;
 mod key_screens;
+mod last_version;
 mod navigation;
+mod network;
+mod newer_workspace_screen;
 mod page_icons;
 mod perf;
 mod preferences;
@@ -31,14 +42,17 @@ mod sample;
 mod startup;
 mod stress_databases;
 mod theme;
+mod update_atelier_button;
+mod updates;
+mod upgrade_screen;
 mod window_frame;
 
 use atelier_core::{DocumentId, Workspace};
 use editor::Editor;
 use gpui::{
-    App, Bounds, Context, Focusable, FontWeight, KeyBinding, Menu, MenuItem, QuitMode, Render,
-    SharedString, TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div, point,
-    prelude::*, px, size,
+    App, Bounds, Context, Focusable, FontWeight, Menu, MenuItem, QuitMode, Render, SharedString,
+    TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div, point, prelude::*, px,
+    size,
 };
 use startup::Startup;
 
@@ -69,6 +83,9 @@ fn main() {
     // running; we will revisit this once there are several windows).
     gpui_platform::application()
         .with_assets(assets::Assets)
+        // Restoring a backup restarts the app (ADR 0032): on the same
+        // workspace, with the same options.
+        .with_restart_arguments(std::env::args_os().skip(1).collect())
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx: &mut App| {
             fonts::load_bundled_fonts(cx);
@@ -77,12 +94,15 @@ fn main() {
             if let Ok(preferences_file) = preferences::PreferencesFile::in_app_data_folder() {
                 cx.set_global(preferences_file.load().window_buttons_side);
             }
-            bind_all_keys(cx);
-            // Shortcuts depend on the keyboard layout (see `editor::bind_keys`):
+            haptics::install_system_haptics(cx);
+            // Before any window: Settings reads it (ADR 0038).
+            updates::Updater::start(updates::UpdaterSetup::of_running_app(), cx);
+            commands::bind_keys(cx);
+            // Shortcuts depend on the keyboard layout (see `commands`):
             // switching from AZERTY to QWERTY, for example, registers them again.
             cx.on_keyboard_layout_change(|cx| {
                 cx.clear_key_bindings();
-                bind_all_keys(cx);
+                commands::bind_keys(cx);
             })
             .detach();
             cx.on_action(|_: &Quit, cx| cx.quit());
@@ -116,6 +136,26 @@ fn main() {
                     Some(folder),
                     cx,
                 ),
+                Startup::NeedsUpgrade(pending) => open_upgrade_window(pending, cx),
+                Startup::Newer(newer) => open_newer_workspace_window(newer, cx),
+                Startup::SimulatedNewer(workspace, start_page) => {
+                    open_small_window(NEWER_WORKSPACE_WINDOW_SIZE, cx, |_, cx| {
+                        cx.new(|cx| {
+                            newer_workspace_screen::NewerWorkspaceScreen::simulated(
+                                workspace, start_page, cx,
+                            )
+                        })
+                    });
+                }
+                Startup::SimulatedUpdate(workspace, start_page, simulation) => {
+                    open_small_window(size(px(520.), px(300.)), cx, |window, cx| {
+                        cx.new(|cx| {
+                            upgrade_screen::UpgradeScreen::simulated(
+                                workspace, start_page, simulation, window, cx,
+                            )
+                        })
+                    });
+                }
                 Startup::AlreadyOpen => open_message_window(
                     "Atelier is already open",
                     "This workspace is already open in another window. Use that window, or quit it before opening Atelier again.",
@@ -132,8 +172,20 @@ fn main() {
         });
 }
 
-/// Opens the main window, showing `start_page` of `workspace`.
+/// Opens the main window, showing `start_page` of `workspace`, with the
+/// card of an update if Atelier was updated since it last ran here.
 fn open_editor_window(workspace: Workspace, start_page: DocumentId, cx: &mut App) {
+    open_editor_window_after_update(workspace, start_page, updated_from(), cx);
+}
+
+/// Opens the main window; `previous_version`, if any, is the version
+/// Atelier was just updated from (the card says so).
+fn open_editor_window_after_update(
+    workspace: Workspace,
+    start_page: DocumentId,
+    previous_version: Option<String>,
+    cx: &mut App,
+) {
     let bounds = Bounds::centered(None, size(px(1200.), px(800.)), cx);
     let window = cx
         .open_window(
@@ -166,11 +218,15 @@ fn open_editor_window(workspace: Workspace, start_page: DocumentId, cx: &mut App
                     if app_log::crashed_last_time() {
                         editor.report_previous_crash();
                     }
+                    if let Some(previous_version) = &previous_version {
+                        editor.announce_update(previous_version, cx);
+                    }
                     // Without a home folder, the app only keeps its default look.
                     if let Ok(preferences_file) = preferences::PreferencesFile::in_app_data_folder()
                     {
                         editor.use_preferences_file(preferences_file);
                     }
+                    editor.start_backups(cx);
                     if std::env::args().any(|arg| arg == "--typing-test") {
                         editor.start_typing_test(cx);
                     }
@@ -187,6 +243,13 @@ fn open_editor_window(workspace: Workspace, start_page: DocumentId, cx: &mut App
             cx.activate(true);
         })
         .expect("the main window closed during startup");
+}
+
+/// The version that ran on this device before this one, if Atelier was
+/// updated since (read once: the next launch says nothing).
+fn updated_from() -> Option<String> {
+    let file = last_version::LastVersionFile::in_app_data_folder().ok()?;
+    file.record_launch(env!("CARGO_PKG_VERSION"))
 }
 
 /// Opens a small window (the recovery phrase screens, messages) with the
@@ -237,6 +300,25 @@ fn open_message_window(
         folder,
     };
     open_small_window(size(px(520.), px(260.)), cx, |_, cx| cx.new(|_| message));
+}
+
+/// Opens the short window that makes a workspace saved by an older release
+/// ready (see `upgrade_screen`); it opens the editor when done.
+fn open_upgrade_window(pending: Box<atelier_core::PendingUpgrade>, cx: &mut App) {
+    open_small_window(size(px(520.), px(300.)), cx, |window, cx| {
+        cx.new(|cx| upgrade_screen::UpgradeScreen::new(pending, window, cx))
+    });
+}
+
+/// The size of the window of a workspace a newer Atelier updated.
+const NEWER_WORKSPACE_WINDOW_SIZE: gpui::Size<gpui::Pixels> = size(px(600.), px(340.));
+
+/// Opens the window of a workspace a newer Atelier updated (see
+/// `newer_workspace_screen`); it opens the editor if a backup is restored.
+fn open_newer_workspace_window(newer: Box<atelier_core::NewerWorkspace>, cx: &mut App) {
+    open_small_window(NEWER_WORKSPACE_WINDOW_SIZE, cx, |_, cx| {
+        cx.new(|cx| newer_workspace_screen::NewerWorkspaceScreen::new(newer, cx))
+    });
 }
 
 /// Opens the window that asks for the recovery phrase, ready to type.
@@ -331,15 +413,4 @@ impl Render for StartupMessage {
             );
         window_frame::frame(message, window)
     }
-}
-
-/// Registers every keyboard shortcut of the app: the editor's, then Quit.
-fn bind_all_keys(cx: &mut App) {
-    editor::bind_keys(cx);
-    let quit_keys = if cfg!(target_os = "macos") {
-        "cmd-q"
-    } else {
-        "ctrl-q"
-    };
-    cx.bind_keys([KeyBinding::new(quit_keys, Quit, None)]);
 }

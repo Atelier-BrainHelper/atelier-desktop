@@ -58,6 +58,10 @@ impl Editor {
         let Some(menu) = self.page_menu else {
             return false;
         };
+        // The menu shows no "Move to Bin" then: Delete only closes it.
+        if self.is_read_only() {
+            return self.close_page_menu(cx);
+        }
         self.move_page_to_trash(menu.page, cx);
         true
     }
@@ -104,7 +108,7 @@ impl Editor {
             "page-menu-copy",
             "icons/copy.svg",
             "Copy",
-            Shortcut::Command("C"),
+            Shortcut::of(&super::Copy, cx),
         )
         .debug_selector(|| "page-menu-copy".to_string())
         .on_click(cx.listener(move |editor, _, _, cx| {
@@ -115,7 +119,7 @@ impl Editor {
             "page-menu-duplicate",
             "icons/copy-plus.svg",
             "Duplicate",
-            Shortcut::Command("D"),
+            Shortcut::of(&super::DuplicateBlocks, cx),
         )
         .debug_selector(|| "page-menu-duplicate".to_string())
         .on_click(cx.listener(move |editor, _, _, cx| {
@@ -168,6 +172,18 @@ impl Editor {
             editor.close_page_menu(cx);
             editor.choose_import_files(ImportDestination::Under(page), cx);
         }));
+        let export = menu::button(
+            "page-menu-export",
+            "icons/folder-output.svg",
+            "Export…",
+            Shortcut::None,
+        )
+        .debug_selector(|| "page-menu-export".to_string())
+        .on_click(cx.listener(move |editor, _, _, cx| {
+            editor.close_page_menu(cx);
+            editor.open_export_dialog_for_document(page, cx);
+        }));
+        let export = self.with_menu_hover(export, ("page-menu", 6), cx);
         let copy = self.with_menu_hover(copy, ("page-menu", 0), cx);
         let import_here = self.with_menu_hover(import_here, ("page-menu", 5), cx);
         let duplicate = self.with_menu_hover(duplicate, ("page-menu", 1), cx);
@@ -175,6 +191,7 @@ impl Editor {
         let move_to = self.with_menu_hover(move_to, ("page-menu", 3), cx);
         let move_to_bin = self.with_menu_hover(move_to_bin, ("page-menu", 4), cx);
 
+        let read_only = self.is_read_only();
         let panel = menu::panel("page-menu")
             .debug_selector(|| "page-menu".to_string())
             .child(self.popover_layers())
@@ -185,13 +202,20 @@ impl Editor {
             .child(
                 menu::group()
                     .child(copy)
-                    .child(duplicate)
-                    .child(rename)
-                    .child(move_to)
-                    .child(import_here),
+                    .when(!read_only, |group| {
+                        group
+                            .child(duplicate)
+                            .child(rename)
+                            .child(move_to)
+                            .child(import_here)
+                    })
+                    .child(export),
             )
-            .child(menu::separator())
-            .child(menu::group().child(move_to_bin));
+            .when(!read_only, |panel| {
+                panel
+                    .child(menu::separator())
+                    .child(menu::group().child(move_to_bin))
+            });
         Some(menu::at_position(position, menu::fade_in("page-menu-fade", panel)).into_any_element())
     }
 }

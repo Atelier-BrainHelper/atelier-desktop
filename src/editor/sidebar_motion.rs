@@ -96,6 +96,8 @@ pub(super) struct SidebarLayout {
     /// The space above and below the panel.
     pub(super) panel_inset: f32,
     pub(super) panel_width: f32,
+    /// The space between the panel's edges and its content.
+    pub(super) panel_padding: f32,
     /// 1 when floating (frosted, with a shadow), 0 when pinned.
     pub(super) floating_amount: f32,
     /// The left edge of the page's container.
@@ -114,6 +116,8 @@ pub(super) struct SidebarMotion {
     /// 0 floating, 1 pinned.
     pin: Spring,
     pointer_x: f32,
+    /// A button is held for something else than carrying a document: the
+    /// sidebar must not open.
     pointer_is_pressed: bool,
     hover_is_armed: bool,
     held_open: bool,
@@ -177,10 +181,17 @@ impl SidebarMotion {
 
     /// The pointer moved. Returns whether a frame is needed to follow it.
     /// A pressed button never opens the sidebar: the user is selecting or
-    /// dragging something in the page.
-    pub(super) fn pointer_moved(&mut self, pointer_x: f32, is_pressed: bool, now: Instant) -> bool {
+    /// dragging something in the page. Unless it carries a document
+    /// (`carries_document`), which the sidebar's tree can take (ADR 0029).
+    pub(super) fn pointer_moved(
+        &mut self,
+        pointer_x: f32,
+        is_pressed: bool,
+        carries_document: bool,
+        now: Instant,
+    ) -> bool {
         self.pointer_x = pointer_x;
-        self.pointer_is_pressed = is_pressed;
+        self.pointer_is_pressed = is_pressed && !carries_document;
         let was_waiting = self.open_at.is_some() || self.close_at.is_some();
         self.update_timers(now);
         was_waiting != (self.open_at.is_some() || self.close_at.is_some())
@@ -241,14 +252,17 @@ impl SidebarMotion {
     pub(super) fn layout(&self) -> SidebarLayout {
         let pin_amount = self.pin.value.clamp(0., 1.);
         let floating_amount = 1. - pin_amount;
-        let panel_inset = theme::FLOATING_SIDEBAR_INSET * floating_amount;
+        let panel_inset =
+            theme::FLOATING_SIDEBAR_INSET * floating_amount + theme::PAGE_INSET * pin_amount;
+        let panel_padding = theme::FLOATING_SIDEBAR_PADDING * floating_amount;
         let panel_width = theme::FLOATING_SIDEBAR_WIDTH
             + (theme::SIDEBAR_WIDTH - theme::FLOATING_SIDEBAR_WIDTH) * pin_amount;
         // Only the floating sidebar settles past its place: the pinned one
         // stays on the window's edge.
         let overshoot = (self.reveal.value - 1.).max(0.) * floating_amount;
         let sidebar_offset = (self.reveal.value.min(1.) - 1. + overshoot) * HIDDEN_DISTANCE;
-        let page_left = theme::PAGE_INSET + (theme::SIDEBAR_WIDTH - theme::PAGE_INSET) * pin_amount;
+        let page_left =
+            theme::PAGE_INSET + (theme::PINNED_PAGE_LEFT - theme::PAGE_INSET) * pin_amount;
         let (pinned_x, pinned_y) = theme::WINDOW_BUTTONS_PINNED;
         let (floating_x, floating_y) = theme::WINDOW_BUTTONS_FLOATING;
         let window_buttons = match self.window_buttons_owner {
@@ -265,6 +279,7 @@ impl SidebarMotion {
             panel_left: panel_inset + sidebar_offset,
             panel_inset,
             panel_width,
+            panel_padding,
             floating_amount,
             page_left,
             window_buttons,
@@ -349,7 +364,7 @@ mod tests {
         let now = Instant::now();
         let mut motion = SidebarMotion::new();
         assert_eq!(motion.mode(), SidebarMode::Pinned);
-        assert_eq!(motion.layout().page_left, theme::SIDEBAR_WIDTH);
+        assert_eq!(motion.layout().page_left, theme::PINNED_PAGE_LEFT);
         motion.toggle_pinned();
         settle(&mut motion, now);
         assert_eq!(motion.mode(), SidebarMode::Hidden);
@@ -360,13 +375,13 @@ mod tests {
     #[test]
     fn the_left_edge_reveals_the_sidebar_without_moving_the_page() {
         let (mut motion, now) = hidden_motion(Instant::now());
-        assert!(motion.pointer_moved(HOVER_ZONE_WIDTH, false, now));
+        assert!(motion.pointer_moved(HOVER_ZONE_WIDTH, false, false, now));
         let now = settle(&mut motion, now);
         assert_eq!(motion.mode(), SidebarMode::Peek);
         let layout = motion.layout();
         assert_eq!(layout.panel_left, theme::FLOATING_SIDEBAR_INSET);
         assert_eq!(layout.page_left, theme::PAGE_INSET);
-        motion.pointer_moved(KEEP_OPEN_WIDTH + 1., false, now);
+        motion.pointer_moved(KEEP_OPEN_WIDTH + 1., false, false, now);
         settle(&mut motion, now);
         assert_eq!(motion.mode(), SidebarMode::Hidden);
     }
@@ -374,23 +389,31 @@ mod tests {
     #[test]
     fn a_pressed_button_never_reveals_the_sidebar() {
         let (mut motion, now) = hidden_motion(Instant::now());
-        assert!(!motion.pointer_moved(2., true, now));
+        assert!(!motion.pointer_moved(2., true, false, now));
         settle(&mut motion, now);
         assert_eq!(motion.mode(), SidebarMode::Hidden);
+    }
+
+    #[test]
+    fn a_carried_document_reveals_the_sidebar_at_the_edge() {
+        let (mut motion, now) = hidden_motion(Instant::now());
+        assert!(motion.pointer_moved(2., true, true, now));
+        settle(&mut motion, now + OPEN_DELAY);
+        assert_eq!(motion.mode(), SidebarMode::Peek);
     }
 
     #[test]
     fn unpinning_on_the_edge_waits_for_the_pointer_to_leave() {
         let now = Instant::now();
         let mut motion = SidebarMotion::new();
-        motion.pointer_moved(3., false, now);
+        motion.pointer_moved(3., false, false, now);
         motion.toggle_pinned();
         let now = settle(&mut motion, now);
-        motion.pointer_moved(4., false, now);
+        motion.pointer_moved(4., false, false, now);
         let now = settle(&mut motion, now);
         assert_eq!(motion.mode(), SidebarMode::Hidden);
-        motion.pointer_moved(REARM_DISTANCE + 1., false, now);
-        motion.pointer_moved(4., false, now);
+        motion.pointer_moved(REARM_DISTANCE + 1., false, false, now);
+        motion.pointer_moved(4., false, false, now);
         settle(&mut motion, now);
         assert_eq!(motion.mode(), SidebarMode::Peek);
     }
@@ -398,10 +421,10 @@ mod tests {
     #[test]
     fn an_open_menu_keeps_the_floating_sidebar_open() {
         let (mut motion, now) = hidden_motion(Instant::now());
-        motion.pointer_moved(2., false, now);
+        motion.pointer_moved(2., false, false, now);
         let now = settle(&mut motion, now);
         motion.hold_open(true, now);
-        motion.pointer_moved(KEEP_OPEN_WIDTH + 40., false, now);
+        motion.pointer_moved(KEEP_OPEN_WIDTH + 40., false, false, now);
         let now = settle(&mut motion, now);
         assert_eq!(motion.mode(), SidebarMode::Peek);
         motion.hold_open(false, now);
@@ -412,7 +435,7 @@ mod tests {
     #[test]
     fn the_floating_sidebar_settles_slightly_past_its_place() {
         let (mut motion, mut now) = hidden_motion(Instant::now());
-        motion.pointer_moved(2., false, now);
+        motion.pointer_moved(2., false, false, now);
         let mut furthest_left = f32::NEG_INFINITY;
         for _ in 0..200 {
             now += FRAME;
@@ -425,22 +448,22 @@ mod tests {
     }
 
     #[test]
-    fn the_pinned_sidebar_never_leaves_the_windows_edge() {
+    fn the_pinned_sidebar_never_leaves_its_place_by_the_windows_edge() {
         let (mut motion, mut now) = hidden_motion(Instant::now());
         motion.toggle_pinned();
         for _ in 0..200 {
             now += FRAME;
             motion.advance(now);
             let layout = motion.layout();
-            assert!(layout.page_left <= theme::SIDEBAR_WIDTH);
+            assert!(layout.page_left <= theme::PINNED_PAGE_LEFT);
         }
-        assert_eq!(motion.layout().panel_left, 0.);
+        assert_eq!(motion.layout().panel_left, theme::PAGE_INSET);
     }
 
     #[test]
     fn a_transition_can_reverse_midway() {
         let (mut motion, mut now) = hidden_motion(Instant::now());
-        motion.pointer_moved(2., false, now);
+        motion.pointer_moved(2., false, false, now);
         for _ in 0..8 {
             now += FRAME;
             motion.advance(now);

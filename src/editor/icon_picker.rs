@@ -276,6 +276,9 @@ impl Editor {
         position: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
+        if self.is_read_only() {
+            return;
+        }
         self.close_fields(cx);
         let has_symbol = self
             .current_icon(target)

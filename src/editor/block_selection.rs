@@ -10,6 +10,8 @@
 //!
 //! - Escape, when there is nothing else to close or clear, selects the
 //!   cursor's block;
+//! - Cmd+/ (Cmd+: on a French keyboard) selects the cursor's block and
+//!   opens its menu (see `block_menu`);
 //! - Shift+Up or Shift+Down selects the cursor's block, then extends;
 //! - dragging the mouse from one block into another;
 //! - Shift+click on another block;

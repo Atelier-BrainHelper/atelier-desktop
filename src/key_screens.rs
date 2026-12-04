@@ -12,13 +12,15 @@
 //! window and closes itself. Simple and functional for now: their final
 //! design comes from the Figma prototype.
 
+use std::path::PathBuf;
+
 use atelier_core::{
-    DocumentId, KEYS_FILE_NAME, KeyError, KeyVault, LockReason, LockedFolder, MissingDatabase,
-    RecoveryPhrase, StoreError, Workspace,
+    BackupError, DocumentId, KEYS_FILE_NAME, KeyError, KeyVault, LockReason, LockedFolder,
+    MissingDatabase, OpenedWorkspace, RecoveryPhrase, StoreError, Workspace,
 };
 use gpui::{
-    App, ClipboardItem, Context, FocusHandle, Focusable, FontWeight, KeyDownEvent, Render,
-    SharedString, Window, div, prelude::*, px,
+    App, ClipboardItem, Context, FocusHandle, Focusable, FontWeight, KeyDownEvent,
+    PathPromptOptions, Render, SharedString, Window, div, prelude::*, px,
 };
 use zeroize::Zeroizing;
 
@@ -155,6 +157,9 @@ pub enum PhraseTarget {
     /// Starting over a workspace whose pages are missing, when this
     /// computer doesn't keep its key.
     StartOver(Box<MissingDatabase>),
+    /// Restoring a backup in place of the missing pages (ADR 0032), when
+    /// this computer doesn't keep the key.
+    RestoreBackup(Box<MissingDatabase>, PathBuf),
 }
 
 /// Asks for the recovery phrase, then opens the workspace (or starts it
@@ -180,7 +185,7 @@ impl UnlockScreen {
                 ))),
                 _ => None,
             },
-            PhraseTarget::StartOver(_) => None,
+            PhraseTarget::StartOver(_) | PhraseTarget::RestoreBackup(..) => None,
         };
         Self {
             target,
@@ -209,6 +214,12 @@ impl UnlockScreen {
                     "Unlock",
                 ),
             },
+            PhraseTarget::RestoreBackup(..) => (
+                "Restore from a backup",
+                "This computer doesn't keep the key of this workspace: enter your recovery phrase \
+                 to open the backup.",
+                "Restore",
+            ),
             PhraseTarget::StartOver(_) => (
                 "Start over with an empty workspace",
                 "Your recovery phrase stays the same. This computer doesn't keep the key of this \
@@ -258,12 +269,15 @@ impl UnlockScreen {
         };
         let opened = match &mut self.target {
             PhraseTarget::Unlock(locked) => locked.unlock(&phrase, self.vault.as_mut()),
-            PhraseTarget::StartOver(missing) => {
-                missing.start_over(Some(&phrase), self.vault.as_mut())
-            }
+            PhraseTarget::StartOver(missing) => missing
+                .start_over(Some(&phrase), self.vault.as_mut())
+                .map(|workspace| OpenedWorkspace::Ready(Box::new(workspace))),
+            PhraseTarget::RestoreBackup(missing, backup) => missing
+                .restore_backup(backup, Some(&phrase), self.vault.as_mut())
+                .map_err(store_error_of),
         };
         match opened {
-            Ok(workspace) => return open_workspace_and_close(workspace, window, cx),
+            Ok(opened) => return open_opened_and_close(opened, window, cx),
             Err(StoreError::Key(KeyError::WrongPhrase)) => {
                 self.error = Some("This phrase doesn't open this workspace.".into());
             }
@@ -388,6 +402,103 @@ impl MissingDatabaseScreen {
     }
 }
 
+impl MissingDatabaseScreen {
+    /// "Restore from a backup…": asks for the backup file, then puts it in
+    /// place of the missing pages (with the phrase if this computer
+    /// doesn't keep the key).
+    fn choose_backup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Restore".into()),
+        });
+        cx.spawn_in(window, async move |screen, cx| {
+            let Ok(Ok(Some(paths))) = chosen.await else {
+                return;
+            };
+            let Some(backup) = paths.into_iter().next() else {
+                return;
+            };
+            screen
+                .update_in(cx, |screen, window, cx| screen.restore(backup, window, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    /// Puts `backup` in place of the missing pages, then opens the
+    /// workspace.
+    fn restore(&mut self, backup: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(mut missing), Some(mut vault)) = (self.missing.take(), self.vault.take()) else {
+            return;
+        };
+        if !missing.has_key() {
+            crate::open_phrase_window(PhraseTarget::RestoreBackup(missing, backup), vault, cx);
+            window.remove_window();
+            return;
+        }
+        let restored = missing
+            .restore_backup(&backup, None, vault.as_mut())
+            .map_err(store_error_of);
+        match restored {
+            Ok(opened) => open_opened_and_close(opened, window, cx),
+            Err(error) => {
+                self.error = Some(sentence(&error.to_string()).into());
+                self.missing = Some(missing);
+                self.vault = Some(vault);
+                cx.notify();
+            }
+        }
+    }
+}
+
+/// Opens what was just unlocked or restored: the editor, or first the
+/// screen that makes a workspace saved by an older release ready, or the
+/// screen of a workspace a newer Atelier updated (the editor, read-only,
+/// if this version can still read it). Closes the current window either
+/// way.
+pub(crate) fn open_opened_and_close(
+    opened: OpenedWorkspace,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) {
+    match opened {
+        OpenedWorkspace::Ready(workspace) => open_workspace_and_close(*workspace, window, cx),
+        OpenedWorkspace::NeedsUpgrade(pending) => {
+            crate::open_upgrade_window(Box::new(pending), cx);
+            window.remove_window();
+        }
+        // A newer Atelier's workspace this version can still read opens
+        // read-only (ADR 0039).
+        OpenedWorkspace::Newer(mut newer) if newer.can_be_read() => match newer.open_read_only() {
+            Ok(workspace) => open_workspace_and_close(workspace, window, cx),
+            Err(error) => {
+                crate::open_message_window(
+                    "Atelier can't open your workspace",
+                    format!("{} Nothing was changed.", sentence(&error.to_string())),
+                    None,
+                    cx,
+                );
+                window.remove_window();
+            }
+        },
+        OpenedWorkspace::Newer(newer) => {
+            crate::open_newer_workspace_window(Box::new(newer), cx);
+            window.remove_window();
+        }
+    }
+}
+
+/// A backup error as the phrase screen shows it: a wrong phrase as such,
+/// the rest as its message.
+fn store_error_of(error: BackupError) -> StoreError {
+    match error {
+        BackupError::Store(store_error) => store_error,
+        other => StoreError::Database(other.to_string()),
+    }
+}
+
 impl Render for MissingDatabaseScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let folder = self
@@ -399,8 +510,8 @@ impl Render for MissingDatabaseScreen {
             .child(explanation(
                 "The file that holds your pages (workspace.db) isn't in the workspace folder: \
                  it was moved, renamed or deleted. Nothing was changed. If you have it, put it back \
-                 in the folder and open Atelier again. Otherwise, start over with an empty \
-                 workspace: your recovery phrase stays the same.",
+                 in the folder and open Atelier again, or restore one of your backups. Otherwise, \
+                 start over with an empty workspace: your recovery phrase stays the same.",
             ))
             .when_some(self.error.clone(), |screen, error| {
                 screen.child(
@@ -422,6 +533,11 @@ impl Render for MissingDatabaseScreen {
                     })
                     .child(button("quit", "Quit", false).on_click(|_, _, cx| cx.quit()))
                     .child(
+                        button("restore-backup", "Restore from a backup…", false).on_click(
+                            cx.listener(|screen, _, window, cx| screen.choose_backup(window, cx)),
+                        ),
+                    )
+                    .child(
                         button(
                             "start-over",
                             if self.confirming {
@@ -442,7 +558,11 @@ impl Render for MissingDatabaseScreen {
 
 /// Opens the editor on a workspace just unlocked or started over (with the
 /// welcome pages if it is empty), and closes the current window.
-fn open_workspace_and_close(workspace: Workspace, window: &mut Window, cx: &mut gpui::App) {
+pub(crate) fn open_workspace_and_close(
+    workspace: Workspace,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) {
     match ready_to_show(workspace) {
         Ok((workspace, start_page)) => {
             crate::open_editor_window(workspace, start_page, cx);
@@ -469,7 +589,7 @@ pub fn sentence(message: &str) -> String {
 
 /// The background and margins of every screen, with the window's title
 /// strip on Linux (see `window_frame`).
-fn screen_frame(window: &mut Window, cx: &mut App) -> gpui::Div {
+pub(crate) fn screen_frame(window: &mut Window, cx: &mut App) -> gpui::Div {
     let corners = window_frame::corner_radii(window);
     window_frame::round_like_window(div(), corners)
         .relative()
@@ -488,7 +608,7 @@ fn screen_frame(window: &mut Window, cx: &mut App) -> gpui::Div {
         .line_height(px(20.))
 }
 
-fn title(text: &'static str) -> impl IntoElement {
+pub(crate) fn title(text: &'static str) -> impl IntoElement {
     div()
         .text_size(px(20.))
         .line_height(px(26.))
@@ -512,9 +632,14 @@ pub fn show_folder_label() -> &'static str {
 
 /// A button: filled with the accent color when `primary`, outlined
 /// otherwise.
-fn button(id: &'static str, label: &'static str, primary: bool) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn button(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    primary: bool,
+) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
+        .debug_selector(move || id.to_string())
         .px(px(14.))
         .py(px(6.))
         .rounded(px(6.))
@@ -529,5 +654,5 @@ fn button(id: &'static str, label: &'static str, primary: bool) -> gpui::Statefu
                     .hover(|style| style.bg(theme::hover()))
             }
         })
-        .child(label)
+        .child(label.into())
 }

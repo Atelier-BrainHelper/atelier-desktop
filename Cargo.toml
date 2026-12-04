@@ -1,7 +1,7 @@
 [package]
 name = "atelier-desktop"
 description = "The Atelier desktop app (macOS, Linux, Windows), built with GPUI."
-version = "0.0.1"
+version = "0.0.2"
 edition = "2024"
 license = "AGPL-3.0-or-later"
 publish = false
@@ -52,8 +52,34 @@ latex-rust = "3.0.3"
 # enables too, so nothing more is compiled. MIT OR Apache-2.0.
 image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 
+# The app's only HTTP client (`src/network/`, ADR 0038, approved on
+# 2026-12-02): it blocks the thread it runs on, so it runs on GPUI's
+# background threads with no second async runtime. TLS in pure Rust
+# (rustls with `ring`), Mozilla's certificates built in (`webpki-roots`,
+# CDLA-Permissive-2.0); gzip. MIT OR Apache-2.0.
+ureq = "3.5.2"
+# Checks the minisign signatures of the update feed and of the downloads
+# (ADR 0038, approved on 2026-12-02). Verifies only; no dependency of its
+# own. MIT.
+minisign-verify = "0.3.0"
+# Reads the update feed, a JSON file (approved on 2026-12-03). Already
+# built for GPUI and the core. MIT OR Apache-2.0.
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "ba63a022c9a22ca66d68ef2a8f0bb9b5b0a9984d", features = ["wayland", "x11"] }
+
+# Haptic feedback on the trackpad (`src/haptics.rs`) and the system's
+# "Swipe between pages" setting (`editor::navigation_gestures`), ADR 0034,
+# approved on 2026-11-30. GPUI already depends on this crate, same version: only its
+# small haptic part is compiled in addition. Zlib OR Apache-2.0 OR MIT.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSEvent", "NSHapticFeedback"] }
+# `renamex_np`, which swaps the installed app and its update in one step
+# (`src/updates/install.rs`, approved on 2026-12-03). Already built for
+# GPUI. MIT OR Apache-2.0.
+libc = "0.2"
 
 [dev-dependencies]
 # Temporary folders for the tests of the startup (opening a workspace

@@ -1,6 +1,6 @@
-//! The editor window (phase 0 prototype): a sidebar with the tree of pages,
-//! a top bar with back and forward buttons and a breadcrumb, and the block
-//! editor of the open page.
+//! The editor window: a sidebar with the tree of documents, a top bar with
+//! back and forward buttons and a breadcrumb, and the open document: a
+//! page's blocks, a database's views, or a whiteboard.
 //!
 //! - One [`Editor`] owns the [`Workspace`] and receives every keyboard and
 //!   text input event for the open page. Each change to the page goes
@@ -22,8 +22,14 @@
 //! - `block_selection`: selecting whole blocks, and what keys do to them;
 //! - `block_drag`: dragging blocks by their ⋮⋮ handle;
 //! - `block_flash`: the flash of the block a search result leads to;
+//! - `navigation_gestures`: the trackpad's swipe and the mouse's back and
+//!   forward buttons;
 //! - `block_menu`: the menu of a ⋮⋮ click or a right-click on a block;
 //! - `notice`: the bar that shows errors (a page that can't be opened…);
+//! - `read_only_banner`: the bar of a read-only workspace (a newer
+//!   Atelier's, ADR 0039), whose edits are all refused;
+//! - `notification_card`: a card in the corner that tells about something
+//!   new ("Atelier was updated", with "What's new");
 //! - `text_styles`: Cmd+B, Cmd+I, Cmd+U, Cmd+Shift+S and Cmd+E on text;
 //! - `link_editor`: web links (Cmd+K, pasting an address, Cmd+click);
 //! - `page_palette`: the search of pages (Cmd+K) and "Move to";
@@ -38,6 +44,9 @@
 //! - `sidebar_keyboard`: the keyboard in the tree (arrows, copy, paste,
 //!   duplicate);
 //! - `sidebar_drag`: reorganizing the tree of pages by dragging them;
+//! - `document_drop`: carrying a document between the tree and the open
+//!   document (a page block or a card to the tree, a row of the tree to the
+//!   open page, whiteboard or database);
 //! - `page_cover`: a page's cover (an image or a pattern);
 //! - `cover_picker`: the panel choosing a cover (pattern, local file);
 //! - `cover_pattern`: drawing the dot grid and graph paper covers;
@@ -62,6 +71,7 @@
 //! - `whiteboard_view`: a whiteboard shown in the window: its canvas, its
 //!   cards, its title and its toolbar (ADR 0025).
 
+mod backups;
 mod block_drag;
 mod block_flash;
 mod block_menu;
@@ -76,11 +86,13 @@ mod cover_pattern;
 mod cover_picker;
 mod date_editor;
 mod decoded_images;
+mod document_drop;
 mod drag_label;
 mod emoji_colors;
 mod equation_blocks;
 mod equation_editor;
 mod equation_render;
+mod export_screen;
 mod file_blocks;
 mod gallery;
 mod hover_trail;
@@ -93,14 +105,18 @@ mod link_editor;
 mod material;
 mod mentions;
 mod menu;
+mod navigation_gestures;
 mod notice;
+mod notification_card;
 mod omnisearch;
 mod page_cover;
 mod page_menu;
 mod page_palette;
 mod property_menu;
+mod read_only_banner;
 mod row_selection;
 mod settings;
+mod shortcuts_screen;
 mod sidebar;
 mod sidebar_drag;
 mod sidebar_folds;
@@ -112,14 +128,18 @@ pub(crate) mod test_support;
 mod text_field;
 mod text_menu;
 mod text_styles;
+mod tooltip;
 mod trash;
+mod updates_settings;
 mod view_cache;
 mod view_filters;
 mod view_menu;
 mod view_sorts;
 mod whiteboard_view;
+mod whiteboard_zoom;
 mod workspace_name;
 
+pub(crate) use backups::backup_folder_of;
 pub(crate) use page_cover::read_image_file;
 
 use std::{
@@ -139,11 +159,11 @@ use atelier_core::{
 use gpui::{
     Action, AnyElement, App, Bounds, BoxShadow, ClipboardItem, Context, CursorStyle,
     ElementInputHandler, EntityInputHandler, FocusHandle, Focusable, Font, FontStyle, FontWeight,
-    Hsla, KeyBinding, KeyBindingContextPredicate, ListAlignment, ListState, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, ScrollHandle,
-    SharedString, StrikethroughStyle, StyledText, Task, TextLayout, TextRun, UTF16Selection,
-    UnderlineStyle, Window, actions, anchored, canvas, deferred, div, fill, font, list, point,
-    prelude::*, px, size, svg,
+    Hsla, ListAlignment, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    NavigationDirection, Pixels, Point, ScrollEvent, ScrollHandle, SharedString,
+    StrikethroughStyle, StyledText, Task, TextLayout, TextRun, UTF16Selection, UnderlineStyle,
+    Window, actions, anchored, canvas, deferred, div, fill, font, list, point, prelude::*, px,
+    size, svg,
 };
 
 use crate::navigation::NavigationHistory;
@@ -217,6 +237,7 @@ actions!(
         SelectBlockUp,
         SelectBlockDown,
         DuplicateBlocks,
+        OpenBlockMenu,
         MoveBlocksUp,
         MoveBlocksDown,
         ToggleBold,
@@ -228,137 +249,9 @@ actions!(
         ToggleEquation,
         ToggleSettings,
         ToggleSidebar,
+        ShowKeyboardShortcuts,
     ]
 );
-
-/// Registers the editor's keyboard shortcuts.
-///
-/// Shortcuts use Cmd on macOS and Ctrl elsewhere; word-by-word movement and
-/// deletion use Option on macOS and Ctrl elsewhere. Since Ctrl+arrows move by
-/// word outside macOS, the start and end of a block are only reached with
-/// Home and End there (Cmd+arrows on macOS). They only apply inside
-/// the `"Editor"` key context (see [`Editor`]'s `render`).
-///
-/// Shortcuts are written for a US (QWERTY) keyboard and adapted to the
-/// user's keyboard layout the way macOS adapts menu shortcuts: on a French
-/// AZERTY keyboard, Cmd+Option+1 is typed on the `&` key (the one labelled
-/// 1), and Cmd+[ becomes Cmd+^. The bindings must be registered again when
-/// the layout changes (see `main.rs`).
-///
-/// Later, every command will live in a single command registry (name,
-/// shortcut, icon) so that menus, the command palette and hover tooltips are
-/// generated from one place, as planned in `architecture/desktop-interface.md`
-/// (docs repository).
-pub fn bind_keys(cx: &mut App) {
-    let (command_key, word_key) = if cfg!(target_os = "macos") {
-        ("cmd", "alt")
-    } else {
-        ("ctrl", "ctrl")
-    };
-    let editor_context: Rc<KeyBindingContextPredicate> =
-        KeyBindingContextPredicate::parse("Editor")
-            .expect("the context name is valid")
-            .into();
-    // `true`: adapt the shortcut to the keyboard layout (see above).
-    let shortcut = |keys: &str, action: Box<dyn Action>| {
-        KeyBinding::load(keys, action, Some(editor_context.clone()), true, None, cx)
-            .expect("the shortcuts below are valid")
-    };
-
-    let mut bindings = vec![
-        shortcut("backspace", Box::new(Backspace)),
-        shortcut("delete", Box::new(Delete)),
-        shortcut(
-            &format!("{word_key}-backspace"),
-            Box::new(DeleteWordBackward),
-        ),
-        shortcut(&format!("{word_key}-delete"), Box::new(DeleteWordForward)),
-        shortcut("left", Box::new(Left)),
-        shortcut("right", Box::new(Right)),
-        shortcut("up", Box::new(Up)),
-        shortcut("down", Box::new(Down)),
-        shortcut("shift-left", Box::new(SelectLeft)),
-        shortcut("shift-right", Box::new(SelectRight)),
-        shortcut(&format!("{word_key}-left"), Box::new(WordLeft)),
-        shortcut(&format!("{word_key}-right"), Box::new(WordRight)),
-        shortcut(&format!("{word_key}-shift-left"), Box::new(SelectWordLeft)),
-        shortcut(
-            &format!("{word_key}-shift-right"),
-            Box::new(SelectWordRight),
-        ),
-        shortcut("home", Box::new(BlockStart)),
-        shortcut("end", Box::new(BlockEnd)),
-        shortcut("shift-home", Box::new(SelectToBlockStart)),
-        shortcut("shift-end", Box::new(SelectToBlockEnd)),
-        shortcut(&format!("{command_key}-a"), Box::new(SelectAll)),
-        shortcut("enter", Box::new(Enter)),
-        shortcut("shift-enter", Box::new(InsertLineBreak)),
-        shortcut("escape", Box::new(Escape)),
-        shortcut(&format!("{command_key}-c"), Box::new(Copy)),
-        shortcut(&format!("{command_key}-x"), Box::new(Cut)),
-        shortcut(&format!("{command_key}-v"), Box::new(Paste)),
-        shortcut(&format!("{command_key}-enter"), Box::new(ToggleTodo)),
-        // Nesting blocks.
-        shortcut("tab", Box::new(Indent)),
-        shortcut("shift-tab", Box::new(Outdent)),
-        // Selecting whole blocks (ADR 0010).
-        shortcut("shift-up", Box::new(SelectBlockUp)),
-        shortcut("shift-down", Box::new(SelectBlockDown)),
-        shortcut(&format!("{command_key}-d"), Box::new(DuplicateBlocks)),
-        // Text styles (Ctrl instead of Cmd outside macOS).
-        shortcut(&format!("{command_key}-b"), Box::new(ToggleBold)),
-        shortcut(&format!("{command_key}-i"), Box::new(ToggleItalic)),
-        shortcut(&format!("{command_key}-u"), Box::new(ToggleUnderline)),
-        shortcut(
-            &format!("{command_key}-shift-s"),
-            Box::new(ToggleStrikethrough),
-        ),
-        shortcut(&format!("{command_key}-e"), Box::new(ToggleInlineCode)),
-        shortcut(&format!("{command_key}-k"), Box::new(EditLink)),
-        shortcut(&format!("{command_key}-shift-e"), Box::new(ToggleEquation)),
-        shortcut(&format!("{command_key}-,"), Box::new(ToggleSettings)),
-        shortcut(&format!("{command_key}-s"), Box::new(ToggleSidebar)),
-        shortcut(&format!("{command_key}-\\"), Box::new(ToggleSidebar)),
-        // Moving blocks up and down, with their children.
-        shortcut(&format!("{command_key}-shift-up"), Box::new(MoveBlocksUp)),
-        shortcut(
-            &format!("{command_key}-shift-down"),
-            Box::new(MoveBlocksDown),
-        ),
-        // "Turn into…": Cmd+Alt and a digit.
-        shortcut(&format!("{command_key}-alt-0"), Box::new(TurnIntoText)),
-        shortcut(&format!("{command_key}-alt-1"), Box::new(TurnIntoHeading1)),
-        shortcut(&format!("{command_key}-alt-2"), Box::new(TurnIntoHeading2)),
-        shortcut(&format!("{command_key}-alt-3"), Box::new(TurnIntoHeading3)),
-        shortcut(&format!("{command_key}-alt-4"), Box::new(TurnIntoTodo)),
-        shortcut(&format!("{command_key}-alt-5"), Box::new(TurnIntoBulleted)),
-        shortcut(&format!("{command_key}-alt-6"), Box::new(TurnIntoNumbered)),
-        shortcut(&format!("{command_key}-alt-7"), Box::new(TurnIntoToggle)),
-        // Back and forward between pages, as in web browsers.
-        shortcut(&format!("{command_key}-["), Box::new(GoBack)),
-        shortcut(&format!("{command_key}-]"), Box::new(GoForward)),
-        shortcut(&format!("{command_key}-z"), Box::new(Undo)),
-        shortcut(&format!("{command_key}-shift-z"), Box::new(Redo)),
-    ];
-    if cfg!(target_os = "macos") {
-        bindings.extend([
-            // Cmd+arrows go to the start or end of the block, and
-            // Cmd+Backspace deletes to its start, as in every macOS text
-            // field. Elsewhere Ctrl+arrows and Ctrl+Backspace already work
-            // by word, and Home and End do the rest.
-            shortcut("cmd-left", Box::new(BlockStart)),
-            shortcut("cmd-right", Box::new(BlockEnd)),
-            shortcut("cmd-shift-left", Box::new(SelectToBlockStart)),
-            shortcut("cmd-shift-right", Box::new(SelectToBlockEnd)),
-            shortcut("cmd-backspace", Box::new(DeleteToBlockStart)),
-            shortcut("ctrl-cmd-space", Box::new(ShowCharacterPalette)),
-        ]);
-    } else {
-        // Ctrl+Y is the usual Redo on Windows and Linux.
-        bindings.push(shortcut("ctrl-y", Box::new(Redo)));
-    }
-    cx.bind_keys(bindings);
-}
 
 /// Text layout of each block from the last frame (`None` for blocks without
 /// text: dividers and page blocks).
@@ -536,6 +429,17 @@ pub struct Editor {
     /// Documents visited in this window; its current document is the one
     /// shown: a page (or a database), or a whiteboard.
     history: NavigationHistory,
+    /// Follows the trackpad's two-finger swipe, to go back or forward
+    /// (see `navigation_gestures`).
+    swipe: navigation_gestures::SwipeTracker,
+    /// Set by content that scrolls sideways (a table, a board, the
+    /// whiteboard) when the scroll event being handled moved it, and by the
+    /// parts that never swipe (the sidebar, the breadcrumb): the gesture is
+    /// then theirs, not a swipe. Read and cleared by
+    /// [`Editor::follow_swipe`], which hears the event last.
+    scroll_moved_content_sideways: bool,
+    /// The swipe's arrow sliding back out after the fingers left.
+    swipe_arrow_exit: Option<navigation_gestures::SwipeArrowExit>,
     /// The page the page's code works on (cursor, blocks, menus): the
     /// current document when it is a page, the last page shown while a
     /// whiteboard is shown. Always a loaded page of the workspace (see
@@ -598,6 +502,12 @@ pub struct Editor {
     listed_header: (Option<PageIcon>, Option<PageCover>),
     /// A page pressed or dragged in the sidebar.
     sidebar_drag: Option<SidebarDrag>,
+    /// The tree's row about to unfold under a carried document.
+    pending_unfold: Option<document_drop::PendingUnfold>,
+    /// In a read-only workspace, the pages whose toggles were opened or
+    /// closed: the editor shows these copies instead of the saved pages,
+    /// for this session only (the workspace keeps its toggles as saved).
+    read_only_toggled_pages: HashMap<DocumentId, Page>,
     /// Whether the last press on a sidebar row became a drag: its click
     /// then does nothing.
     sidebar_press_dragged: bool,
@@ -657,12 +567,26 @@ pub struct Editor {
     today: CalendarDate,
     /// The message of the notice bar (an error), if any.
     notice: Option<SharedString>,
+    /// The notification card shown in the window's corner, if any.
+    notification_card: Option<notification_card::NotificationCard>,
     /// Whether the trash panel (from the bottom of the sidebar) is open.
     trash_panel_open: bool,
     /// A deletion for good waiting for the user's yes, if any.
     confirmation: Option<Confirmation>,
     /// The import running, if any (see `import_screen`).
     import: Option<import_screen::ImportRun>,
+    /// The backups of the workspace, when it is saved in a file and the
+    /// app makes them (see `backups`).
+    backups: Option<backups::Backups>,
+    /// The window asking how to export, when open (see `export_screen`).
+    export_dialog: Option<export_screen::ExportDialog>,
+    /// Whether the list of keyboard shortcuts is open (see
+    /// `shortcuts_screen`).
+    shortcuts_list_open: bool,
+    /// The export running, if any.
+    export: Option<export_screen::ExportRun>,
+    /// What the last export wrote, until the user dismisses it.
+    export_report: Option<atelier_core::ExportReport>,
     /// The report of the last import, until the user dismisses it.
     import_report: Option<atelier_core::ImportReport>,
     /// Whether that report is open.
@@ -731,6 +655,13 @@ pub struct Editor {
     private_section_open: bool,
     /// How far the sidebar's list is scrolled.
     sidebar_scroll: ScrollHandle,
+    /// How far the top bar's breadcrumb is scrolled, when it is wider than
+    /// its room.
+    breadcrumb_scroll: ScrollHandle,
+    /// The document the breadcrumb last scrolled to its end for: opening
+    /// another one brings its own crumb into view once, then the user may
+    /// scroll freely.
+    breadcrumb_scrolled_for: Cell<Option<DocumentId>>,
     /// The pages unfolding or folding in the sidebar's tree.
     sidebar_folds: SidebarFolds,
     /// Whether the sidebar is hidden, floating or pinned, and its animation.
@@ -855,9 +786,26 @@ impl Editor {
             async {}
         })
         .detach();
+        // Settings shows what the updater does as it happens, and a card
+        // says once when an update is ready.
+        if let Some(updater) = crate::updates::Updater::global(cx) {
+            cx.observe(&updater, |editor, updater, cx| {
+                let ready = updater.update(cx, |updater, _| updater.take_ready_announcement());
+                if let Some(update) = ready {
+                    editor.announce_ready_update(&update, cx);
+                }
+                cx.notify();
+            })
+            .detach();
+        }
         Self {
             workspace,
             history: NavigationHistory::new(start_page),
+            swipe: navigation_gestures::SwipeTracker::new(
+                navigation_gestures::system_allows_swipes,
+            ),
+            scroll_moved_content_sideways: false,
+            swipe_arrow_exit: None,
             shown_page: start_page,
             whiteboard: None,
             whiteboard_cameras: HashMap::new(),
@@ -882,6 +830,8 @@ impl Editor {
             icon_picker: None,
             listed_header: (None, None),
             sidebar_drag: None,
+            pending_unfold: None,
+            read_only_toggled_pages: HashMap::new(),
             sidebar_press_dragged: false,
             sidebar_row_bounds: Rc::default(),
             sidebar_keyboard_page: None,
@@ -907,9 +857,15 @@ impl Editor {
             preferences_file: None,
             today: CalendarDate::today(),
             notice: None,
+            notification_card: None,
             trash_panel_open: false,
             confirmation: None,
             import: None,
+            backups: None,
+            export_dialog: None,
+            shortcuts_list_open: false,
+            export: None,
+            export_report: None,
             import_report: None,
             import_report_open: false,
             selected_blocks: 0..0,
@@ -942,6 +898,8 @@ impl Editor {
             text_menu_place: Rc::default(),
             private_section_open: true,
             sidebar_scroll: ScrollHandle::new(),
+            breadcrumb_scroll: ScrollHandle::new(),
+            breadcrumb_scrolled_for: Cell::new(None),
             sidebar_folds: SidebarFolds::default(),
             sidebar_motion: SidebarMotion::new(),
             #[cfg(target_os = "macos")]
@@ -1067,6 +1025,7 @@ impl Editor {
         #[cfg(not(test))]
         cx.hide();
         file_blocks::forget_opened_files();
+        self.log_page_repairs();
         // The editor goes right after: it keeps an empty workspace meanwhile.
         let workspace = std::mem::replace(&mut self.workspace, Workspace::new());
         // A save that fails gives the workspace back: tried once more (a
@@ -1101,6 +1060,8 @@ impl Editor {
             }
             Err(error) => log::error!("closing: {error}"),
         }
+        // The workspace is closed: a confirmed restore can replace it.
+        self.restore_after_closing();
     }
 
     /// Saves every change now (after the timer, when changing page). If saving fails, the changes stay in memory and the next
@@ -1121,12 +1082,29 @@ impl Editor {
         for error in self.workspace.take_load_errors() {
             self.show_notice(error.to_string());
         }
+        self.log_page_repairs();
+    }
+
+    /// Logs the pages repaired as they opened (ADR 0026). Nothing was lost,
+    /// so the user isn't told; each repair means an editing operation has
+    /// a bug, which the log helps find.
+    fn log_page_repairs(&mut self) {
+        for (page_id, broken_rule) in self.workspace.take_page_repairs() {
+            log::error!(
+                "page {} was repaired as it opened: {broken_rule}",
+                page_id.0
+            );
+        }
     }
 
     // --- State helpers ------------------------------------------------------
 
-    /// The open page.
+    /// The open page: in a read-only workspace, its copy with the toggles
+    /// opened or closed in this session, if any.
     fn page(&self) -> &Page {
+        if let Some(toggled_page) = self.read_only_toggled_pages.get(&self.shown_page) {
+            return toggled_page;
+        }
         self.workspace
             .page(self.shown_page)
             .expect("the open page is the most recently used, so it stays loaded")
@@ -1134,7 +1112,16 @@ impl Editor {
 
     /// Changes the open page through the workspace, which then updates its
     /// index (titles and sub-pages shown in the sidebar and page blocks).
+    ///
+    /// A read-only workspace refuses the change: `edit` then runs on a
+    /// copy of the page, thrown away, so a way to edit the editor doesn't
+    /// block yet changes nothing instead of stopping the app.
     fn edit_page<R>(&mut self, edit: impl FnOnce(&mut Page) -> R) -> R {
+        if self.is_read_only() {
+            log::warn!("an edit reached a read-only workspace: ignored");
+            let mut thrown_away = self.page().clone();
+            return edit(&mut thrown_away);
+        }
         self.workspace
             .edit_page(self.shown_page, edit)
             .expect("the open page belongs to the workspace")
@@ -1524,6 +1511,9 @@ impl Editor {
         if self.field_key(FieldKey::Backspace, cx) {
             return;
         }
+        if self.is_read_only() {
+            return;
+        }
         if self.trash_page_of_open_menu(cx) || self.trash_sidebar_page(cx) {
             return;
         }
@@ -1543,6 +1533,9 @@ impl Editor {
         if self.field_key(FieldKey::DeleteWordBackward, cx) {
             return;
         }
+        if self.is_read_only() {
+            return;
+        }
         if self.delete_selected_blocks(cx) {
             return;
         }
@@ -1558,6 +1551,9 @@ impl Editor {
         if self.field_key(FieldKey::DeleteToStart, cx) {
             return;
         }
+        if self.is_read_only() {
+            return;
+        }
         if self.delete_selected_blocks(cx) {
             return;
         }
@@ -1566,6 +1562,9 @@ impl Editor {
 
     fn delete(&mut self, _: &Delete, _: &mut Window, cx: &mut Context<Self>) {
         if self.field_key(FieldKey::Delete, cx) {
+            return;
+        }
+        if self.is_read_only() {
             return;
         }
         if self.trash_page_of_open_menu(cx) || self.trash_sidebar_page(cx) {
@@ -1585,6 +1584,9 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         if self.field_key(FieldKey::DeleteWordForward, cx) {
+            return;
+        }
+        if self.is_read_only() {
             return;
         }
         if self.delete_selected_blocks(cx) {
@@ -1656,14 +1658,17 @@ impl Editor {
         self.set_caret(self.caret, cx);
     }
 
-    fn enter(&mut self, _: &Enter, _: &mut Window, cx: &mut Context<Self>) {
+    fn enter(&mut self, _: &Enter, window: &mut Window, cx: &mut Context<Self>) {
         if self.has_focused_field() {
-            return self.field_enter(cx);
+            return self.field_enter(window, cx);
         }
         if self.confirmation.is_some() {
             return self.confirm(cx);
         }
         if self.block_menu.is_none() && self.enter_page_from_sidebar(cx) {
+            return;
+        }
+        if self.is_read_only() {
             return;
         }
         if self.slash_menu.is_some() {
@@ -1701,6 +1706,9 @@ impl Editor {
         if enter_does_it {
             return self.enter(&Enter, window, cx);
         }
+        if self.is_read_only() {
+            return;
+        }
         let caret_block = self.caret.block;
         if !self.page().blocks[caret_block].kind.holds_line_breaks() {
             return;
@@ -1718,6 +1726,8 @@ impl Editor {
             return self.field_escape(cx);
         }
         if self.cancel_sidebar_drag(cx)
+            || self.cancel_card_press(cx)
+            || self.finish_card_marquee(cx)
             || self.cancel_row_drag(cx)
             || self.cancel_card_drag(cx)
             || self.cancel_column_resize(cx)
@@ -1729,6 +1739,7 @@ impl Editor {
             || self.escape_card_selection(cx)
             || self.close_text_menu_popup(cx)
             || self.finish_marquee(cx)
+            || self.close_shortcuts_list(cx)
             || self.cancel_confirmation(cx)
             || self.close_trash_panel(cx)
             || self.clear_row_selection(cx)
@@ -1775,6 +1786,10 @@ impl Editor {
         if self.has_focused_field() {
             return self.field_cut(cx);
         }
+        // A read-only workspace keeps what is cut: it is only copied.
+        if self.is_read_only() {
+            return self.copy(&Copy, window, cx);
+        }
         if self.copy_selected_blocks(cx) {
             self.delete_selected_blocks(cx);
             return;
@@ -1789,6 +1804,9 @@ impl Editor {
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
         if self.has_focused_field() {
             return self.field_paste(cx);
+        }
+        if self.is_read_only() {
+            return;
         }
         self.paste_clipboard(cx);
     }
@@ -1863,6 +1881,10 @@ impl Editor {
         if self.page().blocks[caret_block].kind.toggle_open().is_some() {
             return self.toggle_open(caret_block, cx);
         }
+        // A to-do's tick is part of the page: a read-only workspace keeps it.
+        if self.is_read_only() {
+            return;
+        }
         self.start_undo_step(EditKind::Other);
         self.edit_page(|page| page.toggle_todo(caret_block));
         cx.notify();
@@ -1871,8 +1893,19 @@ impl Editor {
     /// Opens or closes a toggle (its arrow, or Cmd+Enter). The cursor leaves
     /// the children it hides.
     fn toggle_open(&mut self, block_index: usize, cx: &mut Context<Self>) {
-        self.start_undo_step(EditKind::Other);
         let caret = self.caret;
+        // Reading a toggle means opening it: a read-only workspace does it
+        // on the editor's own copy of the page, never saved.
+        if self.is_read_only() {
+            let saved_page = self.page().clone();
+            let toggled_page = self
+                .read_only_toggled_pages
+                .entry(self.shown_page)
+                .or_insert(saved_page);
+            let new_caret = toggled_page.toggle_open(block_index, caret);
+            return self.set_caret(new_caret, cx);
+        }
+        self.start_undo_step(EditKind::Other);
         let new_caret = self.edit_page(|page| page.toggle_open(block_index, caret));
         self.set_caret(new_caret, cx);
     }
@@ -1885,6 +1918,9 @@ impl Editor {
             || self.has_focused_field()
             || self.indent_selected_blocks(false, cx)
         {
+            return;
+        }
+        if self.is_read_only() {
             return;
         }
         // In a code block, Tab types four spaces (the core's rule).
@@ -2444,11 +2480,15 @@ impl Editor {
         if self.sidebar_motion.pointer_moved(
             f32::from(event.position.x),
             event.pressed_button.is_some(),
+            self.carries_document(),
             Instant::now(),
         ) {
             cx.notify();
         }
         let button_is_held = event.pressed_button == Some(MouseButton::Left);
+        if self.drag_zoom_slider(event.position, cx) {
+            return;
+        }
         if self.follow_pending_marquee(event.position, button_is_held, cx) {
             return;
         }
@@ -2459,6 +2499,14 @@ impl Editor {
             if button_is_held {
                 self.update_sidebar_drag(event.position, cx);
             }
+            return;
+        }
+        if self.has_card_press() {
+            self.update_card_press(event, cx);
+            return;
+        }
+        if self.has_card_marquee() {
+            self.update_card_marquee(event, cx);
             return;
         }
         if self.row_drag.is_some() {
@@ -2546,8 +2594,14 @@ impl Editor {
     }
 
     /// Click under the last block: puts the cursor in an empty paragraph
-    /// at the end, creating it if needed.
+    /// at the end, creating it if needed. A read-only workspace gets no new
+    /// paragraph: the cursor goes to the end of the last block.
     fn put_cursor_at_page_end(&mut self, cx: &mut Context<Self>) {
+        if self.is_read_only() {
+            let last_index = self.page().blocks.len() - 1;
+            let last_length = self.page().blocks[last_index].text.len();
+            return self.set_caret(Caret::new(last_index, last_length), cx);
+        }
         let last_block = self
             .page()
             .blocks
@@ -2650,7 +2704,7 @@ impl Editor {
             return;
         };
         let owner = ViewsOwner::Database(database_id);
-        if self.shows_gallery(owner) {
+        if self.shows_gallery(owner) || self.swipe_holds(event) {
             return;
         }
         let sideways = event.delta.pixel_delta(px(20.)).x;
@@ -2662,6 +2716,9 @@ impl Editor {
             - px(2. * theme::DATABASE_SIDE_PADDING);
         let hidden_width = (self.sideways_content_width(owner) - visible_width).max(px(0.));
         let scroll_x = (self.table_scroll_x(owner) - sideways).clamp(px(0.), hidden_width);
+        if scroll_x != self.table_scroll_x(owner) {
+            self.scroll_moved_content_sideways = true;
+        }
         self.table_scroll_x.insert(owner, scroll_x);
         cx.notify();
     }
@@ -2697,7 +2754,9 @@ impl Editor {
                         index,
                     }),
             );
-            items.push(ListItem::NewTableRow(page.id));
+            if !self.is_read_only() {
+                items.push(ListItem::NewTableRow(page.id));
+            }
         }
         let backlink_count = self.backlink_count();
         if backlink_count > 0 {
@@ -2848,6 +2907,22 @@ impl Editor {
                             )
                         })
                         .when(self.is_dragged(item_index), |block| block.opacity(0.4))
+                        // Dragged page blocks would go inside this one.
+                        .when(self.is_page_block_drop_target(item_index), |block| {
+                            block.child(
+                                div()
+                                    .debug_selector(move || {
+                                        format!("block-drop-target-{item_index}")
+                                    })
+                                    .absolute()
+                                    .top(highlight_top)
+                                    .bottom_0()
+                                    .left(px(-theme::BLOCK_SELECTION_PADDING_LEFT))
+                                    .right_0()
+                                    .rounded(px(4.))
+                                    .bg(theme::page_block_drop_target()),
+                            )
+                        })
                         // A right-click opens the block menu.
                         .when(self.has_drag_handle(item_index), |block| {
                             block.on_mouse_down(
@@ -2990,13 +3065,16 @@ impl Editor {
                     .group(DRAG_HANDLE_GROUP)
                     // Image files dropped on a block go below it (the
                     // title's area makes them the cover instead).
-                    .when(item_index > 0 && item_index < block_count, |column| {
-                        column.on_drop(cx.listener(
-                            move |editor, paths: &gpui::ExternalPaths, _, cx| {
-                                editor.drop_files(item_index, paths, cx);
-                            },
-                        ))
-                    })
+                    .when(
+                        item_index > 0 && item_index < block_count && !self.is_read_only(),
+                        |column| {
+                            column.on_drop(cx.listener(
+                                move |editor, paths: &gpui::ExternalPaths, _, cx| {
+                                    editor.drop_files(item_index, paths, cx);
+                                },
+                            ))
+                        },
+                    )
                     .w(px(theme::PAGE_WIDTH))
                     .max_w_full()
                     .px(px(theme::PAGE_SIDE_PADDING))
@@ -3627,7 +3705,10 @@ impl Editor {
             .justify_center()
             .text_size(px(12.))
             .line_height(px(16.))
-            .cursor(CursorStyle::PointingHand)
+            // A read-only workspace keeps its ticks: no pointing hand.
+            .when(!self.is_read_only(), |checkbox| {
+                checkbox.cursor(CursorStyle::PointingHand)
+            })
             .map(|checkbox| {
                 if checked {
                     checkbox
@@ -3646,6 +3727,9 @@ impl Editor {
                 cx.listener(move |editor, _, _, cx| {
                     // Ticking the box must not also move the cursor.
                     cx.stop_propagation();
+                    if editor.is_read_only() {
+                        return;
+                    }
                     editor.start_undo_step(EditKind::Other);
                     editor.edit_page(|page| page.toggle_todo(block_index));
                     cx.notify();
@@ -3935,6 +4019,12 @@ impl Editor {
 }
 
 impl EntityInputHandler for Editor {
+    /// No text goes in while a screen covers the page: keys then only
+    /// reach that screen.
+    fn accepts_text_input(&self, _: &mut Window, _: &mut Context<Self>) -> bool {
+        !self.screen_covers_the_page()
+    }
+
     fn text_for_range(
         &mut self,
         range_utf16: Range<usize>,
@@ -3992,13 +4082,20 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.screen_covers_the_page() {
+            return;
+        }
         if self.typing_goes_to_field() {
             let range = range_utf16.map(|utf16_range| self.field_range_from_utf16(&utf16_range));
             return self.field_replace_text(range, new_text, false, cx);
         }
         // Typing does nothing while blocks are selected, while a
-        // confirmation waits, or on a whiteboard (outside its title).
-        if self.block_selection.is_some() || self.confirmation.is_some() || self.shows_whiteboard()
+        // confirmation waits, on a whiteboard (outside its title), or in a
+        // read-only workspace.
+        if self.block_selection.is_some()
+            || self.confirmation.is_some()
+            || self.shows_whiteboard()
+            || self.is_read_only()
         {
             return;
         }
@@ -4020,7 +4117,7 @@ impl EntityInputHandler for Editor {
             let range = range_utf16.map(|utf16_range| self.field_range_from_utf16(&utf16_range));
             return self.field_replace_text(range, new_text, true, cx);
         }
-        if self.block_selection.is_some() || self.shows_whiteboard() {
+        if self.block_selection.is_some() || self.shows_whiteboard() || self.is_read_only() {
             return;
         }
         if !self.page().blocks[self.caret.block].kind.has_text() {
@@ -4134,6 +4231,7 @@ impl Render for Editor {
         if let Some(view) = &self.whiteboard {
             // Neither the board nor the page under it may leave memory.
             self.workspace.set_pages_in_view([view.id, self.shown_page]);
+            self.advance_whiteboard_glide(window);
         } else {
             self.sync_block_list();
             self.prepare_caret_reveal();
@@ -4163,7 +4261,7 @@ impl Render for Editor {
             || self.trash_panel_open
             || self.page_menu.is_some()
             || self.is_moving_a_page_with_the_palette()
-            || self.has_sidebar_drag();
+            || self.sidebar_drag_is_over_sidebar();
         self.sidebar_motion.hold_open(sidebar_is_in_use, frame_time);
         self.sidebar_motion.advance(frame_time);
         self.sidebar_folds.advance(frame_time);
@@ -4204,20 +4302,68 @@ impl Render for Editor {
             .size_full()
             .overflow_hidden()
             .map(|root| window_frame::round_like_window(root, window_corners))
-            .bg(theme::app_background())
+            .bg(theme::app_background(self.paper_color))
             .text_color(theme::text())
             .font_family(theme::UI_FONT_FAMILY)
-            .key_context("Editor")
+            // While a screen covers the page, the editor's shortcuts are
+            // off (their context is "Editor"): only Escape, below, reaches
+            // the screen, and the app-wide ones (Quit) still work.
+            .key_context(if self.screen_covers_the_page() {
+                "CoveredEditor"
+            } else {
+                "Editor"
+            })
             .track_focus(&self.focus_handle)
-            .on_action(Self::page_action(cx, Self::backspace))
-            .on_action(Self::page_action(cx, Self::delete))
+            .on_scroll(cx.listener(Self::follow_swipe))
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|editor, _, window, cx| {
+                    editor.on_navigation_button(NavigationDirection::Back, window, cx);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Forward),
+                cx.listener(|editor, _, window, cx| {
+                    editor.on_navigation_button(NavigationDirection::Forward, window, cx);
+                }),
+            )
+            .when(self.screen_covers_the_page(), |root| {
+                root.on_key_down(cx.listener(|editor, event: &gpui::KeyDownEvent, _, cx| {
+                    if event.keystroke.key == "escape" {
+                        editor.close_covering_screen(cx);
+                    }
+                    cx.stop_propagation();
+                }))
+            })
+            // Delete and Backspace also reach a whiteboard: they move its
+            // selected cards to the Bin.
+            .on_action(cx.listener(|editor, action: &Backspace, window, cx| {
+                if !editor.trash_selected_cards(cx) && editor.keys_go_to_page() {
+                    editor.backspace(action, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|editor, action: &Delete, window, cx| {
+                if !editor.trash_selected_cards(cx) && editor.keys_go_to_page() {
+                    editor.delete(action, window, cx);
+                }
+            }))
             .on_action(Self::page_action(cx, Self::delete_word_backward))
             .on_action(Self::page_action(cx, Self::delete_word_forward))
             .on_action(Self::page_action(cx, Self::delete_to_block_start))
             .on_action(Self::page_action(cx, Self::left))
             .on_action(Self::page_action(cx, Self::right))
-            .on_action(Self::page_action(cx, Self::up))
-            .on_action(Self::page_action(cx, Self::down))
+            // Up, Down and Enter also reach a whiteboard: they drive its
+            // cards' menu when the keyboard opened it.
+            .on_action(cx.listener(|editor, action: &Up, window, cx| {
+                if !editor.move_card_menu_highlight(false, cx) && editor.keys_go_to_page() {
+                    editor.up(action, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|editor, action: &Down, window, cx| {
+                if !editor.move_card_menu_highlight(true, cx) && editor.keys_go_to_page() {
+                    editor.down(action, window, cx);
+                }
+            }))
             .on_action(Self::page_action(cx, Self::select_left))
             .on_action(Self::page_action(cx, Self::select_right))
             .on_action(Self::page_action(cx, Self::word_left))
@@ -4229,7 +4375,11 @@ impl Render for Editor {
             .on_action(Self::page_action(cx, Self::select_to_block_start))
             .on_action(Self::page_action(cx, Self::select_to_block_end))
             .on_action(Self::page_action(cx, Self::select_all))
-            .on_action(Self::page_action(cx, Self::enter))
+            .on_action(cx.listener(|editor, action: &Enter, window, cx| {
+                if !editor.pick_highlighted_card_menu_line(cx) && editor.keys_go_to_page() {
+                    editor.enter(action, window, cx);
+                }
+            }))
             // Escape also reaches a whiteboard: it leaves its cards'
             // selection.
             .on_action(cx.listener(|editor, action: &Escape, window, cx| {
@@ -4270,6 +4420,10 @@ impl Render for Editor {
                     }
                 },
             ))
+            // Reaches a whiteboard too: there it opens the cards' menu.
+            .on_action(cx.listener(|editor, _: &OpenBlockMenu, _, cx| {
+                editor.toggle_block_menu_from_keyboard(cx);
+            }))
             .on_action(Self::page_action(cx, |editor, _: &ToggleBold, _, cx| {
                 editor.toggle_text_style(TextStyle::Bold, cx);
             }))
@@ -4294,6 +4448,9 @@ impl Render for Editor {
                     editor.toggle_text_style(TextStyle::Code, cx);
                 },
             ))
+            .on_action(cx.listener(|editor, _: &ShowKeyboardShortcuts, _, cx| {
+                editor.open_shortcuts_list(cx);
+            }))
             .on_action(cx.listener(|editor, _: &ToggleSettings, _, cx| {
                 editor.toggle_settings(cx);
             }))
@@ -4386,11 +4543,23 @@ impl Render for Editor {
                             .flex()
                             .flex_col()
                             .child(self.render_top_bar(window, cx))
+                            .children(self.render_read_only_banner(cx))
                             .children(self.render_notice(cx))
                             .children(self.render_trash_bar(cx)),
                     )
                     // The board's title field receives typed text.
                     .child(self.render_input_fallback(cx))
+            }))
+            // The strip above the page and the pinned sidebar moves the
+            // window. Not over a board: the board reaches the window's top
+            // edge, and its own top bar moves the window there.
+            .children((!showing_whiteboard).then(|| {
+                window_frame::drag_area("top-edge-drag-area", window, cx)
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w_full()
+                    .h(px(theme::PAGE_INSET))
             }))
             .children((!showing_whiteboard).then(|| {
                 div()
@@ -4402,16 +4571,12 @@ impl Render for Editor {
                     .rounded(px(theme::PAGE_CORNER_RADIUS))
                     .overflow_hidden()
                     .bg(theme::background())
-                    .shadow(vec![BoxShadow {
-                        color: theme::page_shadow(),
-                        offset: point(px(0.), px(4.)),
-                        blur_radius: px(18.),
-                        spread_radius: px(0.),
-                        inset: false,
-                    }])
+                    .border_1()
+                    .border_color(theme::page_outline())
                     .flex()
                     .flex_col()
                     .child(self.render_top_bar(window, cx))
+                    .children(self.render_read_only_banner(cx))
                     .children(self.render_notice(cx))
                     .children(self.render_trash_bar(cx))
                     .child(
@@ -4431,8 +4596,10 @@ impl Render for Editor {
                             )
                             .child(self.render_input_fallback(cx)),
                     )
+                    .children(self.render_database_drop_outline())
             }))
             .child(self.render_sidebar(window, cx))
+            .children(self.render_swipe_arrow(window))
             .children(self.render_marquee())
             .children(self.render_block_menu(window, cx))
             .children(self.render_page_menu(cx))
@@ -4444,10 +4611,14 @@ impl Render for Editor {
             .children(self.render_date_editor(cx))
             .children(self.render_icon_picker(cx))
             .children(self.render_cover_picker(cx))
-            .children(self.render_sidebar_drag_label())
+            .children(self.render_document_drag_label())
             .children(self.render_row_drag_label())
             .children(self.render_card_drag_label())
             .children(self.render_import_report(cx))
+            .children(self.render_settings_screen(cx))
+            .children(self.render_export_dialog(cx))
+            .children(self.render_shortcuts_list(cx))
+            .children(self.render_notification_card(cx))
             .children(self.render_confirmation(window_corners, cx));
         window_frame::frame(content, window)
     }
@@ -4471,6 +4642,25 @@ mod tests {
     } else {
         "ctrl"
     };
+
+    #[gpui::test]
+    fn on_azerty_the_digit_keys_turn_blocks_into_headings(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 3));
+        cx.update(|_, cx| {
+            cx.clear_key_bindings();
+            let layout = crate::commands::french_azerty(cx.platform_info().os);
+            crate::commands::bind_keys_for(&layout, cx);
+        });
+        let second_block_kind = |editor: &gpui::Entity<super::Editor>,
+                                 cx: &mut gpui::VisualTestContext| {
+            editor.read_with(cx, |editor, _| editor.page().blocks[1].kind)
+        };
+        // The key labelled "1" types "&" on AZERTY.
+        cx.simulate_keystrokes("secondary-alt-&");
+        assert_eq!(second_block_kind(&editor, cx), BlockKind::Heading1);
+        cx.simulate_keystrokes("secondary-alt-0");
+        assert_eq!(second_block_kind(&editor, cx), BlockKind::Heading1);
+    }
 
     #[gpui::test]
     fn shift_enter_starts_a_new_line_in_the_same_block(cx: &mut TestAppContext) {

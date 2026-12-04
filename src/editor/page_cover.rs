@@ -575,10 +575,13 @@ impl Editor {
                         }),
                     )
                 })
-                .drag_over::<ExternalPaths>(|style, _, _, _| style.opacity(0.7))
-                .on_drop(cx.listener(move |editor, paths: &ExternalPaths, _, cx| {
-                    editor.drop_cover_files(page, paths, cx);
-                }))
+                .when(!self.is_read_only(), |cover| {
+                    cover
+                        .drag_over::<ExternalPaths>(|style, _, _, _| style.opacity(0.7))
+                        .on_drop(cx.listener(move |editor, paths: &ExternalPaths, _, cx| {
+                            editor.drop_cover_files(page, paths, cx);
+                        }))
+                })
                 .child(content)
                 // Measures the frame: the image's place depends on its width.
                 .child(
@@ -615,7 +618,8 @@ impl Editor {
                             ),
                     )
                 })
-                .child(buttons)
+                // "Change cover", "Reposition" and "Remove" all change it.
+                .when(!self.is_read_only(), |cover| cover.child(buttons))
                 .into_any_element(),
         )
     }
@@ -626,6 +630,9 @@ impl Editor {
         header: Element,
         cx: &mut Context<Self>,
     ) -> Element {
+        if self.is_read_only() {
+            return header;
+        }
         let page = self.shown_page;
         header.on_drop(cx.listener(move |editor, paths: &ExternalPaths, _, cx| {
             editor.drop_cover_files(page, paths, cx);
@@ -638,6 +645,9 @@ impl Editor {
     /// dashed outline: dropping an image there (or anywhere on the title)
     /// makes it the cover.
     pub(super) fn render_page_header_actions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.is_read_only() {
+            return None;
+        }
         let page = self.shown_page;
         let info = self.workspace.info(page);
         let lacks_icon = info.is_some_and(|info| info.icon.is_none());

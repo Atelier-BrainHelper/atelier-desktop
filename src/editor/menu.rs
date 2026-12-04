@@ -2,8 +2,9 @@
 //! an optional grey title, then groups of buttons between thin separators.
 //! Each button has an icon, a label and, on the right, its shortcut.
 //!
-//! Only the look lives here. Each menu (the page menu for now, then the
-//! block and text menus) decides which buttons it shows and what they do.
+//! Only the look lives here. Each menu (the page, block, text, property
+//! and view menus, the cards' menu of a whiteboard…) decides which buttons
+//! it shows and what they do.
 //! A menu always stays inside the window: [`at_position`] slides it back
 //! in when it would overflow, keeping a small margin from the edges. It
 //! fades in when it opens ([`fade_in`]), and its buttons light up under the
@@ -23,12 +24,13 @@ use super::material::{self, PaperCorners};
 use crate::theme;
 
 /// A keyboard shortcut, as a menu shows it next to a button.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Shortcut {
     /// No shortcut.
     None,
-    /// The command key (Ctrl outside macOS) with this key: `⌘C`.
-    Command(&'static str),
+    /// The keys of a command, as the user types them on their keyboard
+    /// (`⌘C`, `Ctrl+C`): see [`Shortcut::of`].
+    Keys(SharedString),
     /// The key that deletes: `⌫` on macOS, `Delete` elsewhere.
     Delete,
     /// A click while holding the command key: `⌘` and a hand.
@@ -40,8 +42,14 @@ pub(super) enum Shortcut {
 }
 
 impl Shortcut {
+    /// The shortcut that runs `action`, adapted to the user's keyboard by
+    /// the command registry; none when the action has no shortcut.
+    pub(super) fn of(action: &dyn gpui::Action, cx: &gpui::App) -> Shortcut {
+        crate::commands::shortcut_label(action, cx).map_or(Shortcut::None, Shortcut::Keys)
+    }
+
     /// The text shown for the shortcut, before any hand icon.
-    pub(super) fn label(self) -> String {
+    pub(super) fn label(&self) -> String {
         let command = if cfg!(target_os = "macos") {
             "⌘"
         } else {
@@ -49,7 +57,7 @@ impl Shortcut {
         };
         match self {
             Shortcut::None => String::new(),
-            Shortcut::Command(key) => format!("{command}{key}"),
+            Shortcut::Keys(keys) => keys.to_string(),
             Shortcut::Delete if cfg!(target_os = "macos") => "⌫".to_string(),
             Shortcut::Delete => "Delete".to_string(),
             Shortcut::CommandClick => command.to_string(),
@@ -512,7 +520,6 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn shortcuts_use_the_command_symbol_on_macos() {
-        assert_eq!(Shortcut::Command("C").label(), "⌘C");
         assert_eq!(Shortcut::Delete.label(), "⌫");
         assert_eq!(Shortcut::CommandClick.label(), "⌘");
         assert_eq!(Shortcut::None.label(), "");
@@ -521,7 +528,6 @@ mod tests {
     #[cfg(not(target_os = "macos"))]
     #[test]
     fn shortcuts_spell_ctrl_outside_macos() {
-        assert_eq!(Shortcut::Command("C").label(), "Ctrl+C");
         assert_eq!(Shortcut::Delete.label(), "Delete");
     }
 }

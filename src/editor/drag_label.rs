@@ -1,6 +1,7 @@
 //! The label that follows the pointer while something is dragged: a page
-//! in the sidebar, rows of a table, a board's card. All three look the
-//! same, so the user reads them as one gesture.
+//! in the sidebar or a document on its way to it, rows of a table, a
+//! board's card. They all look the same, so the user reads them as one
+//! gesture.
 
 use gpui::{AnyElement, Pixels, Point, anchored, deferred, div, point, prelude::*, px};
 
@@ -25,6 +26,7 @@ pub(super) fn drag_label(
             .snap_to_window_with_margin(px(8.))
             .child(
                 div()
+                    .debug_selector(|| "drag-label".to_string())
                     .flex()
                     .items_center()
                     .gap(px(8.))

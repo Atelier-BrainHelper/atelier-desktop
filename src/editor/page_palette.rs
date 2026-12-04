@@ -8,6 +8,8 @@
 //! - **Move to** (the page menu): choosing a page moves the menu's page
 //!   inside it, as its last sub-page; "Private" moves it to the top level.
 //!   Only the places the core allows are listed (`Workspace::can_move_page`).
+//!   "Move to" in a whiteboard's cards' menu moves every selected card's
+//!   document there, side by side (`Workspace::move_pages`).
 //! - **Data source** (`/` "Database – Inline", ADR 0023): "New data source"
 //!   makes a new database; choosing an existing database goes on to its
 //!   views.
@@ -30,6 +32,7 @@ use super::menu;
 use super::omnisearch::{self, Omnisearch};
 use super::text_field::TextField;
 use super::{Editor, displayed_icon, displayed_title};
+use crate::commands::{self, COMMANDS};
 use crate::theme;
 
 /// Most pages listed at once: typing narrows the list.
@@ -45,6 +48,9 @@ pub(super) enum PalettePurpose {
     Search,
     /// Moves this page into the chosen one.
     MovePage(DocumentId),
+    /// Moves the documents of the cards selected on the shown whiteboard
+    /// into the chosen one (read from the board, not kept here).
+    MoveSelectedCards,
     /// Chooses where a new view block at `block_index` of the open page
     /// takes its data from: a new database, or an existing one.
     DataSource {
@@ -73,6 +79,9 @@ pub(super) enum PaletteChoice {
     View(ViewId),
     /// "New view": a new table, for a view block.
     NewView,
+    /// A command of the registry, at this index of `commands::COMMANDS`
+    /// (the omnisearch's "Commands" filter).
+    Command(usize),
 }
 
 /// The name of the first line when choosing a data source.
@@ -185,9 +194,12 @@ impl Editor {
     /// Whether "Move to" is open: the floating sidebar stays out while it
     /// is, since the palette opens over it.
     pub(super) fn is_moving_a_page_with_the_palette(&self) -> bool {
-        self.page_palette
-            .as_ref()
-            .is_some_and(|palette| matches!(palette.purpose, PalettePurpose::MovePage(_)))
+        self.page_palette.as_ref().is_some_and(|palette| {
+            matches!(
+                palette.purpose,
+                PalettePurpose::MovePage(_) | PalettePurpose::MoveSelectedCards
+            )
+        })
     }
 
     /// Cmd+K: the link field when there is text to link (see
@@ -210,6 +222,16 @@ impl Editor {
         let query = palette.search_field.text().trim();
         let matching_pages = || self.workspace.documents_matching(query).into_iter();
         let mut choices: Vec<PaletteChoice> = match palette.purpose {
+            PalettePurpose::Search if palette.omnisearch.lists_commands => COMMANDS
+                .iter()
+                .enumerate()
+                .filter(|(_, command)| {
+                    command.in_palette
+                        && command.matches(query)
+                        && !(command.changes_workspace && self.workspace.is_read_only())
+                })
+                .map(|(index, _)| PaletteChoice::Command(index))
+                .collect(),
             PalettePurpose::Search => palette
                 .omnisearch
                 .results
@@ -226,6 +248,22 @@ impl Editor {
                     .filter(|&page| {
                         self.workspace
                             .can_move_page(moved_page, PagePlace::Inside(page))
+                    })
+                    .map(PaletteChoice::Page);
+                top_level.into_iter().chain(destinations).collect()
+            }
+            PalettePurpose::MoveSelectedCards => {
+                let moved = self.selected_cards_in_card_order();
+                let top_level_matches = TOP_LEVEL_NAME
+                    .to_lowercase()
+                    .starts_with(&query.to_lowercase());
+                let top_level = (top_level_matches
+                    && self.top_level_place_for_all(&moved).is_some())
+                .then_some(PaletteChoice::TopLevel);
+                let destinations = matching_pages()
+                    .filter(|&page| {
+                        self.workspace
+                            .can_move_pages(&moved, PagePlace::Inside(page))
                     })
                     .map(PaletteChoice::Page);
                 top_level.into_iter().chain(destinations).collect()
@@ -276,6 +314,14 @@ impl Editor {
         self.workspace.can_move_page(page, place).then_some(place)
     }
 
+    /// The top level's place for `pages` together: after the last top-level
+    /// document, when they can all go there.
+    fn top_level_place_for_all(&self, pages: &[DocumentId]) -> Option<PagePlace> {
+        let last_top_level = *self.workspace.root_documents().last()?;
+        let place = PagePlace::After(last_top_level);
+        self.workspace.can_move_pages(pages, place).then_some(place)
+    }
+
     /// Up and Down in the palette. Returns `false` when it isn't open.
     pub(super) fn move_page_palette_highlight(
         &mut self,
@@ -309,6 +355,7 @@ impl Editor {
     pub(super) fn choose_in_page_palette(
         &mut self,
         clicked_choice: Option<usize>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let choices = self.page_palette_choices();
@@ -330,6 +377,11 @@ impl Editor {
         };
         self.close_page_palette(cx);
         match (purpose, choice) {
+            (PalettePurpose::Search, PaletteChoice::Command(index)) => {
+                // Run from the window once the palette is gone, as the
+                // command's shortcut would: the focused editor handles it.
+                window.dispatch_action((COMMANDS[index].action)(), cx);
+            }
             (PalettePurpose::Search, PaletteChoice::Page(page)) => {
                 self.open_document(page, cx);
                 if let Some(query) = content_query {
@@ -342,6 +394,15 @@ impl Editor {
             (PalettePurpose::MovePage(moved_page), PaletteChoice::TopLevel) => {
                 if let Some(place) = self.top_level_place(moved_page) {
                     self.move_page_in_tree(moved_page, place, cx);
+                }
+            }
+            (PalettePurpose::MoveSelectedCards, PaletteChoice::Page(new_parent)) => {
+                self.move_selected_cards_to(PagePlace::Inside(new_parent), cx);
+            }
+            (PalettePurpose::MoveSelectedCards, PaletteChoice::TopLevel) => {
+                let moved = self.selected_cards_in_card_order();
+                if let Some(place) = self.top_level_place_for_all(&moved) {
+                    self.move_selected_cards_to(place, cx);
                 }
             }
             (PalettePurpose::DataSource { block_index }, PaletteChoice::NewDataSource) => {
@@ -404,7 +465,7 @@ impl Editor {
         let (title, placeholder, width) = match palette.purpose {
             PalettePurpose::Search => (
                 None,
-                omnisearch::placeholder(palette.omnisearch.filter),
+                omnisearch::placeholder(&palette.omnisearch),
                 theme::PAGE_PALETTE_WIDTH,
             ),
             PalettePurpose::DataSource { .. } => (
@@ -437,6 +498,13 @@ impl Editor {
                     theme::MOVE_PALETTE_WIDTH,
                 )
             }
+            PalettePurpose::MoveSelectedCards => {
+                let title = match self.selected_cards_in_card_order().len() {
+                    1 => "Move 1 card to".to_string(),
+                    count => format!("Move {count} cards to"),
+                };
+                (Some(title), "Search a page", theme::MOVE_PALETTE_WIDTH)
+            }
         };
         let position = palette.position.unwrap_or_else(|| {
             let window_width = window.viewport_size().width;
@@ -460,8 +528,13 @@ impl Editor {
                 .child(match palette.purpose {
                     PalettePurpose::DataSource { .. } => "No databases found",
                     PalettePurpose::View { .. } => "No views found",
+                    PalettePurpose::Search if palette.omnisearch.lists_commands => {
+                        "No commands found"
+                    }
                     PalettePurpose::Search => "No results",
-                    PalettePurpose::MovePage(_) => "No pages found",
+                    PalettePurpose::MovePage(_) | PalettePurpose::MoveSelectedCards => {
+                        "No pages found"
+                    }
                 })
                 .into_any_element()
         } else {
@@ -510,6 +583,7 @@ impl Editor {
         is_highlighted: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let mut shortcut = None;
         let (icon, title, path) = match choice {
             PaletteChoice::Page(page) => {
                 let info = self.workspace.info(page);
@@ -550,6 +624,15 @@ impl Editor {
                 NEW_VIEW_NAME.to_string(),
                 "A new table".to_string(),
             ),
+            PaletteChoice::Command(index) => {
+                let command = &COMMANDS[index];
+                shortcut = commands::shortcut_label((command.action)().as_ref(), cx);
+                (
+                    DisplayedIcon::Symbol("icons/chevron-right.svg"),
+                    command.name.to_string(),
+                    command.group.name().to_string(),
+                )
+            }
         };
         let excerpt = match choice {
             PaletteChoice::Page(page) => self
@@ -573,7 +656,14 @@ impl Editor {
                     .text_size(px(theme::MENU_TEXT_SIZE))
                     .text_color(theme::menu_text_secondary())
                     .child(SharedString::from(path)),
-            );
+            )
+            .children(shortcut.map(|keys| {
+                div()
+                    .flex_none()
+                    .text_size(px(theme::MENU_TEXT_SIZE))
+                    .text_color(theme::menu_text_secondary())
+                    .child(keys)
+            }));
         div()
             .id(("page-palette-line", choice_index))
             .debug_selector(move || format!("page-palette-line-{choice_index}"))
@@ -605,9 +695,9 @@ impl Editor {
             }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |editor, _, _, cx| {
+                cx.listener(move |editor, _, window, cx| {
                     cx.stop_propagation();
-                    editor.choose_in_page_palette(Some(choice_index), cx);
+                    editor.choose_in_page_palette(Some(choice_index), window, cx);
                 }),
             )
             .into_any_element()

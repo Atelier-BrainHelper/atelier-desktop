@@ -24,6 +24,9 @@ impl Editor {
 
     /// Turns the name into a text field, its whole text selected.
     pub(super) fn start_renaming_workspace(&mut self, cx: &mut Context<Self>) {
+        if self.is_read_only() {
+            return;
+        }
         self.close_fields(cx);
         let current_name = self.displayed_workspace_name().to_string();
         self.workspace_name_field = Some(TextField::all_selected(current_name));
@@ -67,8 +70,9 @@ impl Editor {
             .flex()
             .items_center()
             .gap(px(8.))
-            .border_t_1()
-            .border_color(theme::sidebar_control())
+            // The avatar's centre on a column of dots, like the icons above.
+            .pl(px(theme::SIDEBAR_CONTENT_INSET + 1.))
+            .pr(px(8.))
             .text_size(px(15.))
             .line_height(px(17.))
             .cursor(CursorStyle::IBeam)

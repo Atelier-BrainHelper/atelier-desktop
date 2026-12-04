@@ -5,7 +5,8 @@
 //! menu on its "new property" page: a list of types. The view menu's "Edit
 //! properties" opens it too, under the view settings button.
 //!
-//! Filter doesn't work yet: views get their filters later (ADR 0008).
+//! "Filter" adds a filter on the property to the shown view and opens it
+//! in the view menu (see `view_filters`).
 //!
 //! Every change goes through `Workspace::edit_database`, which also updates
 //! the rows (a retyped property converts their values), and is one undo
@@ -160,6 +161,10 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         let database = owner.database();
+        // Sorting, filtering, hiding and editing all change the database.
+        if self.is_read_only() {
+            return;
+        }
         self.close_fields(cx);
         let Some(definition) = self
             .workspace

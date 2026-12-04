@@ -40,35 +40,21 @@ static GRAIN_TILE: LazyLock<Arc<Image>> = LazyLock::new(|| {
     ))
 });
 
-/// The sheet behind the page: dots, then grain. Dots under the page are
-/// skipped, and none comes near the window's edges, which keeps the corners
-/// of the page clean.
+/// The sheet behind the page: dots, then grain. The dots cover the whole
+/// window, edge to edge, on the grid the panels line up on; those under the
+/// page are skipped.
 pub(super) fn app_background(page_left: f32) -> impl IntoElement {
     let dots = canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
             let width = f32::from(bounds.size.width);
             let height = f32::from(bounds.size.height);
-            let last_x =
-                (page_left + theme::PAGE_CORNER_RADIUS).min(width - theme::DOT_EDGE_MARGIN);
-            let last_y = height - theme::DOT_EDGE_MARGIN;
-            let dot_size = size(
-                px(theme::BACKGROUND_DOT_DIAMETER),
-                px(theme::BACKGROUND_DOT_DIAMETER),
-            );
+            let last_x = (page_left + theme::PAGE_CORNER_RADIUS).min(width);
             let mut dot_y = theme::DOT_ORIGIN;
-            while dot_y <= last_y {
+            while dot_y <= height {
                 let mut dot_x = theme::DOT_ORIGIN;
                 while dot_x <= last_x {
-                    let origin = bounds.origin
-                        + point(
-                            px(dot_x - theme::BACKGROUND_DOT_DIAMETER / 2.),
-                            px(dot_y - theme::BACKGROUND_DOT_DIAMETER / 2.),
-                        );
-                    window.paint_quad(
-                        fill(Bounds::new(origin, dot_size), theme::background_dot())
-                            .corner_radii(px(theme::BACKGROUND_DOT_DIAMETER / 2.)),
-                    );
+                    paint_background_dot(bounds.origin + point(px(dot_x), px(dot_y)), 1., window);
                     dot_x += theme::DOT_PITCH;
                 }
                 dot_y += theme::DOT_PITCH;
@@ -86,6 +72,42 @@ pub(super) fn app_background(page_left: f32) -> impl IntoElement {
         .size_full()
         .child(dots)
         .child(paper_grain(PaperCorners::Square, theme::BACKGROUND_GRAIN))
+}
+
+/// Paints one dot of the app's background (or of a whiteboard) centred on
+/// `centre`, at `opacity` (0 to 1) of its colour.
+pub(super) fn paint_background_dot(centre: Point<Pixels>, opacity: f32, window: &mut Window) {
+    let radius = px(theme::BACKGROUND_DOT_DIAMETER / 2.);
+    window.paint_quad(
+        fill(
+            dot_bounds(centre, window.scale_factor()),
+            theme::background_dot().opacity(opacity),
+        )
+        .corner_radii(radius),
+    );
+}
+
+/// Where a dot centred on `centre` is drawn, on a screen with
+/// `scale_factor` device pixels per pixel. GPUI rounds each edge of a shape
+/// to the nearest device pixel on its own, so a dot at an uneven place would
+/// come out one device pixel wider or taller than its neighbours (a whiteboard
+/// puts dots anywhere). Here the size is a whole number of device pixels and
+/// the corner sits on a device pixel: every dot gets the same size, at most
+/// half a device pixel from its place.
+fn dot_bounds(centre: Point<Pixels>, scale_factor: f32) -> Bounds<Pixels> {
+    let device_diameter = (theme::BACKGROUND_DOT_DIAMETER * scale_factor)
+        .round()
+        .max(1.);
+    let device_left = (f32::from(centre.x) * scale_factor - device_diameter / 2.).round();
+    let device_top = (f32::from(centre.y) * scale_factor - device_diameter / 2.).round();
+    let diameter = px(device_diameter / scale_factor);
+    Bounds::new(
+        point(
+            px(device_left / scale_factor),
+            px(device_top / scale_factor),
+        ),
+        size(diameter, diameter),
+    )
 }
 
 /// How a scrolling area fades at its edges, so that its content seems to
@@ -702,6 +724,61 @@ mod tests {
     use gpui::TestAppContext;
 
     use crate::editor::test_support::{open_editor, open_editor_on};
+
+    /// The edges of `bounds` in device pixels, as GPUI rounds them.
+    fn device_edges(bounds: Bounds<Pixels>, scale_factor: f32) -> [f32; 4] {
+        [
+            f32::from(bounds.left()),
+            f32::from(bounds.top()),
+            f32::from(bounds.right()),
+            f32::from(bounds.bottom()),
+        ]
+        .map(|edge| edge * scale_factor)
+    }
+
+    #[test]
+    fn every_dot_gets_the_same_size_wherever_it_is() {
+        for scale_factor in [1., 2., 3.] {
+            let expected = (theme::BACKGROUND_DOT_DIAMETER * scale_factor).round();
+            for step in 0..400 {
+                // Uneven places, like those of a zoomed whiteboard.
+                let centre = point(
+                    px(17.3 + step as f32 * 1.137),
+                    px(40. - step as f32 * 0.713),
+                );
+                let [left, top, right, bottom] =
+                    device_edges(dot_bounds(centre, scale_factor), scale_factor);
+                for edge in [left, top, right, bottom] {
+                    assert!(
+                        (edge - edge.round()).abs() < 1e-3,
+                        "edge {edge} off the device pixels at {centre:?}"
+                    );
+                }
+                assert_eq!((right - left).round(), expected);
+                assert_eq!((bottom - top).round(), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn a_dot_stays_within_half_a_device_pixel_of_its_place() {
+        for scale_factor in [1., 2.] {
+            for step in 0..400 {
+                let centre = point(px(step as f32 * 0.37), px(5. + step as f32 * 0.91));
+                let bounds = dot_bounds(centre, scale_factor);
+                let offset = bounds.center() - centre;
+                assert!(f32::from(offset.x).abs() * scale_factor <= 0.5 + 1e-3);
+                assert!(f32::from(offset.y).abs() * scale_factor <= 0.5 + 1e-3);
+            }
+        }
+    }
+
+    #[test]
+    fn the_page_background_dots_keep_their_retina_size() {
+        let bounds = dot_bounds(point(px(36.), px(18.)), 2.);
+        assert_eq!(bounds.size.width, px(2.));
+        assert_eq!(bounds.origin, point(px(35.), px(17.)));
+    }
 
     #[test]
     fn an_edge_only_fades_when_something_is_hidden_past_it() {

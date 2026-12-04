@@ -5,6 +5,7 @@
 #   1. formatting   (cargo fmt)
 #   2. lints        (cargo clippy, warnings are errors)
 #   3. tests        (cargo test)
+#   4. script tests (the release script's golden workspace check)
 #
 # The core has its own checks in its repository (`../atelier-core/scripts/check.sh`).
 #
@@ -34,5 +35,8 @@ cargo clippy --all-targets -- -D warnings
 
 step "Tests"
 cargo test
+
+step "Script tests"
+scripts/test-check-golden-workspace.sh
 
 step "All checks passed"

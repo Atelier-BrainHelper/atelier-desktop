@@ -22,6 +22,10 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # Debug builds of GPUI and the tests filled the Linux runner's disk: keep
+  # only the line numbers (enough for a panic's backtrace), not the full
+  # debug information.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
   checks:
@@ -50,6 +54,15 @@ jobs:
           # `proto` for everything else (proto and pull requests).
           ref: ${{ github.ref_name == 'main' && 'main' || 'proto' }}
           path: atelier-core
+
+      # The Linux runner comes with about 14 GB free, too little for the
+      # builds of both repositories: remove the toolchains we never use.
+      - name: Free disk space
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
 
       - name: Install the Linux build libraries
         if: runner.os == 'Linux'

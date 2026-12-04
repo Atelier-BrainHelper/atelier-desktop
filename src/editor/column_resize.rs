@@ -70,6 +70,9 @@ impl Editor {
         event: &MouseDownEvent,
         cx: &mut Context<Self>,
     ) {
+        if self.is_read_only() {
+            return;
+        }
         self.close_fields(cx);
         let Some((shown_view, definition)) = self.owner_view(owner, view).zip(
             self.workspace

@@ -80,6 +80,9 @@ impl Editor {
         position: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
+        if self.is_read_only() {
+            return;
+        }
         self.close_fields(cx);
         self.cover_reposition = None;
         let has_image = self

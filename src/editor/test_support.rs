@@ -4,7 +4,7 @@
 //! The window has no screen: GPUI lays the page out and runs the editor's
 //! real code, and a test sends it keys (`cx.simulate_keystrokes("escape")`)
 //! or mouse events, then checks the page and the editor's state. The
-//! shortcuts are those of the app ([`super::bind_keys`]).
+//! shortcuts are those of the app (`crate::commands::bind_keys`).
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -17,7 +17,6 @@ use atelier_core::{
 use gpui::{Entity, Modifiers, Pixels, Point, TestAppContext, VisualTestContext, point, px};
 
 use super::Editor;
-use crate::theme;
 
 /// Opens an editor on a page made of `(type, text, depth)` blocks (the first
 /// one is the title), focused, with the app's shortcuts and the cursor at
@@ -46,7 +45,7 @@ pub(super) fn open_editor_on(
     page_id: DocumentId,
     caret: Caret,
 ) -> (Entity<Editor>, &mut VisualTestContext) {
-    cx.update(super::bind_keys);
+    cx.update(crate::commands::bind_keys);
     let (editor, cx) = cx.add_window_view(|_, cx| Editor::new(workspace, page_id, cx));
     cx.update(|window, cx| {
         let focus_handle = editor.read(cx).focus_handle.clone();
@@ -118,20 +117,9 @@ pub(super) fn handle_of_block(
 ) -> Point<Pixels> {
     cx.run_until_parked();
     editor.read_with(cx, |editor, _| {
-        let row = editor
-            .block_list
-            .bounds_for_item(block_index)
-            .expect("the row is drawn in the test window");
-        let block = &editor.page().blocks[block_index];
-        let column_width = px(theme::PAGE_WIDTH).min(row.size.width);
-        let column_left = row.left() + (row.size.width - column_width) / 2.;
-        let block_left =
-            column_left + px(theme::PAGE_SIDE_PADDING + theme::INDENT_WIDTH * block.depth as f32);
-        let metrics = theme::metrics(block.kind);
-        point(
-            block_left - px(theme::DRAG_HANDLE_WIDTH / 2. + theme::DRAG_HANDLE_GAP),
-            row.top() + metrics.space_above + metrics.line_height / 2.,
-        )
+        editor
+            .block_handle_center(block_index)
+            .expect("the row is drawn in the test window")
     })
 }
 

@@ -21,8 +21,9 @@
 
 use gpui::{
     AnyElement, App, Bounds, Corners, CursorStyle, Decorations, Div, Global, HitboxBehavior,
-    MouseButton, Pixels, Point, ResizeEdge, Size, Stateful, Tiling, Window, WindowButton,
-    WindowButtonLayout, WindowDecorations, canvas, div, point, prelude::*, px, transparent_black,
+    MouseButton, PathBuilder, Pixels, Point, ResizeEdge, Size, Stateful, Tiling, Window,
+    WindowButton, WindowButtonLayout, WindowDecorations, canvas, div, point, prelude::*, px,
+    transparent_black,
 };
 
 use crate::theme;
@@ -204,7 +205,10 @@ fn resize_edge(
 /// its own title bar).
 ///
 /// The move only starts once the mouse moves with the button down, so a
-/// plain click or a double-click still reaches the window.
+/// plain click or a double-click still reaches the window. A press here
+/// stops at the area: what lies behind it (a board, the page) never hears
+/// it. Buttons and links placed on top of an area must stop their own
+/// presses, or pressing them would also move the window.
 pub fn drag_area(id: &'static str, window: &mut Window, cx: &mut App) -> Stateful<Div> {
     let area = div().id(id);
     if !matches!(window.window_decorations(), Decorations::Client { .. }) {
@@ -216,7 +220,10 @@ pub fn drag_area(id: &'static str, window: &mut Window, cx: &mut App) -> Statefu
     let can_maximize = window.window_controls().maximize && window.is_resizable();
     area.on_mouse_down(MouseButton::Left, {
         let pressed = pressed.clone();
-        move |_, _, cx| pressed.write(cx, true)
+        move |_, _, cx| {
+            pressed.write(cx, true);
+            cx.stop_propagation();
+        }
     })
     .on_mouse_up(MouseButton::Left, {
         let pressed = pressed.clone();
@@ -247,10 +254,10 @@ pub enum WindowButtonsSide {
     /// Where the desktop puts them, in its order (GNOME's `button-layout`
     /// setting, which other desktops share through the XDG portal).
     System,
-    /// On the left, close first.
+    /// On the left: close, maximize, minimize.
     #[default]
     Left,
-    /// On the right, close last.
+    /// On the right: maximize, minimize, close.
     Right,
 }
 
@@ -322,12 +329,12 @@ fn buttons_at(
         }
         WindowButtonsSide::Left if end == TitleBarEnd::Left => vec![
             WindowButton::Close,
-            WindowButton::Minimize,
             WindowButton::Maximize,
+            WindowButton::Minimize,
         ],
         WindowButtonsSide::Right if end == TitleBarEnd::Right => vec![
-            WindowButton::Minimize,
             WindowButton::Maximize,
+            WindowButton::Minimize,
             WindowButton::Close,
         ],
         WindowButtonsSide::Left | WindowButtonsSide::Right => Vec::new(),
@@ -384,36 +391,70 @@ pub fn window_buttons(end: TitleBarEnd, window: &Window, cx: &App) -> Option<Any
 }
 
 /// One window button with its symbol and its action. The symbols are drawn
-/// with boxes rather than text, so they look the same whatever the font.
+/// with boxes and lines rather than text, so they sit in the middle of the
+/// button whatever the font.
 fn render_window_button(button: WindowButton, is_maximized: bool) -> AnyElement {
+    let symbol_size = theme::WINDOW_BUTTON_SYMBOL_SIZE;
+    let stroke = px(theme::WINDOW_BUTTON_SYMBOL_STROKE);
     match button {
         WindowButton::Minimize => window_button(
             "window-minimize",
-            div().w(px(9.)).h(px(1.5)).mt(px(6.)).bg(theme::text()),
+            div()
+                .w(px(symbol_size))
+                .h(stroke)
+                .mt(px(6.))
+                .bg(theme::text()),
         )
         .on_click(|_, window, _| window.minimize_window())
         .into_any_element(),
         WindowButton::Maximize => window_button(
             "window-maximize",
             div()
-                .size(px(if is_maximized { 7. } else { 9. }))
-                .border(px(1.5))
+                .size(px(if is_maximized {
+                    symbol_size - 2.
+                } else {
+                    symbol_size
+                }))
+                .border(stroke)
                 .border_color(theme::text())
-                .rounded(px(1.5)),
+                .rounded(stroke),
         )
         .on_click(|_, window, _| window.zoom_window())
         .into_any_element(),
-        WindowButton::Close => window_button(
-            "window-close",
-            div()
-                .text_size(px(17.))
-                .line_height(px(16.))
-                .text_color(theme::text())
-                .child("×"),
-        )
-        .on_click(|_, window, _| window.remove_window())
-        .into_any_element(),
+        WindowButton::Close => window_button("window-close", close_cross())
+            .on_click(|_, window, _| window.remove_window())
+            .into_any_element(),
     }
+}
+
+/// The close button's cross: its two diagonals, drawn as lines over a
+/// square box that the button centres like its other symbols.
+fn close_cross() -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        |symbol_box, _, window, _| {
+            for (start, end) in close_cross_strokes(symbol_box) {
+                let mut line = PathBuilder::stroke(px(theme::WINDOW_BUTTON_SYMBOL_STROKE));
+                line.move_to(start);
+                line.line_to(end);
+                // Building a two-point line can't fail; if it ever did, the
+                // button would only lose its symbol, not its action.
+                if let Ok(path) = line.build() {
+                    window.paint_path(path, theme::text());
+                }
+            }
+        },
+    )
+    .size(px(theme::WINDOW_BUTTON_SYMBOL_SIZE))
+}
+
+/// The two lines of the close cross inside `symbol_box`, each as its start
+/// and end: from corner to opposite corner, so they cross at its centre.
+fn close_cross_strokes(symbol_box: Bounds<Pixels>) -> [(Point<Pixels>, Point<Pixels>); 2] {
+    [
+        (symbol_box.origin, symbol_box.bottom_right()),
+        (symbol_box.top_right(), symbol_box.bottom_left()),
+    ]
 }
 
 /// One round window button, like GNOME's.
@@ -510,21 +551,21 @@ mod tests {
     }
 
     #[test]
-    fn left_puts_close_first_on_the_left_whatever_the_desktop_says() {
+    fn left_puts_close_then_maximize_then_minimize_whatever_the_desktop_says() {
         let desktop = desktop_layout(&[], &[Minimize, Maximize, Close]);
         assert_eq!(
             buttons(TitleBarEnd::Left, WindowButtonsSide::Left, desktop),
-            [Close, Minimize, Maximize]
+            [Close, Maximize, Minimize]
         );
         assert!(buttons(TitleBarEnd::Right, WindowButtonsSide::Left, desktop).is_empty());
     }
 
     #[test]
-    fn right_puts_close_last_on_the_right_whatever_the_desktop_says() {
+    fn right_puts_maximize_then_minimize_then_close_whatever_the_desktop_says() {
         let desktop = desktop_layout(&[Close, Minimize, Maximize], &[]);
         assert_eq!(
             buttons(TitleBarEnd::Right, WindowButtonsSide::Right, desktop),
-            [Minimize, Maximize, Close]
+            [Maximize, Minimize, Close]
         );
         assert!(buttons(TitleBarEnd::Left, WindowButtonsSide::Right, desktop).is_empty());
     }
@@ -558,7 +599,7 @@ mod tests {
                     WindowButtonsSide::System,
                     missing_layout
                 ),
-                [Minimize, Maximize, Close]
+                [Maximize, Minimize, Close]
             );
             assert!(
                 buttons_at(TitleBarEnd::Left, WindowButtonsSide::System, missing_layout).is_empty()
@@ -575,6 +616,19 @@ mod tests {
             );
         }
         assert_eq!(WindowButtonsSide::from_storage_key("middle"), None);
+    }
+
+    #[test]
+    fn the_close_cross_is_centred_in_its_box() {
+        let symbol_box = Bounds::new(point(px(100.), px(50.)), Size::new(px(9.), px(9.)));
+        let centre = symbol_box.center();
+        for (start, end) in close_cross_strokes(symbol_box) {
+            assert_eq!((start + end) / 2., centre);
+        }
+        // The two strokes are the two diagonals, corner to corner.
+        let [first, second] = close_cross_strokes(symbol_box);
+        assert_eq!(first, (symbol_box.origin, symbol_box.bottom_right()));
+        assert_eq!(second, (symbol_box.top_right(), symbol_box.bottom_left()));
     }
 
     #[test]

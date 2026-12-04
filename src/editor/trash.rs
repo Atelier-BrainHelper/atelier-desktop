@@ -34,6 +34,8 @@ pub(super) enum Confirmation {
     },
     /// The "×" of an import's progress: stopping it leaves it all out.
     CancelImport,
+    /// "Restore" on a backup: the app restarts on it (see `backups`).
+    RestoreBackup,
 }
 
 impl Editor {
@@ -84,6 +86,7 @@ impl Editor {
                 self.copy_page_now(source, target, true, cx);
             }
             Confirmation::CancelImport => self.cancel_import(cx),
+            Confirmation::RestoreBackup => self.restore_confirmed(cx),
             Confirmation::EmptyTrash => {
                 // The open page may be about to disappear: leave it first.
                 if self.workspace.is_in_trash(self.history.current_document()) {
@@ -111,6 +114,7 @@ impl Editor {
         if self.confirmation.take().is_none() {
             return false;
         }
+        self.forget_asked_restore();
         cx.notify();
         true
     }
@@ -258,7 +262,7 @@ impl Editor {
                 )
             })
             .children(rows)
-            .when(!trashed.is_empty(), |panel| {
+            .when(!trashed.is_empty() && !self.is_read_only(), |panel| {
                 panel.child(
                     div()
                         .id("empty-trash")
@@ -337,22 +341,24 @@ impl Editor {
                             .child(trashed_ago),
                     ),
             )
-            .child(
-                small_button("trash-restore", "Restore").on_click(cx.listener(
-                    move |editor, _, _, cx| {
-                        cx.stop_propagation();
-                        editor.restore_page(page_id, cx);
-                    },
-                )),
-            )
-            .child(
-                small_button("trash-delete", "Delete forever")
-                    .text_color(theme::danger())
-                    .on_click(cx.listener(move |editor, _, _, cx| {
-                        cx.stop_propagation();
-                        editor.ask_to_confirm(Confirmation::DeleteForever(page_id), cx);
-                    })),
-            )
+            .when(!self.is_read_only(), |row| {
+                row.child(
+                    small_button("trash-restore", "Restore").on_click(cx.listener(
+                        move |editor, _, _, cx| {
+                            cx.stop_propagation();
+                            editor.restore_page(page_id, cx);
+                        },
+                    )),
+                )
+                .child(
+                    small_button("trash-delete", "Delete forever")
+                        .text_color(theme::danger())
+                        .on_click(cx.listener(move |editor, _, _, cx| {
+                            cx.stop_propagation();
+                            editor.ask_to_confirm(Confirmation::DeleteForever(page_id), cx);
+                        })),
+                )
+            })
             .on_click(cx.listener(move |editor, _, window, cx| {
                 window.focus(&editor.focus_handle, cx);
                 editor.trash_panel_open = false;
@@ -406,16 +412,19 @@ impl Editor {
                 .text_color(theme::trash_bar_text())
                 .text_size(px(14.))
                 .child(div().flex_1().child(message))
-                .child(bar_button("restore-from-bar", "Restore").on_click(
-                    cx.listener(move |editor, _, _, cx| editor.restore_page(trashed_page, cx)),
-                ))
-                .child(
-                    bar_button("delete-from-bar", "Delete forever").on_click(cx.listener(
-                        move |editor, _, _, cx| {
-                            editor.ask_to_confirm(Confirmation::DeleteForever(trashed_page), cx);
-                        },
-                    )),
-                )
+                .when(!self.is_read_only(), |bar| {
+                    bar.child(bar_button("restore-from-bar", "Restore").on_click(
+                        cx.listener(move |editor, _, _, cx| editor.restore_page(trashed_page, cx)),
+                    ))
+                    .child(
+                        bar_button("delete-from-bar", "Delete forever").on_click(cx.listener(
+                            move |editor, _, _, cx| {
+                                editor
+                                    .ask_to_confirm(Confirmation::DeleteForever(trashed_page), cx);
+                            },
+                        )),
+                    )
+                })
                 .into_any_element(),
         )
     }
@@ -453,6 +462,10 @@ impl Editor {
                     "Every page in the Bin is deleted with its sub-pages. {undo_keys} can still bring them back until you quit Atelier."
                 ),
             ),
+            Confirmation::RestoreBackup => (
+                format!("Restore the backup of {}?", self.asked_restore_label().trim_start_matches("Atelier ")),
+                "Atelier restarts on the workspace as it was then. The workspace as it is now is kept as a backup first, so you can come back to it.".to_string(),
+            ),
             Confirmation::CancelImport => (
                 "Stop the import?".to_string(),
                 "Nothing of it is added to the workspace. You can import the files again later."
@@ -472,6 +485,7 @@ impl Editor {
         };
         let is_duplicate = matches!(confirmation, Confirmation::Duplicate { .. });
         let is_cancel_import = confirmation == Confirmation::CancelImport;
+        let is_restore = confirmation == Confirmation::RestoreBackup;
         let button = |id: &'static str, label: &'static str| {
             div()
                 .id(id)
@@ -558,6 +572,13 @@ impl Editor {
                                 })
                                 .child(if is_duplicate {
                                     button("duplicate-everything", "Duplicate everything")
+                                        .bg(theme::accent())
+                                        .text_color(theme::surface())
+                                        .on_click(cx.listener(|editor, _, _, cx| {
+                                            editor.confirm(cx);
+                                        }))
+                                } else if is_restore {
+                                    button("confirm-restore", "Restore and restart")
                                         .bg(theme::accent())
                                         .text_color(theme::surface())
                                         .on_click(cx.listener(|editor, _, _, cx| {

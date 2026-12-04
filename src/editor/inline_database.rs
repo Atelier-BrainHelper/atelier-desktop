@@ -110,11 +110,14 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         let sideways = event.delta.pixel_delta(px(20.)).x;
-        if sideways == px(0.) || self.shows_gallery(owner) {
+        if sideways == px(0.) || self.shows_gallery(owner) || self.swipe_holds(event) {
             return;
         }
         let hidden_width = (self.sideways_content_width(owner) - px(theme::PAGE_WIDTH)).max(px(0.));
         let scroll_x = (self.table_scroll_x(owner) - sideways).clamp(px(0.), hidden_width);
+        if scroll_x != self.table_scroll_x(owner) {
+            self.scroll_moved_content_sideways = true;
+        }
         self.table_scroll_x.insert(owner, scroll_x);
         cx.notify();
     }
@@ -274,7 +277,9 @@ impl Editor {
                     .enumerate()
                     .map(|(index, &row)| self.render_table_row(owner, index, row, cx)),
             );
-            table_parts.push(self.render_new_table_row(owner, cx));
+            if !self.is_read_only() {
+                table_parts.push(self.render_new_table_row(owner, cx));
+            }
             table_parts.extend(self.render_more_rows_line(block_index, owner, rows.len(), cx));
             table_parts
         };
