@@ -264,3 +264,51 @@ jobs:
           fi
           gh release upload update-feeds feeds/* --clobber --repo "${GITHUB_REPOSITORY}"
           echo "Feeds published: ${channels}"
+
+  # Asks the website to show this release (ADR 0040): its own workflow
+  # opens a pull request on atelier-website with the new version and what
+  # must be checked by hand. Release candidates (-rc.N) don't reach the site.
+  # A missing token or a refused signal never fails the release.
+  notify-website:
+    name: Tell the website
+    needs: publish
+    if: ${{ !contains(github.ref_name, '-rc.') }}
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Clone the desktop app with its tags
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Send the signal
+        env:
+          TAG: ${{ github.ref_name }}
+          # A fine-grained token that may only write to atelier-website.
+          WEBSITE_TOKEN: ${{ secrets.WEBSITE_DISPATCH_TOKEN }}
+        run: |
+          if [ -z "${WEBSITE_TOKEN}" ]; then
+            echo "::warning::No WEBSITE_DISPATCH_TOKEN secret: the website was not told about ${TAG}."
+            exit 0
+          fi
+
+          # Did the app's look change since the previous release? The site's
+          # sketch of the app copies src/theme.rs. No previous release: yes.
+          theme_changed=true
+          if previous="$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null)"; then
+            if git diff --quiet "${previous}" "${TAG}" -- src/theme.rs; then
+              theme_changed=false
+            fi
+          fi
+
+          payload="$(jq -n --arg tag "${TAG}" --arg date "$(date -u +%F)" --argjson theme "${theme_changed}" \
+            '{event_type: "app-released", client_payload: {tag: $tag, date: $date, theme_changed: $theme}}')"
+
+          if curl -sSf -X POST \
+              -H "Accept: application/vnd.github+json" \
+              -H "Authorization: Bearer ${WEBSITE_TOKEN}" \
+              https://api.github.com/repos/Atelier-BrainHelper/atelier-website/dispatches \
+              -d "${payload}"; then
+            echo "The website was told about ${TAG} (theme changed: ${theme_changed})."
+          else
+            echo "::warning::The website refused the signal for ${TAG}. Run its 'App release' workflow by hand."
+          fi
