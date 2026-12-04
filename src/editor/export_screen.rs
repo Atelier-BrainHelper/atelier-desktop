@@ -251,12 +251,12 @@ impl Editor {
                 .rounded(px(6.))
                 .border_1()
                 .border_color(if is_chosen {
-                    theme::accent()
+                    theme::palette(cx).accent
                 } else {
-                    theme::border()
+                    theme::palette(cx).stroke
                 })
                 .cursor(CursorStyle::PointingHand)
-                .hover(|style| style.bg(theme::hover()))
+                .hover(|style| style.bg(theme::palette(cx).hover))
                 .child(
                     div()
                         .font_weight(FontWeight::SEMIBOLD)
@@ -265,7 +265,7 @@ impl Editor {
                 .child(
                     div()
                         .text_size(px(12.))
-                        .text_color(theme::text_muted())
+                        .text_color(theme::palette(cx).text_muted)
                         .child(details),
                 )
                 .on_click(cx.listener(move |editor, _, _, cx| {
@@ -291,7 +291,7 @@ impl Editor {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(theme::backdrop())
+                .bg(theme::palette(cx).backdrop)
                 .child(
                     div()
                         .id("export-dialog")
@@ -302,9 +302,9 @@ impl Editor {
                         .flex()
                         .flex_col()
                         .gap(px(10.))
-                        .bg(theme::surface())
+                        .bg(theme::palette(cx).surface)
                         .rounded(px(10.))
-                        .shadow_lg()
+                        .shadow(vec![theme::palette(cx).overlay_shadow(1.)])
                         .text_size(px(14.))
                         .on_mouse_down_out(cx.listener(|editor, _, _, cx| {
                             editor.close_export_dialog(cx);
@@ -317,7 +317,7 @@ impl Editor {
                         )
                         .child(
                             div()
-                                .text_color(theme::text_muted())
+                                .text_color(theme::palette(cx).text_muted)
                                 .child("With everything it holds, and its images and files. Pages in the Bin are left out."),
                         )
                         .child(format_choice(
@@ -334,7 +334,7 @@ impl Editor {
                             div()
                                 .id("export-not-encrypted")
                                 .debug_selector(|| "export-not-encrypted".to_string())
-                                .text_color(theme::danger())
+                                .text_color(theme::palette(cx).danger)
                                 .child("Exported files are not encrypted: anyone who can open this folder can read them."),
                         )
                         .child(
@@ -345,15 +345,15 @@ impl Editor {
                                 .gap(px(8.))
                                 .child(
                                     button("export-cancel", "Cancel")
-                                        .hover(|style| style.bg(theme::hover()))
+                                        .hover(|style| style.bg(theme::palette(cx).hover))
                                         .on_click(cx.listener(|editor, _, _, cx| {
                                             editor.close_export_dialog(cx);
                                         })),
                                 )
                                 .child(
                                     button("export-choose-folder", "Export…")
-                                        .bg(theme::accent())
-                                        .text_color(theme::surface())
+                                        .bg(theme::palette(cx).cta)
+                                        .text_color(theme::palette(cx).cta_text)
                                         .on_click(cx.listener(|editor, _, _, cx| {
                                             editor.choose_export_folder(cx);
                                         })),
@@ -373,7 +373,7 @@ impl Editor {
                 .px(px(4.))
                 .rounded(px(4.))
                 .cursor(CursorStyle::PointingHand)
-                .hover(|style| style.bg(theme::hover()))
+                .hover(|style| style.bg(theme::palette(cx).hover))
                 .child(label)
         };
         let line = div()
@@ -382,7 +382,7 @@ impl Editor {
             .justify_between()
             .gap(px(4.))
             .text_size(px(12.))
-            .text_color(theme::text_muted());
+            .text_color(theme::palette(cx).text_muted);
         if let Some(run) = &self.export {
             let progress = run.job.progress();
             return Some(
@@ -412,7 +412,7 @@ impl Editor {
                 .child(
                     div()
                         .flex()
-                        .text_color(theme::text())
+                        .text_color(theme::palette(cx).text)
                         .child(
                             small_button("export-show", "Show in Finder")
                                 .on_click(cx.listener(|editor, _, _, cx| editor.show_export(cx))),

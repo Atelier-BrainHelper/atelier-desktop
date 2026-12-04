@@ -1,0 +1,56 @@
+//! The colours of select, multi-select and status options. Each option
+//! keeps its own hue whatever the tint; the mode only sets how light its
+//! chip and its text are.
+
+use atelier_core::OptionColor;
+use gpui::Hsla;
+
+use super::Palette;
+use crate::theme::appearance::Mode;
+use crate::theme::colour::Oklch;
+
+impl Palette {
+    /// The background and text colours of an option's chip.
+    pub fn option_colors(&self, color: OptionColor) -> (Hsla, Hsla) {
+        let Some((hue, strength)) = option_hue(color) else {
+            return self.grey_option_colors(color);
+        };
+        let (background, text) = match self.mode {
+            Mode::Light => (
+                Oklch::new(0.93, 0.035 * strength, hue),
+                Oklch::new(0.36, 0.07 * strength, hue),
+            ),
+            Mode::Dark => (
+                Oklch::new(0.33, 0.05 * strength, hue),
+                Oklch::new(0.88, 0.05 * strength, hue),
+            ),
+        };
+        (background.to_hsla(), text.to_hsla())
+    }
+
+    /// The two greys: "Default", lighter, and "Gray".
+    fn grey_option_colors(&self, color: OptionColor) -> (Hsla, Hsla) {
+        let strength = if color == OptionColor::Default {
+            0.5
+        } else {
+            1.
+        };
+        (self.field.opacity(strength), self.text)
+    }
+}
+
+/// The hue of a coloured option and how colourful it is (brown is a dull
+/// orange), `None` for the greys.
+fn option_hue(color: OptionColor) -> Option<(f32, f32)> {
+    match color {
+        OptionColor::Default | OptionColor::Gray => None,
+        OptionColor::Brown => Some((50., 0.6)),
+        OptionColor::Orange => Some((60., 1.)),
+        OptionColor::Yellow => Some((90., 1.)),
+        OptionColor::Green => Some((150., 1.)),
+        OptionColor::Blue => Some((240., 1.)),
+        OptionColor::Purple => Some((310., 1.)),
+        OptionColor::Pink => Some((350., 1.)),
+        OptionColor::Red => Some((25., 1.)),
+    }
+}

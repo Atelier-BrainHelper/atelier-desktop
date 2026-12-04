@@ -93,9 +93,12 @@ fn main() {
             fonts::load_bundled_fonts(cx);
             // Every window draws its buttons on the side chosen in the
             // settings, the small windows too (see `window_frame`).
-            if let Ok(preferences_file) = preferences::PreferencesFile::in_app_data_folder() {
-                cx.set_global(preferences_file.load().window_buttons_side);
-            }
+            // And in the tint and appearance chosen there (ADR 0044).
+            let device_preferences = preferences::PreferencesFile::in_app_data_folder()
+                .map(|preferences_file| preferences_file.load())
+                .unwrap_or_default();
+            cx.set_global(device_preferences.window_buttons_side);
+            theme::install(device_preferences.tint, device_preferences.appearance, cx);
             haptics::install_system_haptics(cx);
             // Before any window: Settings reads it (ADR 0038).
             updates::Updater::start(updates::UpdaterSetup::of_running_app(), cx);
@@ -214,6 +217,7 @@ fn open_editor_window_after_update(
             },
             |window, cx| {
                 window_frame::follow_system_button_layout(window);
+                theme::follow_system_appearance(window);
                 cx.new(|cx| {
                     let mut editor = Editor::new(workspace, start_page, cx);
                     // Read once, here: only this window says it.
@@ -280,6 +284,7 @@ fn open_small_window<V: Render + 'static>(
             },
             |window, cx| {
                 window_frame::follow_system_button_layout(window);
+                theme::follow_system_appearance(window);
                 build_view(window, cx)
             },
         )
@@ -361,8 +366,8 @@ impl Render for StartupMessage {
             .gap(px(10.))
             .px(px(28.))
             .pt(px(44.))
-            .bg(theme::background())
-            .text_color(theme::text())
+            .bg(theme::palette(cx).page)
+            .text_color(theme::palette(cx).text)
             .font_family(theme::UI_FONT_FAMILY)
             .child(
                 div()
@@ -374,7 +379,7 @@ impl Render for StartupMessage {
                 div()
                     .text_size(px(14.))
                     .line_height(px(20.))
-                    .text_color(theme::text_muted())
+                    .text_color(theme::palette(cx).text_muted)
                     .child(self.explanation.clone()),
             )
             .child(
@@ -390,7 +395,7 @@ impl Render for StartupMessage {
                                 .py(px(6.))
                                 .rounded(px(6.))
                                 .border_1()
-                                .border_color(theme::border())
+                                .border_color(theme::palette(cx).stroke)
                                 .text_size(px(14.))
                                 .cursor_pointer()
                                 .child(key_screens::show_folder_label())
@@ -405,14 +410,14 @@ impl Render for StartupMessage {
                             .px(px(14.))
                             .py(px(6.))
                             .rounded(px(6.))
-                            .bg(theme::accent())
-                            .text_color(theme::background())
+                            .bg(theme::palette(cx).cta)
+                            .text_color(theme::palette(cx).cta_text)
                             .text_size(px(14.))
                             .cursor_pointer()
                             .child("Quit")
                             .on_click(|_, _, cx| cx.quit()),
                     ),
             );
-        window_frame::frame(message, window)
+        window_frame::frame(message, window, cx)
     }
 }

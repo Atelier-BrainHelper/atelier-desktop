@@ -185,13 +185,17 @@ impl Editor {
             .gap(px(3.))
             .h(px(18.))
             .rounded(px(4.))
-            .text_color(theme::sidebar_icon())
+            .text_color(theme::palette(cx).icon)
             .cursor(CursorStyle::PointingHand)
-            .hover(|style| style.bg(theme::hover()))
+            .hover(|style| style.bg(theme::palette(cx).hover))
             .when(self.trash_panel_open, |entry| {
-                entry.bg(theme::sidebar_selected())
+                entry.bg(theme::palette(cx).selected_row)
             })
-            .child(sidebar_icon("icons/trash.svg", 18., theme::sidebar_icon()))
+            .child(sidebar_icon(
+                "icons/trash.svg",
+                18.,
+                theme::palette(cx).icon,
+            ))
             .when(trashed_count > 0, |entry| {
                 entry.child(div().text_size(px(11.)).child(trashed_count.to_string()))
             })
@@ -231,11 +235,11 @@ impl Editor {
             .max_h(px(420.))
             .overflow_y_scroll()
             .p(px(6.))
-            .bg(theme::surface())
+            .bg(theme::palette(cx).surface)
             .rounded(px(8.))
             .border_1()
-            .border_color(theme::border())
-            .shadow_lg()
+            .border_color(theme::palette(cx).stroke)
+            .shadow(vec![theme::palette(cx).overlay_shadow(1.)])
             .font_weight(FontWeight::NORMAL)
             .on_mouse_down_out(cx.listener(|editor, _, _, cx| {
                 // The confirmation window is outside the panel: clicking it
@@ -249,7 +253,7 @@ impl Editor {
                     .px(px(8.))
                     .py(px(4.))
                     .text_size(px(12.))
-                    .text_color(theme::text_muted())
+                    .text_color(theme::palette(cx).text_muted)
                     .child("Bin"),
             )
             .when(rows.is_empty(), |panel| {
@@ -257,7 +261,7 @@ impl Editor {
                     div()
                         .px(px(8.))
                         .py(px(12.))
-                        .text_color(theme::text_muted())
+                        .text_color(theme::palette(cx).text_muted)
                         .child("The Bin is empty"),
                 )
             })
@@ -271,9 +275,9 @@ impl Editor {
                         .px(px(8.))
                         .py(px(4.))
                         .rounded(px(4.))
-                        .text_color(theme::danger())
+                        .text_color(theme::palette(cx).danger)
                         .cursor(CursorStyle::PointingHand)
-                        .hover(|style| style.bg(theme::hover()))
+                        .hover(|style| style.bg(theme::palette(cx).hover))
                         .child("Empty Bin")
                         .on_click(cx.listener(|editor, _, _, cx| {
                             editor.ask_to_confirm(Confirmation::EmptyTrash, cx);
@@ -307,7 +311,7 @@ impl Editor {
                 .rounded(px(4.))
                 .text_size(px(12.))
                 .cursor(CursorStyle::PointingHand)
-                .hover(|style| style.bg(theme::border()))
+                .hover(|style| style.bg(theme::palette(cx).stroke))
                 .child(label)
         };
         div()
@@ -319,7 +323,7 @@ impl Editor {
             .py(px(4.))
             .rounded(px(6.))
             .cursor(CursorStyle::PointingHand)
-            .hover(|style| style.bg(theme::hover()))
+            .hover(|style| style.bg(theme::palette(cx).hover))
             .child(div().w(px(22.)).flex_none().child(displayed_icon(info)))
             .child(
                 div()
@@ -337,7 +341,7 @@ impl Editor {
                     .child(
                         div()
                             .text_size(px(12.))
-                            .text_color(theme::text_muted())
+                            .text_color(theme::palette(cx).text_muted)
                             .child(trashed_ago),
                     ),
             )
@@ -352,7 +356,7 @@ impl Editor {
                 )
                 .child(
                     small_button("trash-delete", "Delete forever")
-                        .text_color(theme::danger())
+                        .text_color(theme::palette(cx).danger)
                         .on_click(cx.listener(move |editor, _, _, cx| {
                             cx.stop_propagation();
                             editor.ask_to_confirm(Confirmation::DeleteForever(page_id), cx);
@@ -396,9 +400,9 @@ impl Editor {
                 .py(px(2.))
                 .rounded(px(4.))
                 .border_1()
-                .border_color(theme::trash_bar_text())
+                .border_color(theme::palette(cx).bin_text)
                 .cursor(CursorStyle::PointingHand)
-                .hover(|style| style.bg(theme::hover()))
+                .hover(|style| style.bg(theme::palette(cx).hover))
                 .child(label)
         };
         Some(
@@ -408,8 +412,8 @@ impl Editor {
                 .gap(px(10.))
                 .px(px(16.))
                 .py(px(8.))
-                .bg(theme::trash_bar_background())
-                .text_color(theme::trash_bar_text())
+                .bg(theme::palette(cx).bin_background)
+                .text_color(theme::palette(cx).bin_text)
                 .text_size(px(14.))
                 .child(div().flex_1().child(message))
                 .when(!self.is_read_only(), |bar| {
@@ -506,7 +510,7 @@ impl Editor {
                 .items_center()
                 .justify_center()
                 .map(|veil| window_frame::round_like_window(veil, window_corners))
-                .bg(theme::backdrop())
+                .bg(theme::palette(cx).backdrop)
                 .child(
                     div()
                         .id("confirmation")
@@ -516,9 +520,9 @@ impl Editor {
                         .flex()
                         .flex_col()
                         .gap(px(8.))
-                        .bg(theme::surface())
+                        .bg(theme::palette(cx).surface)
                         .rounded(px(10.))
-                        .shadow_lg()
+                        .shadow(vec![theme::palette(cx).overlay_shadow(1.)])
                         .on_mouse_down_out(cx.listener(|editor, _, _, cx| {
                             editor.cancel_confirmation(cx);
                         }))
@@ -531,7 +535,7 @@ impl Editor {
                         .child(
                             div()
                                 .text_size(px(14.))
-                                .text_color(theme::text_muted())
+                                .text_color(theme::palette(cx).text_muted)
                                 .child(details),
                         )
                         .child(
@@ -549,7 +553,7 @@ impl Editor {
                                             "Cancel"
                                         },
                                     )
-                                    .hover(|style| style.bg(theme::hover()))
+                                    .hover(|style| style.bg(theme::palette(cx).hover))
                                     .on_click(cx.listener(
                                         |editor, _, _, cx| {
                                             editor.cancel_confirmation(cx);
@@ -562,7 +566,7 @@ impl Editor {
                                             "duplicate-without-rows",
                                             "Properties and views only",
                                         )
-                                        .hover(|style| style.bg(theme::hover()))
+                                        .hover(|style| style.bg(theme::palette(cx).hover))
                                         .on_click(
                                             cx.listener(|editor, _, _, cx| {
                                                 editor.confirm_without_rows(cx);
@@ -572,29 +576,29 @@ impl Editor {
                                 })
                                 .child(if is_duplicate {
                                     button("duplicate-everything", "Duplicate everything")
-                                        .bg(theme::accent())
-                                        .text_color(theme::surface())
+                                        .bg(theme::palette(cx).cta)
+                                        .text_color(theme::palette(cx).cta_text)
                                         .on_click(cx.listener(|editor, _, _, cx| {
                                             editor.confirm(cx);
                                         }))
                                 } else if is_restore {
                                     button("confirm-restore", "Restore and restart")
-                                        .bg(theme::accent())
-                                        .text_color(theme::surface())
+                                        .bg(theme::palette(cx).cta)
+                                        .text_color(theme::palette(cx).cta_text)
                                         .on_click(cx.listener(|editor, _, _, cx| {
                                             editor.confirm(cx);
                                         }))
                                 } else if is_cancel_import {
                                     button("confirm-cancel-import", "Stop import")
-                                        .bg(theme::danger())
-                                        .text_color(theme::surface())
+                                        .bg(theme::palette(cx).danger)
+                                        .text_color(theme::palette(cx).cta_text)
                                         .on_click(cx.listener(|editor, _, _, cx| {
                                             editor.confirm(cx);
                                         }))
                                 } else {
                                     button("confirm-deletion", "Delete forever")
-                                        .bg(theme::danger())
-                                        .text_color(theme::surface())
+                                        .bg(theme::palette(cx).danger)
+                                        .text_color(theme::palette(cx).cta_text)
                                         .on_click(cx.listener(|editor, _, _, cx| {
                                             editor.confirm(cx);
                                         }))

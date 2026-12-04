@@ -190,17 +190,21 @@ impl Render for NewerWorkspaceScreen {
             .child(title(TITLE))
             .child(
                 div()
-                    .text_color(theme::text_muted())
+                    .text_color(theme::palette(cx).text_muted)
                     .child(explanation_text(self.written_by.as_deref())),
             )
             .when(!has_backup, |screen| {
-                screen.child(div().text_color(theme::text_muted()).child(NO_BACKUP_TEXT))
+                screen.child(
+                    div()
+                        .text_color(theme::palette(cx).text_muted)
+                        .child(NO_BACKUP_TEXT),
+                )
             })
             .when_some(self.error.clone(), |screen, error| {
                 screen.child(
                     div()
                         .text_size(px(13.))
-                        .text_color(theme::danger())
+                        .text_color(theme::palette(cx).danger)
                         .child(error),
                 )
             });
@@ -208,7 +212,7 @@ impl Render for NewerWorkspaceScreen {
         let buttons = if self.confirming {
             buttons
                 .child(
-                    button("cancel-restore", "Cancel", false).on_click(cx.listener(
+                    button("cancel-restore", "Cancel", false, cx).on_click(cx.listener(
                         |screen, _, _, cx| {
                             screen.confirming = false;
                             cx.notify();
@@ -216,15 +220,15 @@ impl Render for NewerWorkspaceScreen {
                     )),
                 )
                 .child(
-                    button("confirm-restore", "Restore", true)
+                    button("confirm-restore", "Restore", true, cx)
                         .on_click(cx.listener(|screen, _, window, cx| screen.restore(window, cx))),
                 )
         } else {
             buttons
-                .child(button("quit", "Quit", false).on_click(|_, _, cx| cx.quit()))
+                .child(button("quit", "Quit", false, cx).on_click(|_, _, cx| cx.quit()))
                 .when_some(app_log::log_path(), |buttons, log| {
                     buttons.child(
-                        button("show-log", "Show the log", false)
+                        button("show-log", "Show the log", false, cx)
                             .on_click(move |_, _, cx| cx.reveal_path(log)),
                     )
                 })
@@ -234,6 +238,7 @@ impl Render for NewerWorkspaceScreen {
                             "restore-before-update",
                             "Restore the backup from before the update…",
                             false,
+                            cx,
                         )
                         .on_click(cx.listener(|screen, _, _, cx| {
                             screen.confirming = true;
@@ -248,7 +253,7 @@ impl Render for NewerWorkspaceScreen {
                 screen.child(div().child(CONFIRM_TEXT))
             })
             .child(buttons);
-        window_frame::frame(screen, window)
+        window_frame::frame(screen, window, cx)
     }
 }
 

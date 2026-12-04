@@ -55,6 +55,7 @@ impl Editor {
                     .items_center()
                     .overflow_hidden(),
                 DEFAULT_WORKSPACE_NAME,
+                cx,
             ),
             None => div()
                 .flex_1()
@@ -81,7 +82,7 @@ impl Editor {
                     .size(px(16.))
                     .flex_none()
                     .rounded_full()
-                    .bg(theme::workspace_avatar()),
+                    .bg(theme::palette(cx).cta),
             )
             .child(name)
             .on_mouse_down_out(cx.listener(|editor, _, _, cx| {

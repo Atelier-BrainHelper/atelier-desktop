@@ -278,6 +278,7 @@ impl Editor {
             kind_icon(kind),
             kind.label(),
             Shortcut::None,
+            cx,
         )
         .debug_selector(|| "text-menu-turn-into".to_string())
         .on_click(cx.listener(move |editor, _, window, cx| {
@@ -286,7 +287,9 @@ impl Editor {
         }));
         let turn_into_button = self
             .with_menu_hover(turn_into_button, ("text-menu", 0), cx)
-            .when(turn_into_is_open, |button| button.bg(theme::hover()));
+            .when(turn_into_is_open, |button| {
+                button.bg(theme::palette(cx).hover)
+            });
 
         let rows: Vec<AnyElement> = TextTool::GRID
             .chunks(theme::TEXT_MENU_GRID_COLUMNS)
@@ -301,15 +304,15 @@ impl Editor {
             })
             .collect();
 
-        let panel = menu::panel("text-menu")
+        let panel = menu::panel("text-menu", cx)
             .debug_selector(|| "text-menu".to_string())
-            .child(self.popover_layers())
+            .child(self.popover_layers(cx))
             .w(px(theme::TEXT_MENU_WIDTH))
             .p(px(theme::TEXT_MENU_PADDING))
             .gap(px(theme::TEXT_MENU_GAP))
             .items_start()
             .child(turn_into_button)
-            .child(div().w_full().h(px(1.)).bg(theme::menu_separator()))
+            .child(div().w_full().h(px(1.)).bg(theme::palette(cx).stroke))
             .child(
                 div()
                     .w_full()
@@ -392,9 +395,9 @@ impl Editor {
             .is_some_and(|style| self.page().has_style(block_index, selected_range, &style));
         let is_open = tool == TextTool::More && open_popup == Some(TextMenuPopupKind::More);
         let icon_color = if has_style {
-            theme::accent()
+            theme::palette(cx).accent
         } else {
-            theme::text()
+            theme::palette(cx).text
         };
         let content = if tool == TextTool::Color {
             div()
@@ -404,7 +407,7 @@ impl Editor {
                 .justify_center()
                 .rounded(px(theme::TEXT_MENU_COLOR_BOX_RADIUS))
                 .border_1()
-                .border_color(theme::border())
+                .border_color(theme::palette(cx).stroke)
                 .text_size(px(theme::MENU_SEARCH_TEXT_SIZE))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child("A")
@@ -443,7 +446,9 @@ impl Editor {
             .position(|&each| each == tool)
             .unwrap_or_default();
         self.with_menu_hover(button, ("text-menu-grid", grid_index), cx)
-            .when(has_style || is_open, |cell| cell.bg(theme::hover()))
+            .when(has_style || is_open, |cell| {
+                cell.bg(theme::palette(cx).hover)
+            })
             .into_any_element()
     }
 
@@ -470,6 +475,7 @@ impl Editor {
                             kind.label(),
                             kind.markdown_shortcut()
                                 .map_or(Shortcut::None, Shortcut::Hint),
+                            cx,
                         )
                         .debug_selector(move || selector.clone())
                         .on_click(cx.listener(
@@ -495,6 +501,7 @@ impl Editor {
                     "icons/calendar.svg",
                     "Date",
                     Shortcut::None,
+                    cx,
                 )
                 .debug_selector(|| "text-menu-date".to_string())
                 .on_click(cx.listener(|editor, _, window, cx| {
@@ -512,9 +519,9 @@ impl Editor {
         let height = px(2. * theme::MENU_PADDING_Y + menu::lines_height(lines.len()));
         let (top, cut_height) =
             menu::fit_in_window_height(wanted_origin.y, height, window.viewport_size().height);
-        let panel = menu::panel("text-menu-popup")
+        let panel = menu::panel("text-menu-popup", cx)
             .debug_selector(|| "text-menu-popup".to_string())
-            .child(self.popover_layers())
+            .child(self.popover_layers(cx))
             .when_some(cut_height, |panel, height| {
                 panel.max_h(height).overflow_y_scroll()
             })

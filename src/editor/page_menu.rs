@@ -109,6 +109,7 @@ impl Editor {
             "icons/copy.svg",
             "Copy",
             Shortcut::of(&super::Copy, cx),
+            cx,
         )
         .debug_selector(|| "page-menu-copy".to_string())
         .on_click(cx.listener(move |editor, _, _, cx| {
@@ -120,6 +121,7 @@ impl Editor {
             "icons/copy-plus.svg",
             "Duplicate",
             Shortcut::of(&super::DuplicateBlocks, cx),
+            cx,
         )
         .debug_selector(|| "page-menu-duplicate".to_string())
         .on_click(cx.listener(move |editor, _, _, cx| {
@@ -131,6 +133,7 @@ impl Editor {
             "icons/pencil-line.svg",
             "Rename",
             Shortcut::None,
+            cx,
         )
         .debug_selector(|| "page-menu-rename".to_string())
         .on_click(cx.listener(move |editor, _, window, cx| {
@@ -143,6 +146,7 @@ impl Editor {
             "icons/folder-input.svg",
             "Move to",
             Shortcut::None,
+            cx,
         )
         .debug_selector(|| "page-menu-move-to".to_string())
         .on_click(cx.listener(move |editor, _, window, cx| {
@@ -155,6 +159,7 @@ impl Editor {
             "Move to Bin",
             Shortcut::Delete,
             self.menu_hover_amount(("page-menu", 4)) >= 1.,
+            cx,
         )
         .debug_selector(|| "move-to-trash".to_string())
         .on_click(cx.listener(move |editor, _, _, cx| {
@@ -166,6 +171,7 @@ impl Editor {
             "icons/folder-input.svg",
             "Import from Notion…",
             Shortcut::None,
+            cx,
         )
         .debug_selector(|| "page-menu-import".to_string())
         .on_click(cx.listener(move |editor, _, _, cx| {
@@ -177,6 +183,7 @@ impl Editor {
             "icons/folder-output.svg",
             "Export…",
             Shortcut::None,
+            cx,
         )
         .debug_selector(|| "page-menu-export".to_string())
         .on_click(cx.listener(move |editor, _, _, cx| {
@@ -192,13 +199,13 @@ impl Editor {
         let move_to_bin = self.with_menu_hover(move_to_bin, ("page-menu", 4), cx);
 
         let read_only = self.is_read_only();
-        let panel = menu::panel("page-menu")
+        let panel = menu::panel("page-menu", cx)
             .debug_selector(|| "page-menu".to_string())
-            .child(self.popover_layers())
+            .child(self.popover_layers(cx))
             .on_mouse_down_out(cx.listener(|editor, _, _, cx| {
                 editor.close_page_menu(cx);
             }))
-            .child(menu::title(title))
+            .child(menu::title(title, cx))
             .child(
                 menu::group()
                     .child(copy)
@@ -213,7 +220,7 @@ impl Editor {
             )
             .when(!read_only, |panel| {
                 panel
-                    .child(menu::separator())
+                    .child(menu::separator(cx))
                     .child(menu::group().child(move_to_bin))
             });
         Some(menu::at_position(position, menu::fade_in("page-menu-fade", panel)).into_any_element())

@@ -582,7 +582,7 @@ impl Editor {
             .enumerate()
             .filter_map(|(position, filter)| {
                 let property = database.source().property(filter.property)?;
-                let remove = menu::remove_button("view-filter-remove", position).on_click(
+                let remove = menu::remove_button("view-filter-remove", position, cx).on_click(
                     cx.listener(move |editor, _, _, cx| {
                         cx.stop_propagation();
                         editor.remove_view_filter(position, cx);
@@ -590,9 +590,10 @@ impl Editor {
                 );
                 let line = menu::button_with_icon(
                     ("view-filter", position),
-                    property_icon_of(property, theme::MENU_ICON_SIZE),
+                    property_icon_of(property, theme::MENU_ICON_SIZE, cx),
                     filter_summary(property, &filter.condition),
                     Shortcut::None,
+                    cx,
                 )
                 .debug_selector(move || format!("view-filter-{position}"))
                 .child(remove)
@@ -606,9 +607,9 @@ impl Editor {
             })
             .collect();
         if filter_lines.is_empty() {
-            sections.push(menu::title("No filters yet").into_any_element());
+            sections.push(menu::title("No filters yet", cx).into_any_element());
         } else {
-            sections.push(menu::title("Rows where").into_any_element());
+            sections.push(menu::title("Rows where", cx).into_any_element());
             sections.push(menu::group().children(filter_lines).into_any_element());
         }
 
@@ -622,9 +623,10 @@ impl Editor {
                 let added_property = property.clone();
                 let line = menu::button_with_icon(
                     ("view-add-filter", property_index),
-                    property_icon_of(property, theme::MENU_ICON_SIZE),
+                    property_icon_of(property, theme::MENU_ICON_SIZE, cx),
                     property.name.clone(),
                     Shortcut::None,
+                    cx,
                 )
                 .debug_selector(move || format!("view-add-filter-{property_index}"))
                 .on_click(cx.listener(move |editor, _, _, cx| {
@@ -634,8 +636,8 @@ impl Editor {
                     .into_any_element()
             })
             .collect();
-        sections.push(menu::separator().into_any_element());
-        sections.push(menu::title("Add a filter").into_any_element());
+        sections.push(menu::separator(cx).into_any_element());
+        sections.push(menu::title("Add a filter", cx).into_any_element());
         sections.push(menu::group().children(add_lines).into_any_element());
         sections
     }
@@ -656,6 +658,7 @@ impl Editor {
             "icons/chevron-left.svg",
             "Filter",
             Shortcut::None,
+            cx,
         )
         .debug_selector(|| "view-filter-back".to_string())
         .on_click(
@@ -688,6 +691,7 @@ impl Editor {
                     "icons/filter.svg",
                     choice_label(choice),
                     tick,
+                    cx,
                 )
                 .debug_selector(move || format!("filter-condition-{line_index}"))
                 .on_click(cx.listener(move |editor, _, _, cx| {
@@ -697,7 +701,7 @@ impl Editor {
                     .into_any_element()
             })
             .collect();
-        sections.push(menu::title(property.name.clone()).into_any_element());
+        sections.push(menu::title(property.name.clone(), cx).into_any_element());
         sections.push(menu::group().children(condition_lines).into_any_element());
 
         if let Some(field) = &menu.filter_field {
@@ -706,14 +710,14 @@ impl Editor {
                 PropertyType::Date => "A day: today, dec 25…",
                 _ => "Text to look for",
             };
-            sections.push(menu::separator().into_any_element());
+            sections.push(menu::separator(cx).into_any_element());
             sections.push(
                 div()
                     .px(px(8.))
                     .py(px(4.))
                     .flex()
                     .debug_selector(|| "filter-value".to_string())
-                    .child(field.render(menu::name_box(), placeholder))
+                    .child(field.render(menu::name_box(cx), placeholder, cx))
                     .into_any_element(),
             );
         }
@@ -733,8 +737,9 @@ impl Editor {
                     };
                     let line = menu::button_with_content(
                         ("filter-option", option_index),
-                        option_pill(name, color, is_status),
+                        option_pill(name, color, is_status, cx),
                         tick,
+                        cx,
                     )
                     .debug_selector(move || format!("filter-option-{option_index}"))
                     .on_click(cx.listener(move |editor, _, _, cx| {
@@ -744,9 +749,9 @@ impl Editor {
                         .into_any_element()
                 })
                 .collect();
-            sections.push(menu::separator().into_any_element());
+            sections.push(menu::separator(cx).into_any_element());
             if option_lines.is_empty() {
-                sections.push(menu::title("This property has no options").into_any_element());
+                sections.push(menu::title("This property has no options", cx).into_any_element());
             } else {
                 sections.push(menu::group().children(option_lines).into_any_element());
             }
@@ -758,10 +763,11 @@ impl Editor {
             "Delete filter",
             Shortcut::None,
             self.menu_hover_amount(hover_key(1)) >= 1.,
+            cx,
         )
         .debug_selector(|| "delete-filter".to_string())
         .on_click(cx.listener(move |editor, _, _, cx| editor.remove_view_filter(position, cx)));
-        sections.push(menu::separator().into_any_element());
+        sections.push(menu::separator(cx).into_any_element());
         sections.push(
             menu::group()
                 .child(self.with_menu_hover(delete, hover_key(1), cx))
@@ -789,6 +795,7 @@ impl Editor {
                         ("filter-chip", position),
                         "icons/filter.svg",
                         filter_summary(property, &filter.condition),
+                        cx,
                     )
                     .debug_selector(move || format!("filter-chip-{position}"))
                     .on_click(cx.listener(move |editor, _, window, cx| {

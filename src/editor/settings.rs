@@ -11,8 +11,8 @@
 
 use atelier_core::{ImportDestination, TimeOfDay, WorkspaceSettings, WorkspaceVersions};
 use gpui::{
-    AnyElement, Context, CursorStyle, FontWeight, IntoElement, MouseButton, div, prelude::*, px,
-    relative,
+    AnyElement, Context, CursorStyle, Div, FontWeight, IntoElement, MouseButton, div, prelude::*,
+    px, relative,
 };
 
 use super::Editor;
@@ -20,7 +20,7 @@ use super::sidebar::sidebar_icon;
 use super::text_field::TextField;
 use crate::build_kind::BuildKind;
 use crate::preferences::{DevicePreferences, PreferencesFile};
-use crate::theme::{self, PaperColor};
+use crate::theme::{self, Appearance, Tint};
 use crate::window_frame::WindowButtonsSide;
 
 /// The Settings panel, while open.
@@ -51,19 +51,25 @@ impl Editor {
         TimeOfDay::parse(panel.reminder_time_field.text())
     }
 
-    /// Applies this device's saved preferences, and saves the next changes
-    /// to `preferences_file`.
+    /// Saves the next changes of this device's preferences to
+    /// `preferences_file`. The app applied the saved ones at launch (see
+    /// `theme::install`).
     pub fn use_preferences_file(&mut self, preferences_file: PreferencesFile) {
-        self.paper_color = preferences_file.load().paper_color;
         self.preferences_file = Some(preferences_file);
     }
 
-    /// A paper color swatch: tints the app at once, panel still open, so
-    /// that colors can be compared, and remembers it on this device.
-    pub(super) fn select_paper_color(&mut self, paper_color: PaperColor, cx: &mut Context<Self>) {
-        self.paper_color = paper_color;
+    /// A tint swatch: tints the whole app at once, panel still open, so
+    /// that tints can be compared, and remembers it on this device.
+    pub(super) fn select_tint(&mut self, tint: Tint, cx: &mut Context<Self>) {
+        theme::set_tint(tint, cx);
         self.save_preferences(cx);
-        cx.notify();
+    }
+
+    /// An "Appearance" choice: turns the app light or dark at once, panel
+    /// still open, and remembers it on this device.
+    pub(super) fn select_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
+        theme::set_appearance(appearance, cx);
+        self.save_preferences(cx);
     }
 
     /// A "Window buttons" choice (Linux): moves the buttons of every window
@@ -89,7 +95,8 @@ impl Editor {
         // Read first: the file also holds choices made elsewhere (the
         // updater's), which this panel must keep.
         let preferences = DevicePreferences {
-            paper_color: self.paper_color,
+            tint: theme::tint(cx),
+            appearance: theme::appearance(cx),
             window_buttons_side: WindowButtonsSide::current(cx),
             ..preferences_file.load()
         };
@@ -134,12 +141,12 @@ impl Editor {
             .size(px(18.))
             .rounded(px(4.))
             .cursor(CursorStyle::PointingHand)
-            .hover(|style| style.bg(theme::hover()))
-            .when(is_open, |entry| entry.bg(theme::sidebar_selected()))
+            .hover(|style| style.bg(theme::palette(cx).hover))
+            .when(is_open, |entry| entry.bg(theme::palette(cx).selected_row))
             .child(sidebar_icon(
                 "icons/sliders-horizontal.svg",
                 15.,
-                theme::sidebar_icon(),
+                theme::palette(cx).icon,
             ))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|editor, _, window, cx| {
@@ -161,9 +168,10 @@ impl Editor {
                 .h(px(30.))
                 .px(px(8.))
                 .rounded(px(4.))
-                .bg(theme::hover())
+                .bg(theme::palette(cx).hover)
                 .overflow_hidden(),
             "8:00 AM",
+            cx,
         );
         let hint = match self.typed_reminder_time() {
             Some(_) => "Enter to apply · Esc to close",
@@ -176,7 +184,8 @@ impl Editor {
             .overflow_y_scroll()
             .px(px(theme::SETTINGS_PADDING))
             .pb(px(theme::SETTINGS_PADDING))
-            .child(self.render_paper_color_row(cx))
+            .child(self.render_tint_row(cx))
+            .child(self.render_appearance_row(cx))
             // Elsewhere, the system draws the window buttons.
             .when(cfg!(target_os = "linux"), |panel| {
                 panel.child(self.render_window_buttons_row(cx))
@@ -195,7 +204,7 @@ impl Editor {
                             .child(
                                 div()
                                     .text_size(px(12.))
-                                    .text_color(theme::text_muted())
+                                    .text_color(theme::palette(cx).text_muted)
                                     .child("For reminders on a date without a time"),
                             ),
                     )
@@ -205,7 +214,7 @@ impl Editor {
                 div()
                     .pt(px(8.))
                     .text_size(px(12.))
-                    .text_color(theme::text_muted())
+                    .text_color(theme::palette(cx).text_muted)
                     .child(hint),
             )
             .child(self.render_import_row(cx))
@@ -213,7 +222,7 @@ impl Editor {
             .child(self.render_export_row(cx))
             .children(self.render_backups_rows(cx))
             .children(self.render_updates_rows(cx))
-            .child(self.render_about_row());
+            .child(self.render_about_row(cx));
         let header = div()
             .flex()
             .items_center()
@@ -226,7 +235,7 @@ impl Editor {
                     .child("Settings"),
             )
             .child(
-                settings_button("settings-done", "Done")
+                settings_button("settings-done", "Done", cx)
                     .debug_selector(|| "settings-done".to_string())
                     .on_click(cx.listener(|editor, _, _, cx| {
                         editor.close_settings(cx);
@@ -242,7 +251,7 @@ impl Editor {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(theme::backdrop())
+                .bg(theme::palette(cx).backdrop)
                 .child(
                     div()
                         .id("settings-panel")
@@ -252,11 +261,11 @@ impl Editor {
                         .max_h(relative(1.))
                         .flex()
                         .flex_col()
-                        .bg(theme::surface())
+                        .bg(theme::palette(cx).surface)
                         .rounded(px(10.))
-                        .shadow_lg()
+                        .shadow(vec![theme::palette(cx).overlay_shadow(1.)])
                         .text_size(px(14.))
-                        .text_color(theme::text())
+                        .text_color(theme::palette(cx).text)
                         .font_weight(FontWeight::NORMAL)
                         .on_mouse_down_out(cx.listener(|editor, _, _, cx| {
                             editor.close_settings(cx);
@@ -271,7 +280,7 @@ impl Editor {
     /// The "About" section: this version of Atelier, and the versions
     /// behind the workspace (ADR 0039): its format, and which version
     /// created it or last updated it, when and from which.
-    fn render_about_row(&self) -> impl IntoElement {
+    fn render_about_row(&self, cx: &gpui::App) -> impl IntoElement {
         let (app_line, workspace_lines) = about_lines(
             crate::build_kind::APP_VERSION,
             crate::build_kind::BUILD_KIND,
@@ -283,13 +292,13 @@ impl Editor {
             .mt(px(12.))
             .pt(px(12.))
             .border_t_1()
-            .border_color(theme::border())
+            .border_color(theme::palette(cx).stroke)
             .child(div().child("About"))
             .child(div().child(app_line))
             .children(workspace_lines.into_iter().map(|line| {
                 div()
                     .text_size(px(12.))
-                    .text_color(theme::text_muted())
+                    .text_color(theme::palette(cx).text_muted)
                     .child(line)
             }))
     }
@@ -301,7 +310,7 @@ impl Editor {
             .mt(px(12.))
             .pt(px(12.))
             .border_t_1()
-            .border_color(theme::border())
+            .border_color(theme::palette(cx).stroke)
             .flex()
             .items_center()
             .justify_between()
@@ -310,7 +319,7 @@ impl Editor {
                 div().flex_1().min_w_0().child("Import").child(
                     div()
                         .text_size(px(12.))
-                        .text_color(theme::text_muted())
+                        .text_color(theme::palette(cx).text_muted)
                         .child("A workspace exported from Notion as HTML (.zip)"),
                 ),
             )
@@ -322,9 +331,9 @@ impl Editor {
                         .px(px(8.))
                         .py(px(4.))
                         .rounded(px(4.))
-                        .bg(theme::hover())
+                        .bg(theme::palette(cx).hover)
                         .cursor(CursorStyle::PointingHand)
-                        .hover(|style| style.bg(theme::border()))
+                        .hover(|style| style.bg(theme::palette(cx).stroke))
                         .flex_none()
                         .child("Import a Notion workspace…")
                         .on_click(cx.listener(|editor, _, _, cx| {
@@ -342,7 +351,7 @@ impl Editor {
             .mt(px(12.))
             .pt(px(12.))
             .border_t_1()
-            .border_color(theme::border())
+            .border_color(theme::palette(cx).stroke)
             .flex()
             .items_center()
             .justify_between()
@@ -351,12 +360,12 @@ impl Editor {
                 div().flex_1().min_w_0().child("Keyboard shortcuts").child(
                     div()
                         .text_size(px(12.))
-                        .text_color(theme::text_muted())
+                        .text_color(theme::palette(cx).text_muted)
                         .child("As you type them on your keyboard"),
                 ),
             )
             .child(
-                settings_button("settings-shortcuts", "Show…")
+                settings_button("settings-shortcuts", "Show…", cx)
                     .debug_selector(|| "settings-shortcuts".to_string())
                     .on_click(cx.listener(|editor, _, _, cx| {
                         editor.open_shortcuts_list(cx);
@@ -369,7 +378,7 @@ impl Editor {
             .mt(px(12.))
             .pt(px(12.))
             .border_t_1()
-            .border_color(theme::border())
+            .border_color(theme::palette(cx).stroke)
             .flex()
             .items_center()
             .justify_between()
@@ -378,12 +387,12 @@ impl Editor {
                 div().flex_1().min_w_0().child("Export").child(
                     div()
                         .text_size(px(12.))
-                        .text_color(theme::text_muted())
+                        .text_color(theme::palette(cx).text_muted)
                         .child("Every page as Markdown or HTML, readable without Atelier"),
                 ),
             )
             .child(
-                settings_button("settings-export-workspace", "Export workspace…").on_click(
+                settings_button("settings-export-workspace", "Export workspace…", cx).on_click(
                     cx.listener(|editor, _, _, cx| {
                         editor.close_settings(cx);
                         editor.open_export_dialog_for_workspace(cx);
@@ -419,15 +428,14 @@ impl Editor {
                     .text_size(px(12.))
                     .child(
                         div()
-                            .text_color(theme::text_muted())
+                            .text_color(theme::palette(cx).text_muted)
                             .child(super::backups::backup_label(backup)),
                     )
                     .child(
-                        settings_button(("settings-restore-backup", index), "Restore…").on_click(
-                            cx.listener(move |editor, _, _, cx| {
+                        settings_button(("settings-restore-backup", index), "Restore…", cx)
+                            .on_click(cx.listener(move |editor, _, _, cx| {
                                 editor.ask_to_restore(path.clone(), cx);
-                            }),
-                        ),
+                            })),
                     )
             });
         let back_up_label = if self.is_backing_up() {
@@ -440,7 +448,7 @@ impl Editor {
                 .mt(px(12.))
                 .pt(px(12.))
                 .border_t_1()
-                .border_color(theme::border())
+                .border_color(theme::palette(cx).stroke)
                 .flex()
                 .flex_col()
                 .gap(px(6.))
@@ -454,12 +462,12 @@ impl Editor {
                             div().flex_1().min_w_0().child("Backups").child(
                                 div()
                                     .text_size(px(12.))
-                                    .text_color(theme::text_muted())
+                                    .text_color(theme::palette(cx).text_muted)
                                     .child(summary),
                             ),
                         )
                         .child(
-                            settings_button("settings-back-up-now", back_up_label)
+                            settings_button("settings-back-up-now", back_up_label, cx)
                                 .on_click(cx.listener(|editor, _, _, cx| editor.back_up_now(cx))),
                         ),
                 )
@@ -470,15 +478,16 @@ impl Editor {
                         .justify_end()
                         .gap(px(8.))
                         .child(
-                            settings_button("settings-restore-file", "Restore from a file…")
+                            settings_button("settings-restore-file", "Restore from a file…", cx)
                                 .on_click(cx.listener(|editor, _, _, cx| {
                                     editor.choose_backup_file(cx);
                                 })),
                         )
                         .child(
-                            settings_button("settings-show-backups", "Show in Finder").on_click(
-                                cx.listener(|editor, _, _, cx| editor.show_backups_folder(cx)),
-                            ),
+                            settings_button("settings-show-backups", "Show in Finder", cx)
+                                .on_click(
+                                    cx.listener(|editor, _, _, cx| editor.show_backups_folder(cx)),
+                                ),
                         ),
                 ),
         )
@@ -486,64 +495,60 @@ impl Editor {
 
     /// The "Window buttons" setting (Linux): one choice per side.
     fn render_window_buttons_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let current_side = WindowButtonsSide::current(cx);
-        let choices = WindowButtonsSide::ALL
-            .iter()
-            .enumerate()
-            .map(|(index, &side)| {
-                div()
-                    .id(("window-buttons-side", index))
-                    .px(px(8.))
-                    .py(px(2.))
-                    .rounded(px(4.))
-                    .cursor(CursorStyle::PointingHand)
-                    .map(|choice| {
-                        if side == current_side {
-                            choice.bg(theme::sidebar_selected())
-                        } else {
-                            choice.hover(|style| style.bg(theme::hover()))
-                        }
-                    })
-                    .child(side.name())
-                    .on_click(cx.listener(move |editor, _, _, cx| {
-                        editor.select_window_buttons_side(side, cx);
-                    }))
-            });
-        div()
-            .pb(px(12.))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(12.))
-            .child(
-                div().flex_1().min_w_0().child("Window buttons").child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(theme::text_muted())
-                        .child("Minimise, maximise and close"),
-                ),
-            )
-            .child(div().flex().items_center().gap(px(2.)).children(choices))
+        let choices = render_choices(
+            "window-buttons-side",
+            &WindowButtonsSide::ALL,
+            WindowButtonsSide::current(cx),
+            WindowButtonsSide::name,
+            Editor::select_window_buttons_side,
+            cx,
+        );
+        setting_row(
+            "Window buttons",
+            "Minimise, maximise and close",
+            choices,
+            cx,
+        )
     }
 
-    /// The "Paper colour" setting: its current name and one swatch per color.
-    fn render_paper_color_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let swatches = PaperColor::ALL.iter().enumerate().map(|(index, &color)| {
-            let is_selected = color == self.paper_color;
+    /// The "Appearance" setting: light, dark, or as the system shows.
+    fn render_appearance_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let choices = render_choices(
+            "appearance",
+            &Appearance::ALL,
+            theme::appearance(cx),
+            Appearance::name,
+            Editor::select_appearance,
+            cx,
+        );
+        setting_row(
+            "Appearance",
+            "Light, dark, or as the system shows",
+            choices,
+            cx,
+        )
+    }
+
+    /// The "Tint" setting: the current tint's name and one swatch per
+    /// tint, each in its own accent.
+    fn render_tint_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = *theme::palette(cx);
+        let swatches = Tint::ALL.iter().enumerate().map(|(index, &tint)| {
+            let is_selected = tint == palette.tint;
             div()
-                .id(("paper-color", index))
-                .size(px(theme::PAPER_SWATCH_SIZE))
+                .id(("tint", index))
+                .size(px(theme::TINT_SWATCH_SIZE))
                 .rounded_full()
-                .bg(color.swatch())
+                .bg(theme::Palette::new(tint, palette.mode).accent)
                 .border_2()
                 .border_color(if is_selected {
-                    theme::text()
+                    palette.text
                 } else {
-                    theme::border()
+                    palette.stroke
                 })
                 .cursor(CursorStyle::PointingHand)
                 .on_click(cx.listener(move |editor, _, _, cx| {
-                    editor.select_paper_color(color, cx);
+                    editor.select_tint(tint, cx);
                 }))
         });
         div()
@@ -553,21 +558,77 @@ impl Editor {
                     .flex()
                     .justify_between()
                     .pb(px(6.))
-                    .child("Paper colour")
+                    .child("Tint")
                     .child(
                         div()
-                            .text_color(theme::text_muted())
-                            .child(self.paper_color.name()),
+                            .text_color(palette.text_muted)
+                            .child(palette.tint.name()),
                     ),
             )
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(theme::PAPER_SWATCH_GAP))
+                    .gap(px(theme::TINT_SWATCH_GAP))
                     .children(swatches),
             )
     }
+}
+
+/// A setting's row: its name and a short description on the left, its
+/// `control` on the right.
+fn setting_row(
+    name: &'static str,
+    description: &'static str,
+    control: impl IntoElement,
+    cx: &gpui::App,
+) -> Div {
+    div()
+        .pb(px(12.))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.))
+        .child(
+            div().flex_1().min_w_0().child(name).child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(theme::palette(cx).text_muted)
+                    .child(description),
+            ),
+        )
+        .child(control)
+}
+
+/// A row of small buttons, one per choice, the `current` one shaded; a
+/// click calls `choose`.
+fn render_choices<Choice: Copy + PartialEq + 'static>(
+    id: &'static str,
+    choices: &[Choice],
+    current: Choice,
+    name: fn(Choice) -> &'static str,
+    choose: fn(&mut Editor, Choice, &mut Context<Editor>),
+    cx: &mut Context<Editor>,
+) -> Div {
+    let palette = *theme::palette(cx);
+    let buttons = choices.iter().enumerate().map(|(index, &choice)| {
+        div()
+            .id((id, index))
+            .px(px(8.))
+            .py(px(2.))
+            .rounded(px(4.))
+            .cursor(CursorStyle::PointingHand)
+            .map(|button| {
+                if choice == current {
+                    button.bg(palette.selected_row)
+                } else {
+                    button.hover(|style| style.bg(palette.hover))
+                }
+            })
+            .child(name(choice))
+            .on_click(cx.listener(move |editor, _, _, cx| choose(editor, choice, cx)))
+    });
+    div().flex().items_center().gap(px(2.)).children(buttons)
 }
 
 /// A small button of the Settings panel.
@@ -604,15 +665,16 @@ fn about_lines(
 pub(super) fn settings_button(
     id: impl Into<gpui::ElementId>,
     label: &'static str,
+    cx: &gpui::App,
 ) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .px(px(8.))
         .py(px(4.))
         .rounded(px(4.))
-        .bg(theme::hover())
+        .bg(theme::palette(cx).hover)
         .cursor(CursorStyle::PointingHand)
-        .hover(|style| style.bg(theme::border()))
+        .hover(|style| style.bg(theme::palette(cx).stroke))
         .flex_none()
         .child(label)
 }
@@ -724,31 +786,44 @@ mod tests {
     }
 
     #[gpui::test]
-    fn choosing_a_paper_color_keeps_the_settings_open(cx: &mut TestAppContext) {
+    fn choosing_a_tint_tints_the_app_and_keeps_the_settings_open(cx: &mut TestAppContext) {
         let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
         cx.simulate_keystrokes("secondary-,");
         editor.update(cx, |editor, cx| {
-            assert_eq!(editor.paper_color, PaperColor::Ice);
-            editor.select_paper_color(PaperColor::Sage, cx);
+            assert_eq!(theme::tint(cx), Tint::Blue);
+            editor.select_tint(Tint::Sage, cx);
         });
-        editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.paper_color, PaperColor::Sage);
+        editor.read_with(cx, |editor, cx| {
+            assert_eq!(theme::palette(cx).tint, Tint::Sage);
             assert!(editor.settings_panel.is_some());
         });
     }
 
     #[gpui::test]
-    fn a_chosen_paper_color_is_back_at_the_next_launch(cx: &mut TestAppContext) {
+    fn choosing_dark_turns_the_app_dark(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
+        cx.simulate_keystrokes("secondary-,");
+        editor.update(cx, |editor, cx| {
+            editor.select_appearance(Appearance::Dark, cx);
+            assert_eq!(theme::appearance(cx), Appearance::Dark);
+            assert!(theme::palette(cx).page.l < 0.5, "the page turned dark");
+            assert!(editor.settings_panel.is_some());
+        });
+    }
+
+    #[gpui::test]
+    fn a_chosen_tint_and_appearance_are_saved_for_the_next_launch(cx: &mut TestAppContext) {
         let folder = tempfile::tempdir().unwrap();
         let preferences_path = folder.path().join("preferences.txt");
         let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
         editor.update(cx, |editor, cx| {
             editor.use_preferences_file(PreferencesFile::at(&preferences_path));
-            editor.select_paper_color(PaperColor::Lilac, cx);
-            editor.paper_color = PaperColor::default();
-            editor.use_preferences_file(PreferencesFile::at(&preferences_path));
-            assert_eq!(editor.paper_color, PaperColor::Lilac);
+            editor.select_tint(Tint::Lilac, cx);
+            editor.select_appearance(Appearance::Dark, cx);
         });
+        let saved = PreferencesFile::at(&preferences_path).load();
+        assert_eq!(saved.tint, Tint::Lilac);
+        assert_eq!(saved.appearance, Appearance::Dark);
     }
 
     #[gpui::test]
@@ -760,15 +835,15 @@ mod tests {
         editor.update(cx, |editor, cx| {
             assert_eq!(WindowButtonsSide::current(cx), WindowButtonsSide::Left);
             editor.use_preferences_file(PreferencesFile::at(&preferences_path));
-            editor.select_paper_color(PaperColor::Lilac, cx);
+            editor.select_tint(Tint::Lilac, cx);
             editor.select_window_buttons_side(WindowButtonsSide::System, cx);
             assert_eq!(WindowButtonsSide::current(cx), WindowButtonsSide::System);
             assert!(editor.settings_panel.is_some());
         });
         let saved = PreferencesFile::at(&preferences_path).load();
         assert_eq!(saved.window_buttons_side, WindowButtonsSide::System);
-        // Choosing a side keeps the paper color chosen before.
-        assert_eq!(saved.paper_color, PaperColor::Lilac);
+        // Choosing a side keeps the tint chosen before.
+        assert_eq!(saved.tint, Tint::Lilac);
     }
 
     #[gpui::test]

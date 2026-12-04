@@ -248,10 +248,11 @@ impl Editor {
                 .px(px(8.))
                 .mx(px(4.))
                 .rounded(px(4.))
-                .bg(theme::hover())
+                .bg(theme::palette(cx).hover)
                 .font_family(theme::CODE_FONT_FAMILY)
                 .overflow_hidden(),
             "Type a LaTeX equation, like x^2",
+            cx,
         );
         Some(
             deferred(
@@ -259,7 +260,7 @@ impl Editor {
                     .position(equation_editor.position)
                     .snap_to_window_with_margin(px(8.))
                     .child(
-                        menu_panel("equation-editor")
+                        menu_panel("equation-editor", cx)
                             .w(px(360.))
                             .pt(px(4.))
                             .on_mouse_down_out(cx.listener(|editor, _, _, cx| {
@@ -271,7 +272,7 @@ impl Editor {
                                     .px(px(10.))
                                     .pt(px(4.))
                                     .text_size(px(12.))
-                                    .text_color(theme::text_muted())
+                                    .text_color(theme::palette(cx).text_muted)
                                     .child("Enter to apply · empty to remove · Esc to cancel"),
                             ),
                     ),

@@ -569,7 +569,7 @@ impl Editor {
 
     /// The selection rectangle, drawn over everything while the mouse drags
     /// it.
-    pub(super) fn render_marquee(&self) -> Option<AnyElement> {
+    pub(super) fn render_marquee(&self, cx: &gpui::App) -> Option<AnyElement> {
         let marquee = self.marquee?;
         let left = marquee.start.x.min(marquee.end.x);
         let top = marquee.start.y.min(marquee.end.y);
@@ -580,9 +580,9 @@ impl Editor {
                 .top(top)
                 .w((marquee.start.x - marquee.end.x).abs())
                 .h((marquee.start.y - marquee.end.y).abs())
-                .bg(theme::block_selection())
+                .bg(theme::palette(cx).block_selection())
                 .border_1()
-                .border_color(theme::accent())
+                .border_color(theme::palette(cx).accent)
                 .rounded(px(2.))
                 .into_any_element(),
         )

@@ -27,8 +27,9 @@ fn mark_offsets(length: f32, pitch: f32) -> impl Iterator<Item = f32> {
 pub(super) fn pattern_canvas(pattern: CoverPattern, pitch: f32) -> impl IntoElement {
     canvas(
         |_, _, _| (),
-        move |bounds, _, window, _| {
-            window.paint_quad(fill(bounds, theme::cover_pattern_background()));
+        move |bounds, _, window, cx| {
+            let palette = theme::palette(cx);
+            window.paint_quad(fill(bounds, palette.app_background));
             // Whole pixels for the origin too: the frame can start between two.
             let origin = point(bounds.origin.x.round(), bounds.origin.y.round());
             let width = f32::from(bounds.size.width);
@@ -42,11 +43,8 @@ pub(super) fn pattern_canvas(pattern: CoverPattern, pitch: f32) -> impl IntoElem
                             let dot_origin = origin
                                 + point(px(dot_x - diameter / 2.), px(dot_y - diameter / 2.));
                             window.paint_quad(
-                                fill(
-                                    Bounds::new(dot_origin, dot_size),
-                                    theme::cover_pattern_dot(),
-                                )
-                                .corner_radii(px(diameter / 2.)),
+                                fill(Bounds::new(dot_origin, dot_size), palette.dot)
+                                    .corner_radii(px(diameter / 2.)),
                             );
                         }
                     }
@@ -58,14 +56,14 @@ pub(super) fn pattern_canvas(pattern: CoverPattern, pitch: f32) -> impl IntoElem
                             origin + point(px(line_x), px(0.)),
                             size(px(thickness), bounds.size.height),
                         );
-                        window.paint_quad(fill(line, theme::cover_pattern_line()));
+                        window.paint_quad(fill(line, palette.stroke_soft));
                     }
                     for line_y in mark_offsets(height, pitch) {
                         let line = Bounds::new(
                             origin + point(px(0.), px(line_y)),
                             size(bounds.size.width, px(thickness)),
                         );
-                        window.paint_quad(fill(line, theme::cover_pattern_line()));
+                        window.paint_quad(fill(line, palette.stroke_soft));
                     }
                 }
             }

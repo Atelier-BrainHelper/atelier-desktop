@@ -63,7 +63,11 @@ pub(super) enum CardCover {
 /// What a card shows for a value, read only: the same as a table cell. `None`
 /// for an empty cell, and for the title and the times (the title heads the
 /// card; the times have no value yet).
-fn value_preview(property: &Property, value: Option<&PropertyValue>) -> Option<AnyElement> {
+fn value_preview(
+    property: &Property,
+    value: Option<&PropertyValue>,
+    cx: &gpui::App,
+) -> Option<AnyElement> {
     let text_line = |text: String| {
         div()
             .min_w_0()
@@ -80,7 +84,7 @@ fn value_preview(property: &Property, value: Option<&PropertyValue>) -> Option<A
             .gap(px(4.))
             .children(option_ids.iter().filter_map(|&option_id| {
                 find_option(kind, option_id)
-                    .map(|(name, color)| option_pill(name, color, is_status))
+                    .map(|(name, color)| option_pill(name, color, is_status, cx))
             }))
             .into_any_element()
     };
@@ -91,7 +95,7 @@ fn value_preview(property: &Property, value: Option<&PropertyValue>) -> Option<A
                 .flex()
                 .items_center()
                 .gap(px(6.))
-                .child(checkbox(*is_checked))
+                .child(checkbox(*is_checked, cx))
                 .child(property.name.clone())
                 .into_any_element(),
         ),
@@ -139,7 +143,7 @@ impl Editor {
             .filter_map(|property| {
                 let value =
                     values.and_then(|values| database.source().visible_value(values, property.id));
-                value_preview(property, value)
+                value_preview(property, value, cx)
             })
             .collect();
         let (opens_on_click, cover) = match role {
@@ -148,7 +152,7 @@ impl Editor {
         };
         let cover_band = match cover {
             CardCover::Hidden => None,
-            CardCover::Blank => Some(cover_band().bg(theme::hover())),
+            CardCover::Blank => Some(cover_band().bg(theme::palette(cx).hover)),
             CardCover::Image(image) => {
                 Some(cover_band().child(img(image).size_full().object_fit(ObjectFit::Cover)))
             }
@@ -177,10 +181,10 @@ impl Editor {
             .children(previews.into_iter().map(|preview| {
                 div()
                     .text_size(px(13.))
-                    .text_color(theme::text_muted())
+                    .text_color(theme::palette(cx).text_muted)
                     .child(preview)
             }));
-        card(id)
+        card(id, cx)
             .overflow_hidden()
             .children(cover_band)
             .child(content)
@@ -417,6 +421,7 @@ impl Editor {
                 load_more_button(
                     "gallery-load-more",
                     hidden_count.min(GALLERY_CARDS_PER_LOAD),
+                    cx,
                 )
                 .debug_selector(|| "gallery-load-more".to_string())
                 .w(px(CARD_WIDTH))
@@ -433,7 +438,7 @@ impl Editor {
         if self.is_read_only() {
             return div().w(px(CARD_WIDTH)).into_any_element();
         }
-        new_page_card("gallery-new-card")
+        new_page_card("gallery-new-card", cx)
             .debug_selector(|| "gallery-new-card".to_string())
             .w(px(CARD_WIDTH))
             .on_click(cx.listener(move |editor, _, window, cx| {
@@ -501,7 +506,7 @@ fn cover_band() -> Div {
 
 /// An empty card: a bordered box, lit under the mouse. The caller sets its
 /// width.
-fn card(id: impl Into<ElementId>) -> Stateful<Div> {
+fn card(id: impl Into<ElementId>, cx: &gpui::App) -> Stateful<Div> {
     div()
         .id(id)
         .min_h(px(72.))
@@ -509,16 +514,20 @@ fn card(id: impl Into<ElementId>) -> Stateful<Div> {
         .flex_col()
         .rounded(px(8.))
         .border_1()
-        .border_color(theme::border())
+        .border_color(theme::palette(cx).stroke)
         .text_size(px(14.))
         .cursor(CursorStyle::PointingHand)
-        .hover(|style| style.bg(theme::hover()))
+        .hover(|style| style.bg(theme::palette(cx).hover))
 }
 
 /// "Load more" at the end of a gallery or a board column that shows only
 /// its first cards: `count` more come with a click. The caller sets its
 /// width and what a click does.
-pub(super) fn load_more_button(id: impl Into<ElementId>, count: usize) -> Stateful<Div> {
+pub(super) fn load_more_button(
+    id: impl Into<ElementId>,
+    count: usize,
+    cx: &gpui::App,
+) -> Stateful<Div> {
     div()
         .id(id)
         .h(px(32.))
@@ -528,25 +537,25 @@ pub(super) fn load_more_button(id: impl Into<ElementId>, count: usize) -> Statef
         .gap(px(6.))
         .rounded(px(6.))
         .text_size(px(14.))
-        .text_color(theme::text_muted())
+        .text_color(theme::palette(cx).text_muted)
         .cursor(CursorStyle::PointingHand)
-        .hover(|style| style.bg(theme::hover()))
-        .child(ui_icon("icons/arrow-down.svg", 14.).text_color(theme::text_muted()))
+        .hover(|style| style.bg(theme::palette(cx).hover))
+        .child(ui_icon("icons/arrow-down.svg", 14.).text_color(theme::palette(cx).text_muted))
         .child(format!("Load {count} more"))
 }
 
 /// The "+ New page" card ending a gallery or a board column. The caller
 /// sets its width and what a click does.
-pub(super) fn new_page_card(id: impl Into<ElementId>) -> Stateful<Div> {
-    card(id)
+pub(super) fn new_page_card(id: impl Into<ElementId>, cx: &gpui::App) -> Stateful<Div> {
+    card(id, cx)
         .min_h(px(44.))
         .p(px(12.))
         .items_center()
         .justify_center()
         .flex_row()
         .gap(px(6.))
-        .text_color(theme::text_muted())
-        .child(ui_icon("icons/plus.svg", 16.).text_color(theme::text_muted()))
+        .text_color(theme::palette(cx).text_muted)
+        .child(ui_icon("icons/plus.svg", 16.).text_color(theme::palette(cx).text_muted))
         .child("New page")
 }
 

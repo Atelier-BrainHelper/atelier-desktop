@@ -18,6 +18,7 @@ pub(super) fn drag_label(
     icon: Option<AnyElement>,
     text: String,
     pointer: Point<Pixels>,
+    cx: &gpui::App,
 ) -> AnyElement {
     let offset = px(OFFSET_FROM_POINTER);
     deferred(
@@ -34,13 +35,13 @@ pub(super) fn drag_label(
                     .h(px(theme::SIDEBAR_ROW_HEIGHT))
                     .px(px(10.))
                     .rounded(px(6.))
-                    .bg(theme::surface())
+                    .bg(theme::palette(cx).surface)
                     .border_1()
-                    .border_color(theme::border())
-                    .shadow_lg()
+                    .border_color(theme::palette(cx).stroke)
+                    .shadow(vec![theme::palette(cx).overlay_shadow(1.)])
                     .opacity(0.92)
                     .text_size(px(14.))
-                    .text_color(theme::text())
+                    .text_color(theme::palette(cx).text)
                     .children(icon)
                     .child(div().truncate().child(text)),
             ),

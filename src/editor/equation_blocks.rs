@@ -25,14 +25,14 @@ use crate::theme;
 pub(super) const EQUATION_BLOCK_EM: f32 = 20.;
 
 /// A formula at [`EQUATION_BLOCK_EM`], centered in the block's width.
-fn centered_formula(equation: &RenderedEquation) -> gpui::Div {
+fn centered_formula(equation: &RenderedEquation, cx: &gpui::App) -> gpui::Div {
     div().w_full().flex().justify_center().child(
         svg()
             .data(&equation.svg)
             .w(px(equation.width_em * EQUATION_BLOCK_EM))
             .h(px(equation.height_em * EQUATION_BLOCK_EM))
             .flex_none()
-            .text_color(theme::text()),
+            .text_color(theme::palette(cx).text),
     )
 }
 
@@ -56,8 +56,8 @@ impl Editor {
             .pb(px(10.))
             .rounded(px(4.))
             .cursor(CursorStyle::PointingHand)
-            .hover(|style| style.bg(theme::hover()))
-            .child(centered_formula(equation))
+            .hover(|style| style.bg(theme::palette(cx).hover))
+            .child(centered_formula(equation, cx))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |editor, _, window, cx| {
@@ -73,13 +73,17 @@ impl Editor {
 
     /// Under an equation block's source while it is edited: its formula, or
     /// a line saying it can't be read. `None` for an empty source.
-    pub(super) fn render_equation_preview(&self, block_index: usize) -> Option<AnyElement> {
+    pub(super) fn render_equation_preview(
+        &self,
+        block_index: usize,
+        cx: &gpui::App,
+    ) -> Option<AnyElement> {
         let source = &self.page().blocks[block_index].text;
         if source.trim().is_empty() {
             return None;
         }
         let preview = match self.equation_renderer.render_display(source) {
-            Some(equation) => centered_formula(&equation)
+            Some(equation) => centered_formula(&equation, cx)
                 .debug_selector(move || format!("equation-preview-{block_index}"))
                 .pt(px(12.))
                 .into_any_element(),
@@ -87,7 +91,7 @@ impl Editor {
                 .debug_selector(move || format!("equation-error-{block_index}"))
                 .pt(px(8.))
                 .text_size(px(13.))
-                .text_color(theme::text_muted())
+                .text_color(theme::palette(cx).text_muted)
                 .child("Can't read this LaTeX yet: keep typing, or check it.")
                 .into_any_element(),
         };

@@ -157,13 +157,12 @@ use atelier_core::{
     next_word_end, previous_boundary, previous_word_start,
 };
 use gpui::{
-    Action, AnyElement, App, Bounds, BoxShadow, ClipboardItem, Context, CursorStyle,
-    ElementInputHandler, EntityInputHandler, FocusHandle, Focusable, Font, FontStyle, FontWeight,
-    Hsla, ListAlignment, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    NavigationDirection, Pixels, Point, ScrollEvent, ScrollHandle, SharedString,
-    StrikethroughStyle, StyledText, Task, TextLayout, TextRun, UTF16Selection, UnderlineStyle,
-    Window, actions, anchored, canvas, deferred, div, fill, font, list, point, prelude::*, px,
-    size, svg,
+    Action, AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler,
+    EntityInputHandler, FocusHandle, Focusable, Font, FontStyle, FontWeight, Hsla, ListAlignment,
+    ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection,
+    Pixels, Point, ScrollEvent, ScrollHandle, SharedString, StrikethroughStyle, StyledText, Task,
+    TextLayout, TextRun, UTF16Selection, UnderlineStyle, Window, actions, anchored, canvas,
+    deferred, div, fill, font, list, point, prelude::*, px, size, svg,
 };
 
 use crate::navigation::NavigationHistory;
@@ -557,8 +556,6 @@ pub struct Editor {
     cover_frame_bounds: material::ScreenBounds,
     /// The page last copied from the sidebar (Cmd+C).
     copied_sidebar_page: Option<DocumentId>,
-    /// The color tinting the app's paper, chosen in the Settings panel.
-    paper_color: theme::PaperColor,
     /// Where this device's preferences are saved. `None` keeps them for this
     /// run only, as in tests.
     preferences_file: Option<crate::preferences::PreferencesFile>,
@@ -853,7 +850,6 @@ impl Editor {
             cover_image_bounds: Rc::default(),
             cover_frame_bounds: Rc::default(),
             copied_sidebar_page: None,
-            paper_color: theme::PaperColor::default(),
             preferences_file: None,
             today: CalendarDate::today(),
             notice: None,
@@ -2890,7 +2886,7 @@ impl Editor {
                                     .left(px(-theme::BLOCK_SELECTION_PADDING_LEFT))
                                     .right_0()
                                     .rounded(px(4.))
-                                    .bg(theme::block_selection()),
+                                    .bg(theme::palette(cx).block_selection()),
                             )
                         })
                         .when_some(self.block_flash_opacity(item_index), |block, opacity| {
@@ -2903,7 +2899,7 @@ impl Editor {
                                     .left(px(-theme::BLOCK_SELECTION_PADDING_LEFT))
                                     .right_0()
                                     .rounded(px(4.))
-                                    .bg(theme::block_flash().opacity(opacity)),
+                                    .bg(theme::palette(cx).block_flash().opacity(opacity)),
                             )
                         })
                         .when(self.is_dragged(item_index), |block| block.opacity(0.4))
@@ -2920,7 +2916,7 @@ impl Editor {
                                     .left(px(-theme::BLOCK_SELECTION_PADDING_LEFT))
                                     .right_0()
                                     .rounded(px(4.))
-                                    .bg(theme::page_block_drop_target()),
+                                    .bg(theme::palette(cx).drop_target()),
                             )
                         })
                         // A right-click opens the block menu.
@@ -3037,7 +3033,7 @@ impl Editor {
                 .right(px(theme::PAGE_SIDE_PADDING))
                 .h(px(3.))
                 .rounded(px(2.))
-                .bg(theme::accent())
+                .bg(theme::palette(cx).accent)
         });
         div()
             .w_full()
@@ -3104,24 +3100,14 @@ impl Editor {
             .items_center()
             .justify_center()
             .rounded(px(theme::DRAG_HANDLE_RADIUS))
-            .bg(theme::drag_handle_background())
+            .bg(theme::palette(cx).page)
             .cursor(CursorStyle::OpenHand)
             .opacity(0.)
             .group_hover(DRAG_HANDLE_GROUP, |handle| handle.opacity(1.))
-            // Lifted under the mouse; held (pressed or dragging blocks), it
-            // lies flat again, as a real object would.
+            // Outlined under the mouse: flat, like every part of the page.
             .when(self.block_drag.is_none(), |handle| {
-                handle.hover(|handle| {
-                    handle.shadow(vec![BoxShadow {
-                        color: theme::drag_handle_shadow(),
-                        offset: point(px(0.), px(theme::DRAG_HANDLE_SHADOW_OFFSET)),
-                        blur_radius: px(theme::DRAG_HANDLE_SHADOW_BLUR),
-                        spread_radius: px(0.),
-                        inset: false,
-                    }])
-                })
+                handle.hover(|handle| handle.border_1().border_color(theme::palette(cx).stroke))
             })
-            .active(|handle| handle.shadow(Vec::new()))
             .child(
                 // The dots keep their size whatever the block's height,
                 // centered in the handle.
@@ -3131,7 +3117,7 @@ impl Editor {
                     .w(px(theme::DRAG_HANDLE_DOTS_WIDTH))
                     .h(px(theme::DRAG_HANDLE_DOTS_HEIGHT))
                     .flex_none()
-                    .text_color(theme::drag_handle_dots()),
+                    .text_color(theme::palette(cx).icon),
             )
             .on_mouse_down(
                 MouseButton::Left,
@@ -3198,7 +3184,7 @@ impl Editor {
             return self.render_inline_database(block_index, owner, cx);
         }
         if let BlockKind::Image { image } = kind {
-            return self.render_image_block(block_index, image);
+            return self.render_image_block(block_index, image, cx);
         }
         if let BlockKind::File { file, size } = kind {
             return self.render_file_block(block_index, file, size, cx);
@@ -3206,7 +3192,7 @@ impl Editor {
         if kind == BlockKind::Divider {
             return div()
                 .py(px(11.))
-                .child(div().h(px(1.)).w_full().bg(theme::border()))
+                .child(div().h(px(1.)).w_full().bg(theme::palette(cx).stroke))
                 .into_any_element();
         }
 
@@ -3269,11 +3255,17 @@ impl Editor {
             .map(|(room, _)| room.clone())
             .collect();
         let (displayed_text, text_color): (SharedString, _) = if block.text.is_empty() {
-            (placeholder(kind, has_caret).into(), theme::placeholder())
+            (
+                placeholder(kind, has_caret).into(),
+                theme::palette(cx).placeholder,
+            )
         } else if is_ticked_todo {
-            (block_text.text.clone().into(), theme::text_muted())
+            (
+                block_text.text.clone().into(),
+                theme::palette(cx).text_muted,
+            )
         } else {
-            (block_text.text.clone().into(), theme::text())
+            (block_text.text.clone().into(), theme::palette(cx).text)
         };
 
         let mut block_font = font(theme::block_font_family(kind, block.font));
@@ -3300,6 +3292,7 @@ impl Editor {
                 equation_rooms: &rooms,
             },
             is_ticked_todo,
+            theme::palette(cx),
         );
         let styled_text = StyledText::new(displayed_text).with_runs(runs);
 
@@ -3389,9 +3382,12 @@ impl Editor {
                         None => resting_origin,
                     };
                     let (caret_width, caret_color) = if caret_look.is_in_code {
-                        (px(theme::CARET_IN_CODE_WIDTH), theme::inline_code_text())
+                        (
+                            px(theme::CARET_IN_CODE_WIDTH),
+                            theme::palette(cx).inline_code,
+                        )
                     } else {
-                        (px(theme::CARET_WIDTH), theme::caret())
+                        (px(theme::CARET_WIDTH), theme::palette(cx).text)
                     };
                     let caret_bounds = Bounds::new(caret_origin, size(caret_width, caret_height));
                     painted_caret.set(Some((block_index, caret_bounds)));
@@ -3422,23 +3418,25 @@ impl Editor {
             )
             .child(text_area)
             .when(kind == BlockKind::Quote, |row| {
-                row.border_l_3().border_color(theme::text()).pl(px(14.))
+                row.border_l_3()
+                    .border_color(theme::palette(cx).text)
+                    .pl(px(14.))
             })
             .when(kind == BlockKind::Callout, |row| {
-                row.bg(theme::callout_background())
+                row.bg(theme::palette(cx).callout_background)
                     .rounded(px(4.))
                     .px(px(12.))
                     .py(px(12.))
             })
             .when(kind.holds_source(), |row| {
-                row.bg(theme::code_background())
+                row.bg(theme::palette(cx).code_background)
                     .rounded(px(4.))
                     .px(px(16.))
                     .py(px(12.))
             });
         // An equation block being edited: its formula under its source.
         let equation_preview = (kind == BlockKind::Equation && has_caret)
-            .then(|| self.render_equation_preview(block_index))
+            .then(|| self.render_equation_preview(block_index, cx))
             .flatten();
         let row = div()
             .flex()
@@ -3516,7 +3514,7 @@ impl Editor {
                     .line_height(metrics.line_height)
                     .cursor(CursorStyle::PointingHand)
                     .when(hover_amount > 0., |link| {
-                        link.bg(theme::hover().opacity(hover_amount))
+                        link.bg(theme::palette(cx).hover.opacity(hover_amount))
                     })
                     .on_hover(cx.listener(move |editor, is_hovered: &bool, _, cx| {
                         editor
@@ -3538,7 +3536,7 @@ impl Editor {
                             .debug_selector(move || format!("page-link-title-{block_index}"))
                             .font_weight(theme::UI_MEDIUM_WEIGHT)
                             .border_b_1()
-                            .border_color(theme::border())
+                            .border_color(theme::palette(cx).stroke)
                             .child(title)
                             .child(
                                 canvas(
@@ -3616,9 +3614,9 @@ impl Editor {
                             .items_center()
                             .justify_center()
                             .rounded(px(4.))
-                            .text_color(theme::text_muted())
+                            .text_color(theme::palette(cx).text_muted)
                             .cursor(CursorStyle::PointingHand)
-                            .hover(|style| style.bg(theme::hover()))
+                            .hover(|style| style.bg(theme::palette(cx).hover))
                             .child(if open { "▾" } else { "▸" })
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -3648,7 +3646,7 @@ impl Editor {
                             .justify_center()
                             .rounded(px(4.))
                             .cursor(CursorStyle::PointingHand)
-                            .hover(|style| style.bg(theme::hover()))
+                            .hover(|style| style.bg(theme::palette(cx).hover))
                             .child(
                                 svg()
                                     .path(if open {
@@ -3657,7 +3655,7 @@ impl Editor {
                                         "icons/chevron-right.svg"
                                     })
                                     .size(px(theme::TOGGLE_HEADING_CHEVRON_SIZE))
-                                    .text_color(theme::text()),
+                                    .text_color(theme::palette(cx).text),
                             )
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -3712,14 +3710,14 @@ impl Editor {
             .map(|checkbox| {
                 if checked {
                     checkbox
-                        .bg(theme::accent())
-                        .text_color(theme::surface())
+                        .bg(theme::palette(cx).check)
+                        .text_color(theme::palette(cx).white)
                         .child("✓")
                 } else {
                     checkbox
                         .border_1()
-                        .border_color(theme::text())
-                        .hover(|style| style.bg(theme::hover()))
+                        .border_color(theme::palette(cx).stroke_strong)
+                        .hover(|style| style.bg(theme::palette(cx).hover))
                 }
             })
             .on_mouse_down(
@@ -3750,20 +3748,20 @@ impl Editor {
             .mt(px(4.))
             .w(px(280.))
             .py(px(6.))
-            .bg(theme::surface())
+            .bg(theme::palette(cx).surface)
             .rounded(px(8.))
             .border_1()
-            .border_color(theme::border())
-            .shadow_lg()
+            .border_color(theme::palette(cx).stroke)
+            .shadow(vec![theme::palette(cx).overlay_shadow(1.)])
             .text_size(px(14.))
             .line_height(px(20.))
-            .text_color(theme::text())
+            .text_color(theme::palette(cx).text)
             .child(
                 div()
                     .px(px(14.))
                     .pb(px(4.))
                     .text_size(px(12.))
-                    .text_color(theme::text_muted())
+                    .text_color(theme::palette(cx).text_muted)
                     .child("Basic blocks"),
             )
             .children(
@@ -3781,14 +3779,14 @@ impl Editor {
                             .justify_between()
                             .cursor(CursorStyle::PointingHand)
                             .when(item_index == highlighted_item, |item| {
-                                item.bg(theme::hover())
+                                item.bg(theme::palette(cx).hover)
                             })
-                            .hover(|style| style.bg(theme::hover()))
+                            .hover(|style| style.bg(theme::palette(cx).hover))
                             .child(item.label())
                             .child(
                                 div()
                                     .text_size(px(12.))
-                                    .text_color(theme::text_muted())
+                                    .text_color(theme::palette(cx).text_muted)
                                     .child(item.shortcut_hint()),
                             )
                             .on_mouse_down(
@@ -3826,6 +3824,7 @@ fn text_runs(
     marks: &[TextMark],
     highlights: TextHighlights,
     struck_through: bool,
+    palette: &theme::Palette,
 ) -> Vec<TextRun> {
     let TextHighlights {
         selected: selected_range,
@@ -3896,15 +3895,15 @@ fn text_runs(
             let run_color = if is_equation_room {
                 gpui::transparent_black()
             } else if is_equation {
-                theme::equation_text()
+                palette.accent
             } else if is_code {
-                theme::inline_code_text()
+                palette.inline_code
             } else if is_link {
-                theme::link()
+                palette.accent
             } else if is_mention {
-                theme::mention()
+                palette.text
             } else if is_date {
-                theme::date_text()
+                palette.text_muted
             } else {
                 color
             };
@@ -3912,11 +3911,11 @@ fn text_runs(
                 && (starts_inside(&marked_range) || has_style(TextStyle::Underline) || is_link);
             let struck = struck_through || has_style(TextStyle::Strikethrough);
             let background = if starts_inside(&selected_range) {
-                Some(theme::selection())
+                Some(palette.selection)
             } else if is_equation && !is_equation_room {
-                Some(theme::equation_background())
+                Some(palette.code_background)
             } else {
-                is_code.then(theme::inline_code_background)
+                is_code.then_some(palette.code_background)
             };
             TextRun {
                 len: run_bounds[1] - run_start,
@@ -4302,8 +4301,8 @@ impl Render for Editor {
             .size_full()
             .overflow_hidden()
             .map(|root| window_frame::round_like_window(root, window_corners))
-            .bg(theme::app_background(self.paper_color))
-            .text_color(theme::text())
+            .bg(theme::palette(cx).app_background)
+            .text_color(theme::palette(cx).text)
             .font_family(theme::UI_FONT_FAMILY)
             // While a screen covers the page, the editor's shortcuts are
             // off (their context is "Editor"): only Escape, below, reaches
@@ -4570,9 +4569,9 @@ impl Render for Editor {
                     .bottom(px(theme::PAGE_INSET))
                     .rounded(px(theme::PAGE_CORNER_RADIUS))
                     .overflow_hidden()
-                    .bg(theme::background())
+                    .bg(theme::palette(cx).page)
                     .border_1()
-                    .border_color(theme::page_outline())
+                    .border_color(theme::palette(cx).stroke)
                     .flex()
                     .flex_col()
                     .child(self.render_top_bar(window, cx))
@@ -4596,11 +4595,11 @@ impl Render for Editor {
                             )
                             .child(self.render_input_fallback(cx)),
                     )
-                    .children(self.render_database_drop_outline())
+                    .children(self.render_database_drop_outline(cx))
             }))
             .child(self.render_sidebar(window, cx))
-            .children(self.render_swipe_arrow(window))
-            .children(self.render_marquee())
+            .children(self.render_swipe_arrow(window, cx))
+            .children(self.render_marquee(cx))
             .children(self.render_block_menu(window, cx))
             .children(self.render_page_menu(cx))
             .children(self.render_card_menu(cx))
@@ -4611,16 +4610,16 @@ impl Render for Editor {
             .children(self.render_date_editor(cx))
             .children(self.render_icon_picker(cx))
             .children(self.render_cover_picker(cx))
-            .children(self.render_document_drag_label())
-            .children(self.render_row_drag_label())
-            .children(self.render_card_drag_label())
+            .children(self.render_document_drag_label(cx))
+            .children(self.render_row_drag_label(cx))
+            .children(self.render_card_drag_label(cx))
             .children(self.render_import_report(cx))
             .children(self.render_settings_screen(cx))
             .children(self.render_export_dialog(cx))
             .children(self.render_shortcuts_list(cx))
             .children(self.render_notification_card(cx))
             .children(self.render_confirmation(window_corners, cx));
-        window_frame::frame(content, window)
+        window_frame::frame(content, window, cx)
     }
 }
 
@@ -4742,10 +4741,11 @@ mod tests {
         let runs = super::text_runs(
             9,
             gpui::font("Inter"),
-            crate::theme::text(),
+            crate::theme::Palette::default().text,
             &marks,
             super::TextHighlights::default(),
             false,
+            &crate::theme::Palette::default(),
         );
         let lengths: Vec<usize> = runs.iter().map(|run| run.len).collect();
         assert_eq!(lengths, [4, 1, 4]);

@@ -194,7 +194,12 @@ impl Editor {
     /// An image block: its image at its own width, at most the text's,
     /// never cropped. Before the image is decoded (or when it can't be), a
     /// grey frame keeps its place.
-    pub(super) fn render_image_block(&self, block_index: usize, image: AssetId) -> AnyElement {
+    pub(super) fn render_image_block(
+        &self,
+        block_index: usize,
+        image: AssetId,
+        cx: &gpui::App,
+    ) -> AnyElement {
         let depth = self.page().blocks[block_index].depth;
         let text_width =
             theme::PAGE_WIDTH - 2. * theme::PAGE_SIDE_PADDING - theme::INDENT_WIDTH * depth as f32;
@@ -218,7 +223,7 @@ impl Editor {
             Some(copy) => frame
                 .child(img(copy).size_full().object_fit(ObjectFit::Contain))
                 .into_any_element(),
-            None => frame.bg(theme::hover()).into_any_element(),
+            None => frame.bg(theme::palette(cx).hover).into_any_element(),
         };
         div().py(px(6.)).child(picture).into_any_element()
     }

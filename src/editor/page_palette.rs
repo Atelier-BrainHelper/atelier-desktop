@@ -23,8 +23,8 @@
 
 use atelier_core::{DocumentId, DocumentKind, PagePlace, ViewId, ViewSource, ViewStart};
 use gpui::{
-    AnyElement, BoxShadow, Context, CursorStyle, Div, MouseButton, Pixels, Point, SharedString,
-    Window, div, point, prelude::*, px,
+    AnyElement, Context, CursorStyle, Div, MouseButton, Pixels, Point, SharedString, Window, div,
+    point, prelude::*, px,
 };
 
 use super::icon_picker::DisplayedIcon;
@@ -110,30 +110,9 @@ pub(super) struct PagePalette {
     pub(super) omnisearch: Omnisearch,
 }
 
-/// The search palette's shadows: it floats higher than the menus, which
-/// stay closer to the page.
-fn floating_shadows() -> Vec<BoxShadow> {
-    vec![
-        BoxShadow {
-            color: theme::page_palette_shadow(),
-            offset: point(px(0.), px(theme::PAGE_PALETTE_SHADOW_OFFSET)),
-            blur_radius: px(theme::PAGE_PALETTE_SHADOW_BLUR),
-            spread_radius: px(0.),
-            inset: false,
-        },
-        BoxShadow {
-            color: theme::page_palette_contact_shadow(),
-            offset: point(px(0.), px(theme::PAGE_PALETTE_CONTACT_SHADOW_OFFSET)),
-            blur_radius: px(theme::PAGE_PALETTE_CONTACT_SHADOW_BLUR),
-            spread_radius: px(0.),
-            inset: false,
-        },
-    ]
-}
-
 /// The search field of the Cmd+K palette, larger than a menu's and
 /// outlined, as in the mock-up: the caller draws its text in it.
-fn search_in_workspace_box() -> Div {
+fn search_in_workspace_box(cx: &gpui::App) -> Div {
     let mut search_box = div()
         .w_full()
         .h(px(theme::PAGE_PALETTE_SEARCH_HEIGHT))
@@ -142,8 +121,8 @@ fn search_in_workspace_box() -> Div {
         .flex()
         .items_center()
         .rounded(px(theme::PAGE_PALETTE_SEARCH_RADIUS))
-        .bg(theme::page_palette_search_background())
-        .border_color(theme::page_palette_search_border())
+        .bg(theme::palette(cx).field)
+        .border_color(theme::palette(cx).stroke)
         .overflow_hidden()
         .font_weight(gpui::FontWeight::NORMAL)
         .text_size(px(theme::PAGE_PALETTE_SEARCH_TEXT_SIZE))
@@ -513,18 +492,18 @@ impl Editor {
         let choices = self.page_palette_choices();
         let is_search = palette.purpose == PalettePurpose::Search;
         let search_box = if is_search {
-            search_in_workspace_box().children(self.render_omnisearch_chip())
+            search_in_workspace_box(cx).children(self.render_omnisearch_chip(cx))
         } else {
-            menu::search_box()
+            menu::search_box(cx)
         };
-        let search = palette.search_field.render(search_box, placeholder);
+        let search = palette.search_field.render(search_box, placeholder, cx);
 
         let list = if choices.is_empty() {
             div()
                 .w_full()
                 .px(px(theme::MENU_BUTTON_PADDING_X))
                 .py(px(theme::MENU_TITLE_PADDING_Y))
-                .text_color(theme::menu_text_secondary())
+                .text_color(theme::palette(cx).text_muted)
                 .child(match palette.purpose {
                     PalettePurpose::DataSource { .. } => "No databases found",
                     PalettePurpose::View { .. } => "No views found",
@@ -550,22 +529,22 @@ impl Editor {
                 .into_any_element()
         };
 
-        let panel = menu::panel("page-palette")
+        let panel = menu::panel("page-palette", cx)
             .debug_selector(|| "page-palette".to_string())
             .w(px(width))
             .when(is_search, |panel| {
                 panel
                     .p(px(theme::PAGE_PALETTE_PADDING))
-                    .shadow(floating_shadows())
+                    .shadow(vec![theme::palette(cx).overlay_shadow(1.)])
             })
-            .child(self.popover_layers())
+            .child(self.popover_layers(cx))
             .on_mouse_down_out(cx.listener(|editor, _, _, cx| {
                 editor.close_page_palette(cx);
             }))
-            .children(title.map(menu::title))
+            .children(title.map(|title| menu::title(title, cx)))
             .child(search)
             .child(div().h(px(theme::MENU_SEARCH_GAP)))
-            .children(self.render_omnisearch_hint())
+            .children(self.render_omnisearch_hint(cx))
             .child(list);
         Some(
             menu::at_position(position, menu::fade_in("page-palette-fade", panel))
@@ -638,7 +617,7 @@ impl Editor {
             PaletteChoice::Page(page) => self
                 .omnisearch()
                 .and_then(|search| search.excerpt_of(page))
-                .map(omnisearch::render_excerpt),
+                .map(|excerpt| omnisearch::render_excerpt(excerpt, cx)),
             _ => None,
         };
         let title_row = div()
@@ -654,14 +633,14 @@ impl Editor {
                     .min_w_0()
                     .truncate()
                     .text_size(px(theme::MENU_TEXT_SIZE))
-                    .text_color(theme::menu_text_secondary())
+                    .text_color(theme::palette(cx).text_muted)
                     .child(SharedString::from(path)),
             )
             .children(shortcut.map(|keys| {
                 div()
                     .flex_none()
                     .text_size(px(theme::MENU_TEXT_SIZE))
-                    .text_color(theme::menu_text_secondary())
+                    .text_color(theme::palette(cx).text_muted)
                     .child(keys)
             }));
         div()
@@ -681,8 +660,8 @@ impl Editor {
             })
             .rounded(px(theme::MENU_BUTTON_RADIUS))
             .cursor(CursorStyle::PointingHand)
-            .when(is_highlighted, |line| line.bg(theme::hover()))
-            .hover(|style| style.bg(theme::hover()))
+            .when(is_highlighted, |line| line.bg(theme::palette(cx).hover))
+            .hover(|style| style.bg(theme::palette(cx).hover))
             .text_size(px(theme::MENU_SEARCH_TEXT_SIZE))
             .line_height(px(theme::MENU_SEARCH_LINE_HEIGHT))
             .child(title_row)

@@ -79,6 +79,7 @@ pub(super) fn view_setting_chip(
     id: impl Into<ElementId>,
     icon_path: &'static str,
     label: impl Into<SharedString>,
+    cx: &gpui::App,
 ) -> Stateful<Div> {
     div()
         .id(id)
@@ -88,13 +89,13 @@ pub(super) fn view_setting_chip(
         .gap(px(4.))
         .px(px(10.))
         .rounded(px(13.))
-        .bg(theme::active_view_setting())
-        .text_color(theme::accent())
+        .bg(theme::palette(cx).accent_wash())
+        .text_color(theme::palette(cx).accent)
         .text_size(px(13.))
         .font_weight(FontWeight::MEDIUM)
         .cursor_pointer()
         .hover(|style| style.opacity(0.85))
-        .child(ui_icon(icon_path, 14.).text_color(theme::accent()))
+        .child(ui_icon(icon_path, 14.).text_color(theme::palette(cx).accent))
         .child(label.into())
 }
 
@@ -185,20 +186,21 @@ impl Editor {
                     .flex()
                     .items_center()
                     .gap(px(4.))
-                    .text_color(theme::menu_text_secondary())
+                    .text_color(theme::palette(cx).text_muted)
                     .child(ui_icon(direction_icon(sort.direction), 14.))
                     .child(direction_label(sort.direction));
-                let remove = menu::remove_button("view-sort-remove", index).on_click(cx.listener(
-                    move |editor, _, _, cx| {
+                let remove = menu::remove_button("view-sort-remove", index, cx).on_click(
+                    cx.listener(move |editor, _, _, cx| {
                         cx.stop_propagation();
                         editor.set_view_sort(owner, view_id, property_id, None, cx);
-                    },
-                ));
+                    }),
+                );
                 let line = menu::button_with_icon(
                     ("view-sort", index),
-                    property_icon_of(property, theme::MENU_ICON_SIZE),
+                    property_icon_of(property, theme::MENU_ICON_SIZE, cx),
                     property.name.clone(),
                     Shortcut::None,
+                    cx,
                 )
                 .debug_selector(move || format!("view-sort-{index}"))
                 .child(direction)
@@ -213,9 +215,9 @@ impl Editor {
             })
             .collect();
         if sort_lines.is_empty() {
-            sections.push(menu::title("No sorts yet").into_any_element());
+            sections.push(menu::title("No sorts yet", cx).into_any_element());
         } else {
-            sections.push(menu::title("Sorted by").into_any_element());
+            sections.push(menu::title("Sorted by", cx).into_any_element());
             sections.push(menu::group().children(sort_lines).into_any_element());
         }
 
@@ -231,9 +233,10 @@ impl Editor {
                 let property_id = property.id;
                 let line = menu::button_with_icon(
                     ("view-add-sort", property_index),
-                    property_icon_of(property, theme::MENU_ICON_SIZE),
+                    property_icon_of(property, theme::MENU_ICON_SIZE, cx),
                     property.name.clone(),
                     Shortcut::None,
+                    cx,
                 )
                 .debug_selector(move || format!("view-add-sort-{property_index}"))
                 .on_click(cx.listener(move |editor, _, _, cx| {
@@ -250,8 +253,8 @@ impl Editor {
             })
             .collect();
         if !add_lines.is_empty() {
-            sections.push(menu::separator().into_any_element());
-            sections.push(menu::title("Add a sort").into_any_element());
+            sections.push(menu::separator(cx).into_any_element());
+            sections.push(menu::title("Add a sort", cx).into_any_element());
             sections.push(menu::group().children(add_lines).into_any_element());
         }
         sections
@@ -278,6 +281,7 @@ impl Editor {
                         ("sort-chip", index),
                         direction_icon(sort.direction),
                         property.name.clone(),
+                        cx,
                     )
                     .debug_selector(move || format!("sort-chip-{index}"))
                     .on_click(cx.listener(move |editor, _, window, cx| {

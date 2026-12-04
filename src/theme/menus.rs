@@ -1,0 +1,126 @@
+//! The sizes of what floats over the page: menus, the search palette
+//! (Cmd+K), the text menu, tooltips and notification cards. Every size is
+//! in pixels (macOS points).
+
+/// and bottom.
+pub const TOOLTIP_PADDING_X: f32 = 8.;
+pub const TOOLTIP_PADDING_Y: f32 = 4.;
+/// Rounding of a tooltip's corners.
+pub const TOOLTIP_RADIUS: f32 = 6.;
+/// Size of a tooltip's text.
+pub const TOOLTIP_TEXT_SIZE: f32 = 12.;
+/// Space between a tooltip's name and its shortcut.
+pub const TOOLTIP_SHORTCUT_GAP: f32 = 8.;
+
+/// Width of a menu (Figma "Menu").
+pub const MENU_WIDTH: f32 = 230.;
+/// Space between a menu's edges and its buttons, left and right.
+pub const MENU_PADDING_X: f32 = 6.;
+/// Space between a menu's edges and its buttons, top and bottom.
+pub const MENU_PADDING_Y: f32 = 8.;
+/// Space between a menu's title, groups and separators.
+pub const MENU_SECTION_GAP: f32 = 2.;
+/// Space between two buttons of a group.
+pub const MENU_BUTTON_GAP: f32 = 1.;
+/// Rounding of a menu's corners.
+pub const MENU_RADIUS: f32 = 12.;
+/// Height of a menu button.
+pub const MENU_BUTTON_HEIGHT: f32 = 32.;
+/// Space between a button's edges and its content, left and right; also
+/// the margin of the title and of the separators.
+pub const MENU_BUTTON_PADDING_X: f32 = 12.;
+/// Rounding of a button's highlight.
+pub const MENU_BUTTON_RADIUS: f32 = 6.;
+/// Space between a button's label and its shortcut.
+pub const MENU_SHORTCUT_GAP: f32 = 12.;
+/// Size of a button's icon, and the space after it.
+pub const MENU_ICON_SIZE: f32 = 16.;
+pub const MENU_ICON_GAP: f32 = 10.;
+/// Size of the hand drawn in a "Cmd+click" shortcut.
+pub const MENU_SHORTCUT_ICON_SIZE: f32 = 15.;
+/// Space above and below a menu's title.
+pub const MENU_TITLE_PADDING_Y: f32 = 6.;
+/// Text size and line height of everything in a menu.
+pub const MENU_TEXT_SIZE: f32 = 12.;
+pub const MENU_LINE_HEIGHT: f32 = 15.;
+/// The search field at the top of a menu, and the space under it.
+pub const MENU_SEARCH_HEIGHT: f32 = 32.;
+pub const MENU_SEARCH_PADDING_X: f32 = 8.;
+pub const MENU_SEARCH_RADIUS: f32 = 4.;
+pub const MENU_SEARCH_TEXT_SIZE: f32 = 14.;
+pub const MENU_SEARCH_LINE_HEIGHT: f32 = 16.;
+pub const MENU_SEARCH_GAP: f32 = 6.;
+/// The block menu's padding, the same on every side (the page menu's is
+/// narrower left and right), and the left and right padding of its title.
+pub const BLOCK_MENU_PADDING: f32 = 8.;
+pub const BLOCK_MENU_TITLE_PADDING_X: f32 = 8.;
+/// Space between a menu and the sub-menu opened beside it.
+pub const SUBMENU_GAP: f32 = 4.;
+/// Height of a menu's title (its text and padding).
+pub const MENU_TITLE_HEIGHT: f32 = MENU_LINE_HEIGHT + 2. * MENU_TITLE_PADDING_Y;
+/// Width of the search of pages (Cmd+K), and how far below the window's
+/// top it opens.
+pub const PAGE_PALETTE_WIDTH: f32 = 480.;
+pub const PAGE_PALETTE_TOP: f32 = 96.;
+/// The search palette's field (Figma mock-up of 2026-11-25).
+pub const PAGE_PALETTE_SEARCH_HEIGHT: f32 = 44.;
+pub const PAGE_PALETTE_SEARCH_PADDING_X: f32 = 14.;
+pub const PAGE_PALETTE_SEARCH_RADIUS: f32 = 12.;
+pub const PAGE_PALETTE_SEARCH_BORDER: f32 = 1.5;
+pub const PAGE_PALETTE_SEARCH_TEXT_SIZE: f32 = 18.;
+pub const PAGE_PALETTE_SEARCH_LINE_HEIGHT: f32 = 22.;
+/// Space around the search palette's content.
+pub const PAGE_PALETTE_PADDING: f32 = 10.;
+/// The chip of the search's filter, before the typed text.
+pub const OMNISEARCH_CHIP_PADDING_X: f32 = 8.;
+pub const OMNISEARCH_CHIP_PADDING_Y: f32 = 2.;
+pub const OMNISEARCH_CHIP_RADIUS: f32 = 6.;
+pub const OMNISEARCH_CHIP_GAP: f32 = 8.;
+pub const OMNISEARCH_CHIP_TEXT_SIZE: f32 = 14.;
+pub const OMNISEARCH_CHIP_LINE_HEIGHT: f32 = 18.;
+pub const OMNISEARCH_CHIP_MAX_WIDTH: f32 = 200.;
+/// A search result found by its content: padding above and below, space
+/// between its title and its excerpt, and the excerpt's indent (under the
+/// title, past the icon).
+pub const OMNISEARCH_RESULT_PADDING_Y: f32 = 6.;
+pub const OMNISEARCH_EXCERPT_GAP: f32 = 2.;
+pub const OMNISEARCH_EXCERPT_INDENT: f32 = 24.;
+/// Width of "Move to", opened from the page menu.
+pub const MOVE_PALETTE_WIDTH: f32 = 300.;
+/// The text menu (Figma "Text Edit Menu"), over selected text.
+pub const TEXT_MENU_WIDTH: f32 = 190.;
+pub const TEXT_MENU_PADDING: f32 = 12.;
+/// Space between the block type button, the line under it and the grid.
+pub const TEXT_MENU_GAP: f32 = 8.;
+/// The grid of styles: two rows of five buttons.
+pub const TEXT_MENU_GRID_COLUMNS: usize = 5;
+pub const TEXT_MENU_GRID_ROW_HEIGHT: f32 = 40.;
+pub const TEXT_MENU_GRID_ROW_GAP: f32 = 1.;
+pub const TEXT_MENU_GRID_ICON_SIZE: f32 = 20.;
+pub const TEXT_MENU_GRID_BUTTON_RADIUS: f32 = 8.;
+/// The framed "A" of the color button.
+pub const TEXT_MENU_COLOR_BOX_SIZE: f32 = 24.;
+pub const TEXT_MENU_COLOR_BOX_RADIUS: f32 = 6.;
+/// Space between the text menu and the selected text.
+pub const TEXT_MENU_OFFSET: f32 = 8.;
+/// Height of the whole text menu.
+pub const TEXT_MENU_HEIGHT: f32 = 2. * TEXT_MENU_PADDING
+    + MENU_BUTTON_HEIGHT
+    + 2. * TEXT_MENU_GAP
+    + 1.
+    + 2. * TEXT_MENU_GRID_ROW_HEIGHT
+    + TEXT_MENU_GRID_ROW_GAP;
+/// How long a menu takes to fade in when it opens.
+pub const MENU_FADE_IN_MS: u64 = 120;
+/// How long a notification card stays before it goes by itself, if the
+/// pointer never came on it.
+pub const NOTIFICATION_CARD_SHOWN_FOR_MS: u64 = 30_000;
+/// Space between a notification card and the window's bottom-right corner.
+pub const NOTIFICATION_CARD_MARGIN: f32 = 20.;
+/// The width of a notification card; a longer text wraps.
+pub const NOTIFICATION_CARD_WIDTH: f32 = 300.;
+/// Space kept between a menu and the window's edges.
+pub const MENU_WINDOW_MARGIN: f32 = 8.;
+/// How visible a button is when it can't be used yet. Not in the Figma
+/// file: a proposal to validate.
+pub const MENU_DISABLED_OPACITY: f32 = 0.4;

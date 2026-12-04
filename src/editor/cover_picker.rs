@@ -16,8 +16,8 @@
 
 use atelier_core::{CoverPattern, DocumentId, EditKind, PageCover};
 use gpui::{
-    AnyElement, BoxShadow, Context, CursorStyle, ExternalPaths, MouseButton, Pixels, Point,
-    anchored, deferred, div, point, prelude::*, px, svg,
+    AnyElement, Context, CursorStyle, ExternalPaths, MouseButton, Pixels, Point, anchored,
+    deferred, div, prelude::*, px, svg,
 };
 
 use super::Editor;
@@ -159,7 +159,7 @@ impl Editor {
             .flex()
             .gap(px(20.))
             .border_b_1()
-            .border_color(theme::border())
+            .border_color(theme::palette(cx).stroke)
             .children(
                 CoverPickerTab::ALL
                     .into_iter()
@@ -173,7 +173,7 @@ impl Editor {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_color(theme::text_muted())
+                .text_color(theme::palette(cx).text_muted)
                 .child("Links come in a later version.")
                 .into_any_element(),
         };
@@ -183,7 +183,7 @@ impl Editor {
                     .position(picker.position)
                     .snap_to_window_with_margin(px(8.))
                     .child(
-                        menu_panel("cover-picker")
+                        menu_panel("cover-picker", cx)
                             .debug_selector(|| "cover-picker".to_string())
                             .w(px(theme::COVER_PICKER_WIDTH))
                             .max_h(px(theme::COVER_PICKER_MAX_HEIGHT))
@@ -191,7 +191,7 @@ impl Editor {
                             .p(px(theme::COVER_PICKER_PADDING))
                             .pt(px(theme::COVER_PICKER_PADDING - 6.))
                             .rounded(px(theme::COVER_PICKER_RADIUS))
-                            .bg(theme::cover_picker_background())
+                            .bg(theme::palette(cx).surface)
                             .flex()
                             .flex_col()
                             .gap(px(16.))
@@ -223,18 +223,18 @@ impl Editor {
             .pb(px(6.))
             .border_b_2()
             .border_color(if is_selected {
-                theme::text()
+                theme::palette(cx).text
             } else {
                 gpui::transparent_black()
             })
             .text_size(px(15.))
             .text_color(if is_selected {
-                theme::text()
+                theme::palette(cx).text
             } else {
-                theme::text_muted()
+                theme::palette(cx).text_muted
             })
             .cursor(CursorStyle::PointingHand)
-            .hover(|style| style.text_color(theme::text()))
+            .hover(|style| style.text_color(theme::palette(cx).text))
             .child(tab.label())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |editor, _, _, cx| editor.select_cover_tab(tab, cx)))
@@ -261,6 +261,7 @@ impl Editor {
 
     /// The "Local" tab: an area to drop an image on, or to click.
     fn render_cover_drop_area(&self, cx: &mut Context<Self>) -> AnyElement {
+        let drop_target = theme::palette(cx).drop_target();
         div()
             .id("cover-drop-area")
             .debug_selector(|| "cover-drop-area".to_string())
@@ -268,20 +269,20 @@ impl Editor {
             .rounded(px(theme::COVER_CARD_RADIUS))
             .border_1()
             .border_dashed()
-            .border_color(theme::cover_drop_outline())
+            .border_color(theme::palette(cx).stroke_strong)
             .flex()
             .flex_col()
             .items_center()
             .justify_center()
             .gap(px(2.))
             .cursor(CursorStyle::PointingHand)
-            .hover(|style| style.bg(theme::hover()))
-            .drag_over::<ExternalPaths>(|style, _, _, _| style.bg(theme::sidebar_drop_target()))
+            .hover(|style| style.bg(theme::palette(cx).hover))
+            .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(drop_target))
             .child(div().text_size(px(15.)).child("Drag files in"))
             .child(
                 div()
                     .text_size(px(12.))
-                    .text_color(theme::text_muted())
+                    .text_color(theme::palette(cx).text_muted)
                     .child("or click to choose an image"),
             )
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -304,7 +305,7 @@ fn render_pattern_card(
     let check_mark = div()
         .size(px(16.))
         .rounded_full()
-        .bg(theme::cover_card_selected())
+        .bg(theme::palette(cx).check)
         .flex()
         .items_center()
         .justify_center()
@@ -312,14 +313,14 @@ fn render_pattern_card(
             svg()
                 .path("icons/check.svg")
                 .size(px(10.))
-                .text_color(theme::surface()),
+                .text_color(theme::palette(cx).white),
         );
     let sketch_line = |width: f32| {
         div()
             .w(px(width))
             .h(px(5.))
             .rounded_full()
-            .bg(theme::cover_preview_sketch())
+            .bg(theme::palette(cx).stroke_strong)
     };
     let preview = div()
         .relative()
@@ -327,7 +328,7 @@ fn render_pattern_card(
         .flex_1()
         .rounded(px(3.))
         .border_1()
-        .border_color(theme::border())
+        .border_color(theme::palette(cx).stroke)
         .overflow_hidden()
         .child(pattern_canvas(pattern, theme::COVER_PREVIEW_PITCH))
         .child(
@@ -352,19 +353,12 @@ fn render_pattern_card(
         .items_start()
         .gap(px(theme::COVER_CARD_GAP))
         .rounded(px(theme::COVER_CARD_RADIUS))
-        .bg(theme::cover_card_background())
-        .shadow(vec![BoxShadow {
-            color: theme::cover_card_shadow(),
-            offset: point(px(0.), px(0.9)),
-            blur_radius: px(1.8),
-            spread_radius: px(0.),
-            inset: false,
-        }])
+        .bg(theme::palette(cx).page)
         .border_1()
         .border_color(if is_selected {
-            theme::cover_card_selected()
+            theme::palette(cx).accent
         } else {
-            gpui::transparent_black()
+            theme::palette(cx).stroke
         })
         .cursor(CursorStyle::PointingHand)
         .child(
@@ -375,7 +369,7 @@ fn render_pattern_card(
                 .justify_between()
                 .text_size(px(13.))
                 .font_weight(theme::UI_MEDIUM_WEIGHT)
-                .text_color(theme::text())
+                .text_color(theme::palette(cx).text)
                 .child(pattern_label(pattern))
                 .when(is_selected, |title| title.child(check_mark)),
         )
@@ -391,7 +385,7 @@ fn render_pattern_card(
 mod tests {
     use super::*;
     use atelier_core::{BlockKind, Caret};
-    use gpui::{Entity, TestAppContext, VisualTestContext};
+    use gpui::{Entity, TestAppContext, VisualTestContext, point};
 
     use crate::editor::test_support::{click, open_editor};
 

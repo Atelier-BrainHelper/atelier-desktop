@@ -872,15 +872,16 @@ impl Editor {
                 .items_center()
                 .gap(px(theme::MENU_SECTION_GAP))
                 .child(
-                    menu::title(self.block_menu_title()).px(px(theme::BLOCK_MENU_TITLE_PADDING_X)),
+                    menu::title(self.block_menu_title(), cx)
+                        .px(px(theme::BLOCK_MENU_TITLE_PADDING_X)),
                 )
                 .child(menu::group().children(first_group))
-                .child(menu::separator())
+                .child(menu::separator(cx))
                 .child(menu::group().children(second_group))
         } else if entries.is_empty() {
             div()
                 .w_full()
-                .child(menu::title("No results").px(px(theme::BLOCK_MENU_TITLE_PADDING_X)))
+                .child(menu::title("No results", cx).px(px(theme::BLOCK_MENU_TITLE_PADDING_X)))
         } else {
             let results: Vec<AnyElement> = lines
                 .map(|(line_index, entry)| line(line_index, entry, cx))
@@ -921,9 +922,9 @@ impl Editor {
         });
         let submenu_bounds = submenu_place.map(|(_, bounds, _)| bounds);
 
-        let main_panel = menu::panel("block-menu")
+        let main_panel = menu::panel("block-menu", cx)
             .debug_selector(|| "block-menu".to_string())
-            .child(self.popover_layers())
+            .child(self.popover_layers(cx))
             .p(px(theme::BLOCK_MENU_PADDING))
             .gap(px(theme::MENU_SEARCH_GAP))
             .when_some(menu_cut_height, |panel, height| {
@@ -939,7 +940,7 @@ impl Editor {
             }))
             .child(
                 menu.search_field
-                    .render(menu::search_box(), "Search actions"),
+                    .render(menu::search_box(cx), "Search actions", cx),
             )
             .child(content);
 
@@ -962,9 +963,9 @@ impl Editor {
                         .unwrap_or_else(|faded| faded)
                 })
                 .collect();
-            let panel = menu::panel("block-submenu")
+            let panel = menu::panel("block-submenu", cx)
                 .debug_selector(|| "block-submenu".to_string())
-                .child(self.popover_layers())
+                .child(self.popover_layers(cx))
                 .p(px(theme::BLOCK_MENU_PADDING))
                 .when_some(cut_height, |panel, height| {
                     panel.max_h(height).overflow_y_scroll()
@@ -1034,25 +1035,27 @@ impl Editor {
             _ => None,
         };
         if !entry.is_enabled() {
-            return Err(menu::disabled_button(entry.icon(), entry.label(), shortcut)
-                .when_some(font_family, |line, family| line.font_family(family))
-                .into_any_element());
+            return Err(
+                menu::disabled_button(entry.icon(), entry.label(), shortcut, cx)
+                    .when_some(font_family, |line, family| line.font_family(family))
+                    .into_any_element(),
+            );
         }
         let selector = entry.selector();
         let id = SharedString::from(selector.clone());
         let line = if entry == BlockMenuEntry::Delete {
             let is_lit = highlighted || hover_amount >= 1.;
-            menu::destructive_button(id, entry.icon(), entry.label(), shortcut, is_lit)
+            menu::destructive_button(id, entry.icon(), entry.label(), shortcut, is_lit, cx)
         } else {
-            menu::button(id, entry.icon(), entry.label(), shortcut)
+            menu::button(id, entry.icon(), entry.label(), shortcut, cx)
         };
         Ok(line
             .debug_selector(move || selector.clone())
             .when_some(font_family, |line, family| line.font_family(family))
             .when(hover_amount > 0., |line| {
-                line.bg(theme::hover().opacity(hover_amount))
+                line.bg(theme::palette(cx).hover.opacity(hover_amount))
             })
-            .when(highlighted, |line| line.bg(theme::hover()))
+            .when(highlighted, |line| line.bg(theme::palette(cx).hover))
             .on_click(cx.listener(move |editor, _, _, cx| {
                 editor.run_block_menu_entry(entry, cx);
             })))

@@ -13,10 +13,7 @@
 
 use std::time::Duration;
 
-use gpui::{
-    AnyElement, BoxShadow, Context, FontWeight, MouseButton, SharedString, Task, div, point,
-    prelude::*, px,
-};
+use gpui::{AnyElement, Context, FontWeight, MouseButton, SharedString, Task, div, prelude::*, px};
 
 use super::Editor;
 use super::menu::fade_in;
@@ -141,20 +138,14 @@ impl Editor {
             .gap(px(4.))
             .p(px(14.))
             .rounded(px(theme::MENU_RADIUS))
-            .bg(theme::surface())
+            .bg(theme::palette(cx).surface)
             .border_1()
-            .border_color(theme::border())
-            .shadow(vec![BoxShadow {
-                color: theme::menu_shadow(),
-                offset: point(px(0.), px(theme::MENU_SHADOW_OFFSET)),
-                blur_radius: px(theme::MENU_SHADOW_BLUR),
-                spread_radius: px(0.),
-                inset: false,
-            }])
+            .border_color(theme::palette(cx).stroke)
+            .shadow(vec![theme::palette(cx).overlay_shadow(1.)])
             .font_family(theme::UI_FONT_FAMILY)
             .text_size(px(13.))
             .line_height(px(18.))
-            .text_color(theme::text())
+            .text_color(theme::palette(cx).text)
             .on_hover(cx.listener(|editor, pointer_on_it: &bool, _, _| {
                 if *pointer_on_it {
                     editor.keep_notification_card();
@@ -180,8 +171,8 @@ impl Editor {
                             .px(px(6.))
                             .rounded(px(4.))
                             .cursor_pointer()
-                            .text_color(theme::text_muted())
-                            .hover(|button| button.bg(theme::hover()))
+                            .text_color(theme::palette(cx).text_muted)
+                            .hover(|button| button.bg(theme::palette(cx).hover))
                             .child("✕")
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -194,7 +185,7 @@ impl Editor {
             )
             .child(
                 div()
-                    .text_color(theme::text_muted())
+                    .text_color(theme::palette(cx).text_muted)
                     .child(card.text.clone()),
             )
             .children(card.button.as_ref().map(|button| {
@@ -211,8 +202,8 @@ impl Editor {
                         .py(px(4.))
                         .rounded(px(6.))
                         .cursor_pointer()
-                        .bg(theme::accent())
-                        .text_color(theme::background())
+                        .bg(theme::palette(cx).cta)
+                        .text_color(theme::palette(cx).cta_text)
                         .font_weight(theme::UI_MEDIUM_WEIGHT)
                         .child(button.label)
                         .on_mouse_down(

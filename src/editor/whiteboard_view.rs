@@ -51,9 +51,9 @@ use atelier_core::{
     Whiteboard,
 };
 use gpui::{
-    AnyElement, Bounds, BoxShadow, Context, CursorStyle, MouseButton, MouseDownEvent,
-    MouseMoveEvent, PinchEvent, Pixels, Point, ScrollDelta, ScrollEvent, Window, canvas, div,
-    point, prelude::*, px,
+    AnyElement, Bounds, Context, CursorStyle, MouseButton, MouseDownEvent, MouseMoveEvent,
+    PinchEvent, Pixels, Point, ScrollDelta, ScrollEvent, Window, canvas, div, point, prelude::*,
+    px,
 };
 
 use super::document_drop::DocumentDrop;
@@ -1137,8 +1137,8 @@ impl Editor {
                     .map(|centre| board_centre_cross(camera, centre)),
             )
             .children(self.render_cards(board, view, cx))
-            .children(self.render_card_drop_outline(view))
-            .children(render_card_marquee(view))
+            .children(self.render_card_drop_outline(view, cx))
+            .children(render_card_marquee(view, cx))
             .child(self.render_whiteboard_title(board, view, free_left, cx))
             // Every tool adds a document.
             .when(!self.is_read_only(), |board| {
@@ -1194,20 +1194,13 @@ impl Editor {
                     .items_center()
                     .gap(px(8. * zoom))
                     .rounded(px(theme::WHITEBOARD_CARD_RADIUS * zoom))
-                    .bg(theme::surface())
+                    .bg(theme::palette(cx).surface)
                     .border_1()
                     .border_color(if dragged_to.is_some() || is_selected {
-                        theme::whiteboard_card_dragged_outline()
+                        theme::palette(cx).accent
                     } else {
-                        theme::border()
+                        theme::palette(cx).stroke
                     })
-                    .shadow(vec![BoxShadow {
-                        color: theme::whiteboard_card_shadow(),
-                        offset: point(px(0.), px(2. * zoom)),
-                        blur_radius: px(8. * zoom),
-                        spread_radius: px(0.),
-                        inset: false,
-                    }])
                     .text_size(px(theme::WHITEBOARD_CARD_TEXT_SIZE * zoom))
                     .line_height(px(theme::WHITEBOARD_CARD_TEXT_SIZE * 1.3 * zoom))
                     .overflow_hidden()
@@ -1231,7 +1224,12 @@ impl Editor {
                     );
                 // Selected cards are tinted like selected blocks.
                 let card_element = card_element.when(is_selected, |card| {
-                    card.child(div().absolute().inset_0().bg(theme::block_selection()))
+                    card.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .bg(theme::palette(cx).block_selection()),
+                    )
                 });
                 Some(card_element.into_any_element())
             })
@@ -1240,7 +1238,11 @@ impl Editor {
 
     /// Where a document dragged from the tree would land on the board: the
     /// outline of its card.
-    fn render_card_drop_outline(&self, view: &WhiteboardView) -> Option<AnyElement> {
+    fn render_card_drop_outline(
+        &self,
+        view: &WhiteboardView,
+        cx: &gpui::App,
+    ) -> Option<AnyElement> {
         let Some(DocumentDrop::Whiteboard(corner)) = self.sidebar_drag_drop() else {
             return None;
         };
@@ -1256,7 +1258,7 @@ impl Editor {
                 .h(px(theme::WHITEBOARD_CARD_HEIGHT * zoom))
                 .rounded(px(theme::WHITEBOARD_CARD_RADIUS * zoom))
                 .border_2()
-                .border_color(theme::accent())
+                .border_color(theme::palette(cx).accent)
                 .into_any_element(),
         )
     }
@@ -1276,6 +1278,7 @@ impl Editor {
             "icons/folder-input.svg",
             "Collapse to page",
             Shortcut::None,
+            cx,
         )
         .debug_selector(|| "card-menu-collapse-to-page".to_string())
         .on_click(cx.listener(|editor, _, window, cx| {
@@ -1283,13 +1286,14 @@ impl Editor {
             editor.collapse_selected_cards_to_page(cx);
         }))
         .when(is_highlighted(CardMenuLine::CollapseToPage), |line| {
-            line.bg(theme::hover())
+            line.bg(theme::palette(cx).hover)
         });
         let move_to = menu::button(
             "card-menu-move-to",
             "icons/folder-input.svg",
             "Move to",
             Shortcut::None,
+            cx,
         )
         .debug_selector(|| "card-menu-move-to".to_string())
         .on_click(cx.listener(move |editor, _, window, cx| {
@@ -1297,18 +1301,19 @@ impl Editor {
             editor.open_move_cards_palette(position, cx);
         }))
         .when(is_highlighted(CardMenuLine::MoveTo), |line| {
-            line.bg(theme::hover())
+            line.bg(theme::palette(cx).hover)
         });
         let export = menu::button(
             "card-menu-export",
             "icons/folder-output.svg",
             "Export…",
             Shortcut::None,
+            cx,
         )
         .debug_selector(|| "card-menu-export".to_string())
         .on_click(cx.listener(|editor, _, _, cx| editor.export_selected_cards(cx)))
         .when(is_highlighted(CardMenuLine::Export), |line| {
-            line.bg(theme::hover())
+            line.bg(theme::palette(cx).hover)
         });
         let export = self.with_menu_hover(export, ("card-menu", CardMenuLine::Export.index()), cx);
         let bin_key = ("card-menu", CardMenuLine::MoveToBin.index());
@@ -1318,6 +1323,7 @@ impl Editor {
             "Move to Bin",
             Shortcut::Delete,
             is_highlighted(CardMenuLine::MoveToBin) || self.menu_hover_amount(bin_key) >= 1.,
+            cx,
         )
         .debug_selector(|| "card-menu-move-to-bin".to_string())
         .on_click(cx.listener(|editor, _, window, cx| {
@@ -1325,7 +1331,7 @@ impl Editor {
             editor.trash_selected_cards(cx);
         }))
         .when(is_highlighted(CardMenuLine::MoveToBin), |line| {
-            line.bg(theme::hover())
+            line.bg(theme::palette(cx).hover)
         });
         let collapse = self.with_menu_hover(
             collapse,
@@ -1335,9 +1341,9 @@ impl Editor {
         let move_to =
             self.with_menu_hover(move_to, ("card-menu", CardMenuLine::MoveTo.index()), cx);
         let move_to_bin = self.with_menu_hover(move_to_bin, bin_key, cx);
-        let panel = menu::panel("card-menu")
+        let panel = menu::panel("card-menu", cx)
             .debug_selector(|| "card-menu".to_string())
-            .child(self.popover_layers())
+            .child(self.popover_layers(cx))
             .on_mouse_down_out(cx.listener(|editor, _, _, cx| {
                 if let Some(view) = &mut editor.whiteboard
                     && view.card_menu.take().is_some()
@@ -1345,9 +1351,9 @@ impl Editor {
                     cx.notify();
                 }
             }))
-            .child(menu::title(title))
+            .child(menu::title(title, cx))
             .child(menu::group().child(collapse).child(move_to).child(export))
-            .child(menu::separator())
+            .child(menu::separator(cx))
             .child(menu::group().child(move_to_bin));
         Some(menu::at_position(position, menu::fade_in("card-menu-fade", panel)).into_any_element())
     }
@@ -1374,7 +1380,7 @@ impl Editor {
             .rounded(px(6.))
             .text_size(px(20.))
             .cursor(CursorStyle::PointingHand)
-            .hover(|style| style.bg(theme::hover()))
+            .hover(|style| style.bg(theme::palette(cx).hover))
             .child(displayed_icon(self.workspace.info(board_id)))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |editor, _, window, cx| {
@@ -1382,9 +1388,11 @@ impl Editor {
                 editor.open_icon_picker(board_id, window.mouse_position(), cx);
             }));
         let title = match &view.title_field {
-            Some(field) => field.render(div().flex().items_center().min_w(px(120.)), "Untitled"),
+            Some(field) => {
+                field.render(div().flex().items_center().min_w(px(120.)), "Untitled", cx)
+            }
             None if board.title.is_empty() => div()
-                .text_color(theme::placeholder())
+                .text_color(theme::palette(cx).placeholder)
                 .child("Untitled")
                 .into_any_element(),
             None => div()
@@ -1399,7 +1407,7 @@ impl Editor {
             .px(px(6.))
             .rounded(px(6.))
             .cursor(CursorStyle::IBeam)
-            .hover(|style| style.bg(theme::hover()))
+            .hover(|style| style.bg(theme::palette(cx).hover))
             .child(title)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down_out(cx.listener(|editor, _, _, cx| {
@@ -1446,12 +1454,12 @@ impl Editor {
                 .gap(px(6.))
                 .rounded(px(8.))
                 .cursor(CursorStyle::PointingHand)
-                .hover(|style| style.bg(theme::hover()))
+                .hover(|style| style.bg(theme::palette(cx).hover))
                 .child(
                     gpui::svg()
                         .path(icon)
                         .size(px(16.))
-                        .text_color(theme::text()),
+                        .text_color(theme::palette(cx).text),
                 )
                 .child(label)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1473,16 +1481,10 @@ impl Editor {
                     .gap(px(4.))
                     .p(px(4.))
                     .rounded(px(12.))
-                    .bg(theme::surface())
+                    .bg(theme::palette(cx).surface)
                     .border_1()
-                    .border_color(theme::border())
-                    .shadow(vec![BoxShadow {
-                        color: theme::menu_shadow(),
-                        offset: point(px(0.), px(4.)),
-                        blur_radius: px(16.),
-                        spread_radius: px(0.),
-                        inset: false,
-                    }])
+                    .border_color(theme::palette(cx).stroke)
+                    .shadow(vec![theme::palette(cx).overlay_shadow(1.)])
                     .text_size(px(14.))
                     .child(tool(
                         "whiteboard-new-page",
@@ -1536,7 +1538,7 @@ fn cards_touching(
 
 /// The selection rectangle, while it is drawn: from the canvas point where
 /// it started (which follows the canvas when it scrolls) to the pointer.
-fn render_card_marquee(view: &WhiteboardView) -> Option<AnyElement> {
+fn render_card_marquee(view: &WhiteboardView, cx: &gpui::App) -> Option<AnyElement> {
     let marquee = view.marquee.as_ref().filter(|marquee| marquee.is_drawn)?;
     let bounds = view.canvas_bounds.get()?;
     let start = view.camera.to_view(marquee.start);
@@ -1549,9 +1551,9 @@ fn render_card_marquee(view: &WhiteboardView) -> Option<AnyElement> {
             .top(start.y.min(end.y))
             .w((start.x - end.x).abs())
             .h((start.y - end.y).abs())
-            .bg(theme::block_selection())
+            .bg(theme::palette(cx).block_selection())
             .border_1()
-            .border_color(theme::accent())
+            .border_color(theme::palette(cx).accent)
             .rounded(px(2.))
             .into_any_element(),
     )
@@ -1599,7 +1601,8 @@ impl DotSpacing {
 fn dot_grid(camera: Camera, canvas_bounds: Rc<Cell<Option<Bounds<Pixels>>>>) -> impl IntoElement {
     canvas(
         move |bounds, _, _| canvas_bounds.set(Some(bounds)),
-        move |bounds, _, window, _| {
+        move |bounds, _, window, cx| {
+            let dot_colour = theme::palette(cx).dot;
             let spacing = DotSpacing::at_zoom(camera.zoom);
             let pitch = spacing.pitch;
             let last = camera.to_canvas(bounds.bottom_right(), bounds);
@@ -1622,7 +1625,7 @@ fn dot_grid(camera: Camera, canvas_bounds: Rc<Cell<Option<Bounds<Pixels>>>>) -> 
                     let canvas_point = CanvasPoint::new(column as f32 * pitch, row as f32 * pitch);
                     material::paint_background_dot(
                         bounds.origin + camera.to_view(canvas_point),
-                        opacity,
+                        dot_colour.opacity(opacity),
                         window,
                     );
                 }

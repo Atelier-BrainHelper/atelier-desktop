@@ -18,7 +18,7 @@ struct Tooltip {
 }
 
 impl Render for Tooltip {
-    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
         div()
             .debug_selector(|| "tooltip".to_string())
             .flex()
@@ -27,15 +27,15 @@ impl Render for Tooltip {
             .px(px(theme::TOOLTIP_PADDING_X))
             .py(px(theme::TOOLTIP_PADDING_Y))
             .rounded(px(theme::TOOLTIP_RADIUS))
-            .bg(theme::tooltip_background())
+            .bg(theme::palette(cx).tooltip_background)
             .text_size(px(theme::TOOLTIP_TEXT_SIZE))
-            .text_color(theme::tooltip_text())
+            .text_color(theme::palette(cx).tooltip_text)
             .child(self.name.clone())
-            .children(
-                self.shortcut
-                    .clone()
-                    .map(|shortcut| div().text_color(theme::tooltip_shortcut()).child(shortcut)),
-            )
+            .children(self.shortcut.clone().map(|shortcut| {
+                div()
+                    .text_color(theme::palette(cx).tooltip_shortcut())
+                    .child(shortcut)
+            }))
     }
 }
 

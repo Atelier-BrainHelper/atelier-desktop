@@ -78,7 +78,7 @@ pub fn round_like_window<E: Styled>(element: E, corners: Corners<Pixels>) -> E {
 /// Wraps the whole content of a window in its frame, when the app draws it:
 /// a transparent margin holding the shadow (the window system counts it as
 /// outside the window), a thin border, and resizing from the edges.
-pub fn frame(content: impl IntoElement, window: &mut Window) -> AnyElement {
+pub fn frame(content: impl IntoElement, window: &mut Window, cx: &gpui::App) -> AnyElement {
     let tiling = match window.window_decorations() {
         Decorations::Server => {
             window.set_client_inset(px(0.));
@@ -98,14 +98,14 @@ pub fn frame(content: impl IntoElement, window: &mut Window) -> AnyElement {
     let window_box = div()
         .size_full()
         .cursor(CursorStyle::Arrow)
-        .border_color(theme::window_border())
+        .border_color(theme::palette(cx).stroke)
         .when(!tiling.top, |window_box| window_box.border_t_1())
         .when(!tiling.bottom, |window_box| window_box.border_b_1())
         .when(!tiling.left, |window_box| window_box.border_l_1())
         .when(!tiling.right, |window_box| window_box.border_r_1())
         .when(!tiling.is_tiled(), |window_box| {
             window_box.shadow(vec![
-                gpui::BoxShadow::new(px(0.), px(2.), theme::window_shadow())
+                gpui::BoxShadow::new(px(0.), px(2.), theme::palette(cx).shadow)
                     .blur_radius(shadow_size / 1.5),
             ])
         })
@@ -368,7 +368,7 @@ pub fn window_buttons(end: TitleBarEnd, window: &Window, cx: &App) -> Option<Any
                 WindowButton::Maximize => can_maximize,
                 WindowButton::Close => true,
             })
-            .map(|button| render_window_button(button, is_maximized))
+            .map(|button| render_window_button(button, is_maximized, cx))
             .collect();
     if buttons.is_empty() {
         return None;
@@ -393,7 +393,7 @@ pub fn window_buttons(end: TitleBarEnd, window: &Window, cx: &App) -> Option<Any
 /// One window button with its symbol and its action. The symbols are drawn
 /// with boxes and lines rather than text, so they sit in the middle of the
 /// button whatever the font.
-fn render_window_button(button: WindowButton, is_maximized: bool) -> AnyElement {
+fn render_window_button(button: WindowButton, is_maximized: bool, cx: &gpui::App) -> AnyElement {
     let symbol_size = theme::WINDOW_BUTTON_SYMBOL_SIZE;
     let stroke = px(theme::WINDOW_BUTTON_SYMBOL_STROKE);
     match button {
@@ -403,7 +403,8 @@ fn render_window_button(button: WindowButton, is_maximized: bool) -> AnyElement 
                 .w(px(symbol_size))
                 .h(stroke)
                 .mt(px(6.))
-                .bg(theme::text()),
+                .bg(theme::palette(cx).text),
+            cx,
         )
         .on_click(|_, window, _| window.minimize_window())
         .into_any_element(),
@@ -416,12 +417,13 @@ fn render_window_button(button: WindowButton, is_maximized: bool) -> AnyElement 
                     symbol_size
                 }))
                 .border(stroke)
-                .border_color(theme::text())
+                .border_color(theme::palette(cx).text)
                 .rounded(stroke),
+            cx,
         )
         .on_click(|_, window, _| window.zoom_window())
         .into_any_element(),
-        WindowButton::Close => window_button("window-close", close_cross())
+        WindowButton::Close => window_button("window-close", close_cross(), cx)
             .on_click(|_, window, _| window.remove_window())
             .into_any_element(),
     }
@@ -432,7 +434,7 @@ fn render_window_button(button: WindowButton, is_maximized: bool) -> AnyElement 
 fn close_cross() -> impl IntoElement {
     canvas(
         |_, _, _| {},
-        |symbol_box, _, window, _| {
+        |symbol_box, _, window, cx| {
             for (start, end) in close_cross_strokes(symbol_box) {
                 let mut line = PathBuilder::stroke(px(theme::WINDOW_BUTTON_SYMBOL_STROKE));
                 line.move_to(start);
@@ -440,7 +442,7 @@ fn close_cross() -> impl IntoElement {
                 // Building a two-point line can't fail; if it ever did, the
                 // button would only lose its symbol, not its action.
                 if let Ok(path) = line.build() {
-                    window.paint_path(path, theme::text());
+                    window.paint_path(path, theme::palette(cx).text);
                 }
             }
         },
@@ -458,7 +460,7 @@ fn close_cross_strokes(symbol_box: Bounds<Pixels>) -> [(Point<Pixels>, Point<Pix
 }
 
 /// One round window button, like GNOME's.
-fn window_button(id: &'static str, symbol: impl IntoElement) -> Stateful<Div> {
+fn window_button(id: &'static str, symbol: impl IntoElement, cx: &gpui::App) -> Stateful<Div> {
     div()
         .id(id)
         .size(px(theme::WINDOW_BUTTON_SIZE))
@@ -466,8 +468,8 @@ fn window_button(id: &'static str, symbol: impl IntoElement) -> Stateful<Div> {
         .items_center()
         .justify_center()
         .rounded_full()
-        .bg(theme::window_button())
-        .hover(|style| style.bg(theme::window_button_hover()))
+        .bg(theme::palette(cx).selected_row)
+        .hover(|style| style.bg(theme::palette(cx).window_button_hover()))
         .cursor(CursorStyle::Arrow)
         // The press must not reach a drag area behind the button.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

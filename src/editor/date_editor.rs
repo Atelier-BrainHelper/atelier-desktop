@@ -179,9 +179,10 @@ impl Editor {
                 .px(px(8.))
                 .mx(px(4.))
                 .rounded(px(4.))
-                .bg(theme::hover())
+                .bg(theme::palette(cx).hover)
                 .overflow_hidden(),
             "Type a date, like friday at 9am",
+            cx,
         );
         let meaning = match self.typed_date()? {
             TypedDate::Date(date) => date.label(self.today),
@@ -194,7 +195,7 @@ impl Editor {
                     .position(date_editor.position)
                     .snap_to_window_with_margin(px(8.))
                     .child(
-                        menu_panel("date-editor")
+                        menu_panel("date-editor", cx)
                             .w(px(300.))
                             .pt(px(4.))
                             .on_mouse_down_out(cx.listener(|editor, _, _, cx| {
@@ -213,7 +214,7 @@ impl Editor {
                                     .px(px(10.))
                                     .pt(px(4.))
                                     .text_size(px(12.))
-                                    .text_color(theme::text_muted())
+                                    .text_color(theme::palette(cx).text_muted)
                                     .child("Enter to apply · empty to remove · Esc to cancel"),
                             ),
                     ),
