@@ -103,9 +103,11 @@ fn main() {
             theme::install(
                 device_preferences.tint,
                 device_preferences.appearance,
-                system_accent::read(),
+                system_accent::initial(),
                 cx,
             );
+            // On Linux, the desktop portal answers later (ADR 0046).
+            system_accent::refresh(cx);
             haptics::install_system_haptics(cx);
             // Before any window: Settings reads it (ADR 0038).
             updates::Updater::start(updates::UpdaterSetup::of_running_app(), cx);

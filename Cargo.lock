@@ -473,6 +473,7 @@ dependencies = [
 name = "atelier-desktop"
 version = "0.0.5"
 dependencies = [
+ "ashpd",
  "atelier-core",
  "emojis",
  "gpui",

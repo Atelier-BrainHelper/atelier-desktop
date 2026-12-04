@@ -69,6 +69,11 @@ serde_json = "1.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "ba63a022c9a22ca66d68ef2a8f0bb9b5b0a9984d", features = ["wayland", "x11"] }
+# Reads the desktop's accent colour through the XDG desktop portal, over
+# D-Bus, for the "System" tint (`src/system_accent.rs`, ADR 0046, approved
+# on 2026-12-05). GPUI already builds it on Linux with the same features:
+# nothing more is compiled. MIT.
+ashpd = { version = "0.13.13", default-features = false, features = ["async-io", "settings"] }
 
 # Haptic feedback on the trackpad (`src/haptics.rs`) and the system's
 # "Swipe between pages" setting (`editor::navigation_gestures`), ADR 0034,
