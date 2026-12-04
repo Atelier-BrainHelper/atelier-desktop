@@ -634,7 +634,7 @@ pub fn show_folder_label() -> &'static str {
 /// otherwise.
 pub(crate) fn button(
     id: &'static str,
-    label: &'static str,
+    label: impl Into<SharedString>,
     primary: bool,
 ) -> gpui::Stateful<gpui::Div> {
     div()
@@ -654,5 +654,5 @@ pub(crate) fn button(
                     .hover(|style| style.bg(theme::hover()))
             }
         })
-        .child(label)
+        .child(label.into())
 }

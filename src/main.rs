@@ -12,6 +12,7 @@
 //! - [`key_screens`]: the recovery phrase to keep, or to type;
 //! - [`last_version`]: which version last ran here, to tell about an update;
 //! - [`updates`]: the updater: new versions checked, downloaded, installed;
+//! - [`update_atelier_button`]: "Update Atelier", through the updater;
 //! - [`upgrade_screen`]: a workspace saved by an older release made ready;
 //! - [`sample`]: the welcome pages, and big generated workspaces;
 //! - [`perf`]: timings printed with `--timings`;
@@ -41,6 +42,7 @@ mod sample;
 mod startup;
 mod stress_databases;
 mod theme;
+mod update_atelier_button;
 mod updates;
 mod upgrade_screen;
 mod window_frame;
@@ -138,9 +140,9 @@ fn main() {
                 Startup::Newer(newer) => open_newer_workspace_window(newer, cx),
                 Startup::SimulatedNewer(workspace, start_page) => {
                     open_small_window(NEWER_WORKSPACE_WINDOW_SIZE, cx, |_, cx| {
-                        cx.new(|_| {
+                        cx.new(|cx| {
                             newer_workspace_screen::NewerWorkspaceScreen::simulated(
-                                workspace, start_page,
+                                workspace, start_page, cx,
                             )
                         })
                     });
@@ -315,7 +317,7 @@ const NEWER_WORKSPACE_WINDOW_SIZE: gpui::Size<gpui::Pixels> = size(px(600.), px(
 /// `newer_workspace_screen`); it opens the editor if a backup is restored.
 fn open_newer_workspace_window(newer: Box<atelier_core::NewerWorkspace>, cx: &mut App) {
     open_small_window(NEWER_WORKSPACE_WINDOW_SIZE, cx, |_, cx| {
-        cx.new(|_| newer_workspace_screen::NewerWorkspaceScreen::new(newer))
+        cx.new(|cx| newer_workspace_screen::NewerWorkspaceScreen::new(newer, cx))
     });
 }
 

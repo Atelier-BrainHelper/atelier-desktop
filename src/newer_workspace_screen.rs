@@ -3,8 +3,10 @@
 //! Atelier on one computer, or an update undone by hand.
 //!
 //! - Nothing is changed until the user chooses.
-//! - "Update Atelier" opens the page of the newest release, until the
-//!   built-in updater exists.
+//! - "Update Atelier" goes through the updater (see
+//!   `update_atelier_button`): it downloads the newer version, then
+//!   "Restart to update" installs it and relaunches; or it opens the
+//!   download page when the updater can't.
 //! - "Restore the backup from before the update…" puts back the backup
 //!   that newer Atelier made just before it updated the workspace, after
 //!   a confirmation. What was written since isn't lost: the workspace as
@@ -19,12 +21,13 @@ use std::path::PathBuf;
 use std::time::SystemTime;
 
 use atelier_core::{DocumentId, NewerWorkspace, Workspace};
-use gpui::{Context, IntoElement, Render, SharedString, Window, div, prelude::*, px};
+use gpui::{Context, IntoElement, Render, SharedString, Subscription, Window, div, prelude::*, px};
 
 use crate::key_screens::{
     button, open_opened_and_close, open_workspace_and_close, screen_frame, sentence, title,
 };
-use crate::last_version::LATEST_RELEASE_ADDRESS;
+use crate::update_atelier_button::update_atelier_button;
+use crate::updates::Updater;
 use crate::{app_log, theme, window_frame};
 
 /// The version a simulated newer Atelier says it is
@@ -42,6 +45,8 @@ pub struct NewerWorkspaceScreen {
     confirming: bool,
     /// Why the last restore failed.
     error: Option<SharedString>,
+    /// Redraws the screen when the updater changes ("Update Atelier").
+    _watching_updater: Option<Subscription>,
 }
 
 /// The workspace behind the screen.
@@ -56,7 +61,7 @@ enum Target {
 impl NewerWorkspaceScreen {
     /// The screen for `newer`, offering the newest backup made before its
     /// update, if this computer has one.
-    pub fn new(newer: Box<NewerWorkspace>) -> Self {
+    pub fn new(newer: Box<NewerWorkspace>, cx: &mut Context<Self>) -> Self {
         let before_update = match crate::editor::backup_folder_of(newer.workspace_id()) {
             Ok(backups) => match newer.before_update_backups(&backups) {
                 Ok(found) => found.first().map(|backup| backup.path().to_path_buf()),
@@ -81,13 +86,18 @@ impl NewerWorkspaceScreen {
             target: Target::Real(Some(newer)),
             confirming: false,
             error: None,
+            _watching_updater: watch_updater(cx),
         }
     }
 
     /// The screen as if a newer Atelier had updated `workspace`
     /// (`--simulate-newer-workspace`, development builds only). "Restore"
     /// opens it as it is.
-    pub fn simulated(workspace: Box<Workspace>, start_page: DocumentId) -> Self {
+    pub fn simulated(
+        workspace: Box<Workspace>,
+        start_page: DocumentId,
+        cx: &mut Context<Self>,
+    ) -> Self {
         log::info!("simulating a workspace updated by a newer Atelier: nothing is changed");
         Self {
             target: Target::Simulated(Some((workspace, start_page))),
@@ -95,6 +105,7 @@ impl NewerWorkspaceScreen {
             before_update: Some(PathBuf::from("simulated backup")),
             confirming: false,
             error: None,
+            _watching_updater: watch_updater(cx),
         }
     }
 
@@ -138,6 +149,13 @@ impl NewerWorkspaceScreen {
             }
         }
     }
+}
+
+/// Redraws the screen each time the updater changes, so "Update Atelier"
+/// shows what it does.
+fn watch_updater(cx: &mut Context<NewerWorkspaceScreen>) -> Option<Subscription> {
+    let updater = Updater::global(cx)?;
+    Some(cx.observe(&updater, |_, _, cx| cx.notify()))
 }
 
 /// The title of the screen.
@@ -223,10 +241,7 @@ impl Render for NewerWorkspaceScreen {
                         })),
                     )
                 })
-                .child(
-                    button("update-atelier", "Update Atelier", true)
-                        .on_click(|_, _, cx| cx.open_url(LATEST_RELEASE_ADDRESS)),
-                )
+                .child(update_atelier_button(self.written_by.as_deref(), cx))
         };
         let screen = screen
             .when(self.confirming, |screen| {
@@ -242,6 +257,9 @@ mod tests {
     use gpui::{TestAppContext, VisualTestContext};
 
     use super::*;
+    use crate::last_version::LATEST_RELEASE_ADDRESS;
+    use crate::updates::UpdaterState;
+    use crate::updates::testing as updates_testing;
 
     #[test]
     fn the_screen_never_uses_the_words_of_the_code() {
@@ -269,8 +287,8 @@ mod tests {
     }
 
     fn simulated_screen(cx: &mut TestAppContext) -> &mut VisualTestContext {
-        let (_, cx) = cx.add_window_view(|_, _| {
-            NewerWorkspaceScreen::simulated(Box::new(Workspace::new()), DocumentId::new())
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            NewerWorkspaceScreen::simulated(Box::new(Workspace::new()), DocumentId::new(), cx)
         });
         cx.run_until_parked();
         cx
@@ -285,10 +303,70 @@ mod tests {
     }
 
     #[gpui::test]
-    fn update_atelier_opens_the_newest_release(cx: &mut TestAppContext) {
+    fn without_the_updater_update_atelier_opens_the_newest_release(cx: &mut TestAppContext) {
         let cx = simulated_screen(cx);
         click("update-atelier", cx);
         assert_eq!(cx.opened_url().as_deref(), Some(LATEST_RELEASE_ADDRESS));
+    }
+
+    /// The simulated screen of a workspace updated by `written_by`, with
+    /// an updater that finds Atelier 0.2.0 (running 0.1.0), replacing the
+    /// AppImage in `folder`.
+    fn screen_with_updater<'a>(
+        written_by: &str,
+        folder: &std::path::Path,
+        server: &crate::network::test_server::TestServer,
+        cx: &'a mut TestAppContext,
+    ) -> &'a mut VisualTestContext {
+        cx.update(|cx| Updater::start(updates_testing::setup(server, folder, "0.1.0"), cx));
+        let written_by = written_by.to_string();
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            let mut screen =
+                NewerWorkspaceScreen::simulated(Box::new(Workspace::new()), DocumentId::new(), cx);
+            screen.written_by = Some(written_by);
+            screen
+        });
+        cx.run_until_parked();
+        cx
+    }
+
+    #[gpui::test]
+    fn update_atelier_downloads_then_restarts_into_the_newer_version(cx: &mut TestAppContext) {
+        let server = updates_testing::serve();
+        let folder = tempfile::tempdir().unwrap();
+        let installed = folder.path().join("Atelier.AppImage");
+        let mut restart = cx.expect_restart();
+        let cx = screen_with_updater("0.2.0", folder.path(), &server, cx);
+
+        click("update-atelier", cx);
+        let updater = cx.update(|_, cx| Updater::global(cx).unwrap());
+        let state = updater.read_with(cx, |updater, _| updater.state().clone());
+        assert!(matches!(state, UpdaterState::Ready(_)), "{state:?}");
+        assert!(cx.opened_url().is_none(), "no download page");
+        assert_eq!(std::fs::read(&installed).unwrap(), b"old");
+
+        // The same button now restarts into the installed version.
+        click("update-atelier", cx);
+        let (relaunched, _) = restart.try_recv().unwrap().expect("the app restarts");
+        assert_eq!(relaunched, Some(installed.clone()));
+        assert_eq!(
+            std::fs::read(&installed).unwrap(),
+            updates_testing::fixture("update.bin")
+        );
+    }
+
+    #[gpui::test]
+    fn an_update_too_old_for_the_workspace_sends_to_the_download_page(cx: &mut TestAppContext) {
+        let server = updates_testing::serve();
+        let folder = tempfile::tempdir().unwrap();
+        let mut restart = cx.expect_restart();
+        let cx = screen_with_updater("0.3.0", folder.path(), &server, cx);
+
+        click("update-atelier", cx);
+        assert!(cx.debug_bounds("update-atelier-note").is_some(), "says why");
+        click("update-atelier", cx);
+        assert_eq!(cx.opened_url().as_deref(), Some(LATEST_RELEASE_ADDRESS));
+        assert!(restart.try_recv().unwrap().is_none(), "no restart");
     }
 
     #[gpui::test]
@@ -308,9 +386,9 @@ mod tests {
 
     #[gpui::test]
     fn without_a_backup_restoring_isnt_offered(cx: &mut TestAppContext) {
-        let (_, cx) = cx.add_window_view(|_, _| {
+        let (_, cx) = cx.add_window_view(|_, cx| {
             let mut screen =
-                NewerWorkspaceScreen::simulated(Box::new(Workspace::new()), DocumentId::new());
+                NewerWorkspaceScreen::simulated(Box::new(Workspace::new()), DocumentId::new(), cx);
             screen.before_update = None;
             screen
         });

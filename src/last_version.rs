@@ -24,8 +24,8 @@ const LAST_VERSION_FILE_NAME: &str = "last-version.txt";
 const RELEASE_NOTES_ADDRESS: &str =
     "https://github.com/Atelier-BrainHelper/atelier-desktop/releases/tag/v";
 
-/// Where the newest version of Atelier is downloaded ("Update Atelier"),
-/// until the built-in updater exists.
+/// Where the newest version of Atelier is downloaded: what "Update
+/// Atelier" opens when the updater can't get it.
 pub const LATEST_RELEASE_ADDRESS: &str =
     "https://github.com/Atelier-BrainHelper/atelier-desktop/releases/latest";
 

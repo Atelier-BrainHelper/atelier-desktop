@@ -3,19 +3,18 @@
 //! in a way this version can still read but must not write.
 //!
 //! It says which version updated the workspace and that this copy can
-//! only read it, and offers "Update Atelier" (the page of the newest
-//! release, until the built-in updater exists). It can't be closed: the
+//! only read it, and offers "Update Atelier" (through the updater, see
+//! `update_atelier_button`). It can't be closed: the
 //! whole window stays read-only.
 //!
 //! Like the other screens about versions, the words never say "upgrade",
 //! "layout" or "migration".
 
-use gpui::{AnyElement, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, App, SharedString, div, prelude::*, px};
 
 use super::Editor;
-use crate::key_screens::button;
-use crate::last_version::LATEST_RELEASE_ADDRESS;
 use crate::theme;
+use crate::update_atelier_button::update_atelier_button;
 
 /// What the bar says, for the version that updated the workspace (if the
 /// workspace says) and the version running.
@@ -31,7 +30,7 @@ pub(super) fn read_only_message(updated_by: Option<&str>, running: &str) -> Stri
 
 impl Editor {
     /// The bar, when the workspace is read-only.
-    pub(super) fn render_read_only_banner(&self) -> Option<AnyElement> {
+    pub(super) fn render_read_only_banner(&self, cx: &App) -> Option<AnyElement> {
         if !self.workspace.is_read_only() {
             return None;
         }
@@ -54,10 +53,7 @@ impl Editor {
                 .text_color(theme::notice_text())
                 .text_size(px(14.))
                 .child(div().flex_1().child(message))
-                .child(
-                    button("update-atelier", "Update Atelier", true)
-                        .on_click(|_, _, cx| cx.open_url(LATEST_RELEASE_ADDRESS)),
-                )
+                .child(update_atelier_button(updated_by, cx))
                 .into_any_element(),
         )
     }

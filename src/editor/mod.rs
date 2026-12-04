@@ -4533,7 +4533,7 @@ impl Render for Editor {
                             .flex()
                             .flex_col()
                             .child(self.render_top_bar(window, cx))
-                            .children(self.render_read_only_banner())
+                            .children(self.render_read_only_banner(cx))
                             .children(self.render_notice(cx))
                             .children(self.render_trash_bar(cx)),
                     )
@@ -4560,7 +4560,7 @@ impl Render for Editor {
                     .flex()
                     .flex_col()
                     .child(self.render_top_bar(window, cx))
-                    .children(self.render_read_only_banner())
+                    .children(self.render_read_only_banner(cx))
                     .children(self.render_notice(cx))
                     .children(self.render_trash_bar(cx))
                     .child(
