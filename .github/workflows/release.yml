@@ -1,5 +1,9 @@
-# Release: when a tag `vX.Y.Z` (or `vX.Y.Z-alpha`…) is pushed, builds the macOS
-# disk image and the Linux AppImage, then publishes them in a GitHub Release.
+# Release: when a tag `vX.Y.Z` is pushed, builds the macOS disk image and the
+# Linux AppImage, then publishes them in a GitHub Release and the update feed.
+#
+# Only official releases, whose version is a plain number: a tag with a
+# suffix (`v0.0.5-rc.1`) starts nothing. Release candidates are built and
+# installed locally by `scripts/install-candidate.sh` (ADR 0043).
 #
 # The tag must exist in BOTH repositories (desktop and core, same name): the
 # core is cloned at that same tag, so the release is always built from the
@@ -8,7 +12,8 @@ name: Release
 
 on:
   push:
-    tags: ["v*"]
+    # Matches the whole tag: `v0.0.4`, never `v0.0.5-rc.1`.
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
 
 permissions:
   contents: read
@@ -43,13 +48,18 @@ jobs:
           ref: ${{ github.ref_name }}
           path: atelier-core
 
-      # Catches a tag typed by mistake: `v0.0.2` on code still at 0.0.1.
+      # Catches a tag typed by mistake: `v0.0.2` on code still at 0.0.1. The
+      # version must be exactly the one in Cargo.toml, so the app, its
+      # Info.plist and the feed all say the same (ADR 0043).
       - name: Check that the tag matches the version in Cargo.toml
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          label="${TAG#v}"
-          tag_version="${label%%-*}"
+          tag_version="${TAG#v}"
+          if ! [[ "${tag_version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "error: ${TAG} is not an official version (vX.Y.Z)" >&2
+            exit 1
+          fi
           for repo in atelier-desktop atelier-core; do
             cargo_version="$(sed -n 's/^version = "\(.*\)"/\1/p' "${repo}/Cargo.toml" | head -n 1)"
             if [ "${cargo_version}" != "${tag_version}" ]; then
@@ -162,10 +172,6 @@ jobs:
           chmod +x ./*.AppImage
           sha256sum ./* | sed 's|\./||' > SHA256SUMS.txt
 
-          # A version with a dash (0.0.1-alpha) is a pre-release.
-          prerelease=""
-          if [[ "${TAG}" == *-* ]]; then prerelease="--prerelease"; fi
-
           cat > ../notes.md << 'NOTES'
           Early test version of Atelier. Expect rough edges.
 
@@ -186,16 +192,18 @@ jobs:
           gh release create "${TAG}" ./* \
             --repo "${GITHUB_REPOSITORY}" \
             --title "Atelier ${TAG#v}" \
-            --notes-file ../notes.md \
-            ${prerelease}
+            --notes-file ../notes.md
 
-      # The update feeds (ADR 0038): each download is signed with minisign,
-      # as "atelier <version> <system>-<processor>", then listed in the feed
-      # of its channel, itself signed as "atelier feed <channel>". The feeds
-      # are the assets of the release `update-feeds`, at an address every
-      # installed app reads. A pre-release (-rc.N, -alpha) goes to the
-      # candidates' feed; a release to both. Without the secret key, the
-      # release is published but no app is told about it.
+      # The update feed (ADRs 0038 and 0043): each download is signed with
+      # minisign, as "atelier <version> <system>-<processor>", then listed in
+      # `stable.json`, itself signed as "atelier feed stable". The feeds are
+      # the assets of the release `update-feeds`, at an address every
+      # installed app reads. Without the secret key, the release is
+      # published but no app is told about it.
+      #
+      # Moving over: apps older than 0.0.4 set to "Release candidates" read
+      # `candidates.json`. Until v0.1.0, it gets the same content, signed as
+      # "atelier feed candidates"; then it is removed from `update-feeds`.
       - name: Install minisign
         run: |
           sudo apt-get update
@@ -241,8 +249,7 @@ jobs:
           # The signatures go with the release too, for anyone who checks by hand.
           gh release upload "${TAG}" dist/*.minisig --repo "${GITHUB_REPOSITORY}"
 
-          channels="candidates"
-          if [[ "${TAG}" != *-* ]]; then channels="stable candidates"; fi
+          channels="stable candidates"
           mkdir feeds
           for channel in ${channels}; do
             jq -n \
@@ -269,12 +276,11 @@ jobs:
 
   # Asks the website to show this release (ADR 0040): its own workflow
   # opens a pull request on atelier-website with the new version and what
-  # must be checked by hand. Release candidates (-rc.N) don't reach the site.
-  # A missing token or a refused signal never fails the release.
+  # must be checked by hand. A missing token or a refused signal never fails
+  # the release.
   notify-website:
     name: Tell the website
     needs: publish
-    if: ${{ !contains(github.ref_name, '-rc.') }}
     runs-on: ubuntu-22.04
     steps:
       - name: Clone the desktop app with its tags
