@@ -1,5 +1,6 @@
 //! The Settings panel (ADR 0014): the workspace's settings, opened by the
-//! "Settings" entry of the sidebar or Cmd+, (Ctrl+, outside macOS).
+//! "Settings" entry of the sidebar or Cmd+, (Ctrl+, outside macOS), as a
+//! screen over the whole window whose rows scroll.
 //!
 //! The settings belong to the workspace (the core's `WorkspaceSettings`),
 //! saved with its pages. For now there is one: the default reminder time,
@@ -10,8 +11,8 @@
 
 use atelier_core::{ImportDestination, TimeOfDay, WorkspaceSettings, WorkspaceVersions};
 use gpui::{
-    Context, CursorStyle, FontWeight, IntoElement, MouseButton, anchored, deferred, div,
-    prelude::*, px,
+    AnyElement, Context, CursorStyle, FontWeight, IntoElement, MouseButton, div, prelude::*, px,
+    relative,
 };
 
 use super::Editor;
@@ -120,8 +121,7 @@ impl Editor {
 
     // --- Drawing ------------------------------------------------------------
 
-    /// The "Settings" entry at the bottom of the sidebar, with the panel
-    /// next to it when open.
+    /// The "Settings" entry at the bottom of the sidebar.
     pub(super) fn render_settings_entry(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let is_open = self.settings_panel.is_some();
         div()
@@ -145,16 +145,12 @@ impl Editor {
                 window.focus(&editor.focus_handle, cx);
                 editor.toggle_settings(cx);
             }))
-            .when_some(self.render_settings_panel(cx), |entry, panel| {
-                entry.child(
-                    deferred(anchored().snap_to_window_with_margin(px(8.)).child(panel))
-                        .with_priority(1),
-                )
-            })
     }
 
-    /// The panel: one row per setting.
-    fn render_settings_panel(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    /// The Settings screen, over the whole window when open: a dimmed
+    /// backdrop and a centred panel whose rows scroll when the window is
+    /// too short for them.
+    pub(super) fn render_settings_screen(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let panel = self.settings_panel.as_ref()?;
         let field = panel.reminder_time_field.render(
             div()
@@ -172,65 +168,102 @@ impl Editor {
             Some(_) => "Enter to apply · Esc to close",
             None => "Not a time: try 8am or 7:30 pm",
         };
-        Some(
-            div()
-                .id("settings-panel")
-                .occlude()
-                .ml(px(theme::SIDEBAR_WIDTH - 72.))
-                .mt(px(-224.))
-                .w(px(360.))
-                .p(px(12.))
-                .bg(theme::surface())
-                .rounded(px(8.))
-                .border_1()
-                .border_color(theme::border())
-                .shadow_lg()
-                .text_size(px(14.))
-                .text_color(theme::text())
-                .font_weight(FontWeight::NORMAL)
-                .on_mouse_down_out(cx.listener(|editor, _, _, cx| {
-                    editor.close_settings(cx);
-                }))
-                .child(
-                    div()
-                        .pb(px(8.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("Settings"),
-                )
-                .child(self.render_paper_color_row(cx))
-                // Elsewhere, the system draws the window buttons.
-                .when(cfg!(target_os = "linux"), |panel| {
-                    panel.child(self.render_window_buttons_row(cx))
-                })
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(12.))
-                        .child(
-                            div().child("Default reminder time").child(
+        let rows = div()
+            .id("settings-rows")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .px(px(theme::SETTINGS_PADDING))
+            .pb(px(theme::SETTINGS_PADDING))
+            .child(self.render_paper_color_row(cx))
+            // Elsewhere, the system draws the window buttons.
+            .when(cfg!(target_os = "linux"), |panel| {
+                panel.child(self.render_window_buttons_row(cx))
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child("Default reminder time")
+                            .child(
                                 div()
                                     .text_size(px(12.))
                                     .text_color(theme::text_muted())
                                     .child("For reminders on a date without a time"),
                             ),
-                        )
-                        .child(field),
-                )
+                    )
+                    .child(field),
+            )
+            .child(
+                div()
+                    .pt(px(8.))
+                    .text_size(px(12.))
+                    .text_color(theme::text_muted())
+                    .child(hint),
+            )
+            .child(self.render_import_row(cx))
+            .child(self.render_shortcuts_row(cx))
+            .child(self.render_export_row(cx))
+            .children(self.render_backups_rows(cx))
+            .children(self.render_updates_rows(cx))
+            .child(self.render_about_row());
+        let header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .p(px(theme::SETTINGS_PADDING))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(16.))
+                    .child("Settings"),
+            )
+            .child(
+                settings_button("settings-done", "Done")
+                    .debug_selector(|| "settings-done".to_string())
+                    .on_click(cx.listener(|editor, _, _, cx| {
+                        editor.close_settings(cx);
+                    })),
+            );
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .p(px(theme::SETTINGS_SCREEN_MARGIN))
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(theme::backdrop())
                 .child(
                     div()
-                        .pt(px(8.))
-                        .text_size(px(12.))
-                        .text_color(theme::text_muted())
-                        .child(hint),
+                        .id("settings-panel")
+                        .debug_selector(|| "settings-panel".to_string())
+                        .occlude()
+                        .w(px(theme::SETTINGS_WIDTH))
+                        .max_h(relative(1.))
+                        .flex()
+                        .flex_col()
+                        .bg(theme::surface())
+                        .rounded(px(10.))
+                        .shadow_lg()
+                        .text_size(px(14.))
+                        .text_color(theme::text())
+                        .font_weight(FontWeight::NORMAL)
+                        .on_mouse_down_out(cx.listener(|editor, _, _, cx| {
+                            editor.close_settings(cx);
+                        }))
+                        .child(header)
+                        .child(rows),
                 )
-                .child(self.render_import_row(cx))
-                .child(self.render_shortcuts_row(cx))
-                .child(self.render_export_row(cx))
-                .children(self.render_backups_rows(cx))
-                .children(self.render_updates_rows(cx))
-                .child(self.render_about_row()),
+                .into_any_element(),
         )
     }
 
@@ -273,7 +306,7 @@ impl Editor {
             .justify_between()
             .gap(px(12.))
             .child(
-                div().child("Import").child(
+                div().flex_1().min_w_0().child("Import").child(
                     div()
                         .text_size(px(12.))
                         .text_color(theme::text_muted())
@@ -291,6 +324,7 @@ impl Editor {
                         .bg(theme::hover())
                         .cursor(CursorStyle::PointingHand)
                         .hover(|style| style.bg(theme::border()))
+                        .flex_none()
                         .child("Import a Notion workspace…")
                         .on_click(cx.listener(|editor, _, _, cx| {
                             editor.close_settings(cx);
@@ -313,7 +347,7 @@ impl Editor {
             .justify_between()
             .gap(px(12.))
             .child(
-                div().child("Keyboard shortcuts").child(
+                div().flex_1().min_w_0().child("Keyboard shortcuts").child(
                     div()
                         .text_size(px(12.))
                         .text_color(theme::text_muted())
@@ -340,7 +374,7 @@ impl Editor {
             .justify_between()
             .gap(px(12.))
             .child(
-                div().child("Export").child(
+                div().flex_1().min_w_0().child("Export").child(
                     div()
                         .text_size(px(12.))
                         .text_color(theme::text_muted())
@@ -416,7 +450,7 @@ impl Editor {
                         .justify_between()
                         .gap(px(12.))
                         .child(
-                            div().child("Backups").child(
+                            div().flex_1().min_w_0().child("Backups").child(
                                 div()
                                     .text_size(px(12.))
                                     .text_color(theme::text_muted())
@@ -481,7 +515,7 @@ impl Editor {
             .justify_between()
             .gap(px(12.))
             .child(
-                div().child("Window buttons").child(
+                div().flex_1().min_w_0().child("Window buttons").child(
                     div()
                         .text_size(px(12.))
                         .text_color(theme::text_muted())
@@ -578,6 +612,7 @@ pub(super) fn settings_button(
         .bg(theme::hover())
         .cursor(CursorStyle::PointingHand)
         .hover(|style| style.bg(theme::border()))
+        .flex_none()
         .child(label)
 }
 
@@ -641,6 +676,25 @@ mod tests {
         cx.simulate_keystrokes("secondary-,");
         cx.run_until_parked();
         assert!(cx.debug_bounds("settings-about").is_some());
+    }
+
+    #[gpui::test]
+    fn the_settings_cover_the_window_and_stay_inside_it(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
+        cx.simulate_keystrokes("secondary-,");
+        cx.run_until_parked();
+        let panel = cx
+            .debug_bounds("settings-panel")
+            .expect("the panel is drawn");
+        let window = cx.update(|window, _| window.viewport_size());
+        assert!(panel.origin.y >= px(0.) && panel.bottom() <= window.height);
+        assert!(panel.origin.x >= px(0.) && panel.right() <= window.width);
+        // Every row is there, the last ones reached by scrolling.
+        assert!(cx.debug_bounds("settings-about").is_some());
+
+        let done = cx.debug_bounds("settings-done").unwrap().center();
+        cx.simulate_click(done, gpui::Modifiers::none());
+        editor.read_with(cx, |editor, _| assert!(editor.settings_panel.is_none()));
     }
 
     #[gpui::test]

@@ -898,6 +898,12 @@ pub const TOOLTIP_TEXT_SIZE: f32 = 12.;
 /// Space between a tooltip's name and its shortcut.
 pub const TOOLTIP_SHORTCUT_GAP: f32 = 8.;
 
+/// The Settings screen: its panel's width, the space kept between the panel
+/// and the window's edges, and the padding inside the panel.
+pub const SETTINGS_WIDTH: f32 = 560.;
+pub const SETTINGS_SCREEN_MARGIN: f32 = 40.;
+pub const SETTINGS_PADDING: f32 = 20.;
+
 /// The list of keyboard shortcuts: its width, its tallest height, the
 /// height of a line and the space above each section.
 pub const SHORTCUTS_LIST_WIDTH: f32 = 520.;

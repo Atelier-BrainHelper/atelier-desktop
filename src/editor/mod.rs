@@ -4615,6 +4615,7 @@ impl Render for Editor {
             .children(self.render_row_drag_label())
             .children(self.render_card_drag_label())
             .children(self.render_import_report(cx))
+            .children(self.render_settings_screen(cx))
             .children(self.render_export_dialog(cx))
             .children(self.render_shortcuts_list(cx))
             .children(self.render_notification_card(cx))
