@@ -3,15 +3,15 @@
 //! screen and the read-only bar.
 //!
 //! When this copy updates itself, the button goes through the updater:
-//! a click checks the channel and downloads, the button shows the
+//! a click checks for a newer release and downloads, the button shows the
 //! progress, then becomes "Restart to update". Otherwise (a development
 //! build, a package manager's build, an app it can't replace, nothing
 //! newer, a failure) it opens the download page, with a line saying why
 //! when there is one.
 //!
 //! A version that doesn't open the workspace either (older than the one
-//! that updated it, as when that one was a release candidate and this
-//! copy follows Stable) isn't offered as the way to open it.
+//! that updated it, as when that one was a local release candidate)
+//! isn't offered as the way to open it.
 
 use std::cmp::Ordering;
 
@@ -20,7 +20,6 @@ use gpui::{InteractiveElement, StatefulInteractiveElement};
 
 use crate::key_screens::button;
 use crate::last_version::{LATEST_RELEASE_ADDRESS, compare_versions};
-use crate::updates::feed::Channel;
 use crate::updates::{Updater, UpdaterState};
 
 /// What the button does now.
@@ -28,7 +27,7 @@ use crate::updates::{Updater, UpdaterState};
 enum UpdateStep {
     /// Opens the download page, with a line saying why when there is one.
     OpenDownloadPage { note: Option<String> },
-    /// Asks the updater to check the channel and download.
+    /// Asks the updater to check for a newer release and download.
     Check,
     /// Waiting for the updater: what the button says meanwhile.
     Waiting(String),
@@ -36,10 +35,10 @@ enum UpdateStep {
     RestartToUpdate,
 }
 
-/// The step for the updater's `state` and `channel` (`None` when this
-/// copy doesn't update itself), for a workspace updated by `written_by`.
-fn update_step(updater: Option<(&UpdaterState, Channel)>, written_by: Option<&str>) -> UpdateStep {
-    let Some((state, channel)) = updater else {
+/// The step for the updater's `state` (`None` when this copy doesn't
+/// update itself), for a workspace updated by `written_by`.
+fn update_step(state: Option<&UpdaterState>, written_by: Option<&str>) -> UpdateStep {
+    let Some(state) = state else {
         return UpdateStep::OpenDownloadPage { note: None };
     };
     match state {
@@ -62,10 +61,7 @@ fn update_step(updater: Option<(&UpdaterState, Channel)>, written_by: Option<&st
             _ => UpdateStep::RestartToUpdate,
         },
         UpdaterState::UpToDate => UpdateStep::OpenDownloadPage {
-            note: Some(format!(
-                "There's no newer Atelier on the {} channel.",
-                channel.label()
-            )),
+            note: Some("There's no newer Atelier yet.".to_string()),
         },
         UpdaterState::CannotInstallHere { version, reason } => UpdateStep::OpenDownloadPage {
             note: Some(format!("Atelier {version} is available. {reason}")),
@@ -82,10 +78,7 @@ fn update_step(updater: Option<(&UpdaterState, Channel)>, written_by: Option<&st
 pub fn update_atelier_button(written_by: Option<&str>, cx: &App) -> impl IntoElement {
     let updater = Updater::global(cx);
     let step = update_step(
-        updater.as_ref().map(|updater| {
-            let updater = updater.read(cx);
-            (updater.state(), updater.channel())
-        }),
+        updater.as_ref().map(|updater| updater.read(cx).state()),
         written_by,
     );
     let (note, action) = match step {
@@ -148,18 +141,17 @@ mod tests {
         let open = UpdateStep::OpenDownloadPage { note: None };
         assert_eq!(update_step(None, Some("0.2.0")), open);
         let off = UpdaterState::Off("Updated by Homebrew".to_string());
-        assert_eq!(update_step(Some((&off, Channel::Stable)), None), open);
+        assert_eq!(update_step(Some(&off), None), open);
     }
 
     #[test]
     fn the_button_checks_then_waits_then_restarts() {
-        let stable = Channel::Stable;
         assert_eq!(
-            update_step(Some((&UpdaterState::Idle, stable)), Some("0.2.0")),
+            update_step(Some(&UpdaterState::Idle), Some("0.2.0")),
             UpdateStep::Check
         );
         assert_eq!(
-            update_step(Some((&UpdaterState::Checking, stable)), None),
+            update_step(Some(&UpdaterState::Checking), None),
             UpdateStep::Waiting("Checking…".to_string())
         );
         let downloading = UpdaterState::Downloading {
@@ -168,22 +160,22 @@ mod tests {
             size: 100,
         };
         assert_eq!(
-            update_step(Some((&downloading, stable)), None),
+            update_step(Some(&downloading), None),
             UpdateStep::Waiting("Downloading… 40%".to_string())
         );
         assert_eq!(
-            update_step(Some((&ready("0.2.0"), stable)), Some("0.2.0")),
+            update_step(Some(&ready("0.2.0")), Some("0.2.0")),
             UpdateStep::RestartToUpdate
         );
         assert_eq!(
-            update_step(Some((&ready("0.3.0"), stable)), Some("0.2.0")),
+            update_step(Some(&ready("0.3.0")), Some("0.2.0")),
             UpdateStep::RestartToUpdate
         );
     }
 
     #[test]
     fn a_version_older_than_the_workspace_isnt_offered_to_open_it() {
-        let step = update_step(Some((&ready("0.2.0"), Channel::Stable)), Some("0.3.0-rc.1"));
+        let step = update_step(Some(&ready("0.2.0")), Some("0.3.0-rc.1"));
         assert_eq!(
             step,
             UpdateStep::OpenDownloadPage {
@@ -197,16 +189,13 @@ mod tests {
 
     #[test]
     fn nothing_newer_or_a_failure_says_why_and_opens_the_download_page() {
-        let note_of = |state: UpdaterState| match update_step(
-            Some((&state, Channel::ReleaseCandidates)),
-            Some("0.2.0"),
-        ) {
+        let note_of = |state: UpdaterState| match update_step(Some(&state), Some("0.2.0")) {
             UpdateStep::OpenDownloadPage { note } => note.unwrap(),
             other => panic!("{other:?}"),
         };
         assert_eq!(
             note_of(UpdaterState::UpToDate),
-            "There's no newer Atelier on the Release candidates channel."
+            "There's no newer Atelier yet."
         );
         assert!(
             note_of(UpdaterState::CannotInstallHere {

@@ -1,5 +1,5 @@
-//! The update feed: a small signed JSON file, one per channel, that says
-//! which version is the newest and where to download it (ADR 0038).
+//! The update feed: a small signed JSON file that says which official
+//! release is the newest and where to download it (ADRs 0038 and 0043).
 //!
 //! ```json
 //! {
@@ -18,8 +18,7 @@
 //! ```
 //!
 //! The feed is published by the release workflow next to its minisign
-//! signature (`stable.json.minisig`), signed as "atelier feed stable" or
-//! "atelier feed candidates". Each download carries its own signature,
+//! signature (`stable.json.minisig`), signed as "atelier feed stable". Each download carries its own signature,
 //! signed as "atelier <version> <system>-<processor>". A download's
 //! address is a path on the feed's own server: a feed can't send the app
 //! to download from anywhere else.
@@ -45,64 +44,18 @@ pub const FEED_SIZE_LIMIT: u64 = 64 * 1024;
 /// The most bytes an update may have.
 pub const DOWNLOAD_SIZE_LIMIT: u64 = 1024 * 1024 * 1024;
 
-/// Which releases the app follows.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Channel {
-    /// The releases (`vX.Y.Z` tags). The default.
-    #[default]
-    Stable,
-    /// The release candidates (`vX.Y.Z-rc.N`), then the release they lead
-    /// to: for Alexandre and the testers.
-    ReleaseCandidates,
-}
+/// The feed's file name, in the feeds' folder. There is one feed, of the
+/// official releases (ADR 0043 in the docs repository): release candidates
+/// are installed locally, never published.
+pub const FEED_FILE_NAME: &str = "stable.json";
 
-impl Channel {
-    /// The feed's file name, in the feeds' folder.
-    pub fn feed_file_name(self) -> &'static str {
-        match self {
-            Self::Stable => "stable.json",
-            Self::ReleaseCandidates => "candidates.json",
-        }
-    }
-
-    /// What the feed's signature must say it signs.
-    pub fn signed_as(self) -> &'static str {
-        match self {
-            Self::Stable => "atelier feed stable",
-            Self::ReleaseCandidates => "atelier feed candidates",
-        }
-    }
-
-    /// The name kept in the preferences file.
-    pub fn preference_name(self) -> &'static str {
-        match self {
-            Self::Stable => "stable",
-            Self::ReleaseCandidates => "candidates",
-        }
-    }
-
-    /// The channel kept as `name` in the preferences file.
-    pub fn from_preference_name(name: &str) -> Option<Self> {
-        match name {
-            "stable" => Some(Self::Stable),
-            "candidates" => Some(Self::ReleaseCandidates),
-            _ => None,
-        }
-    }
-
-    /// The name shown in Settings.
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Stable => "Stable",
-            Self::ReleaseCandidates => "Release candidates",
-        }
-    }
-}
+/// What the feed's signature must say it signs.
+pub const FEED_SIGNED_AS: &str = "atelier feed stable";
 
 /// The feed, as published.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct Feed {
-    /// The newest version of the channel.
+    /// The newest official release.
     pub version: String,
     /// The day it was released (`2026-12-14`).
     pub date: String,
@@ -198,10 +151,9 @@ pub fn this_platform() -> String {
 pub fn read_feed(
     bytes: &[u8],
     signature_text: &str,
-    channel: Channel,
     keys: &TrustedKeys,
 ) -> Result<Feed, FeedError> {
-    keys.verify_bytes(bytes, signature_text, channel.signed_as())
+    keys.verify_bytes(bytes, signature_text, FEED_SIGNED_AS)
         .map_err(FeedError::Signature)?;
     serde_json::from_slice(bytes).map_err(|error| FeedError::Unreadable(error.to_string()))
 }
@@ -292,7 +244,6 @@ mod tests {
         read_feed(
             &fixture("stable.json"),
             &fixture_text("stable.json.minisig"),
-            Channel::Stable,
             &TrustedKeys::test(),
         )
         .unwrap()
@@ -309,11 +260,12 @@ mod tests {
     }
 
     #[test]
-    fn the_candidates_feed_is_refused_as_the_stable_one() {
+    fn a_feed_signed_as_another_one_is_refused() {
+        // The candidates' feed of older versions (before ADR 0043): signed
+        // by the right key, but as "atelier feed candidates".
         let error = read_feed(
             &fixture("candidates.json"),
             &fixture_text("candidates.json.minisig"),
-            Channel::Stable,
             &TrustedKeys::test(),
         )
         .unwrap_err();
@@ -324,13 +276,6 @@ mod tests {
             ),
             "{error:?}"
         );
-        read_feed(
-            &fixture("candidates.json"),
-            &fixture_text("candidates.json.minisig"),
-            Channel::ReleaseCandidates,
-            &TrustedKeys::test(),
-        )
-        .unwrap();
     }
 
     #[test]
@@ -339,7 +284,6 @@ mod tests {
         let error = read_feed(
             changed.as_bytes(),
             &fixture_text("stable.json.minisig"),
-            Channel::Stable,
             &TrustedKeys::test(),
         )
         .unwrap_err();
@@ -453,16 +397,5 @@ mod tests {
             "{platform}"
         );
         assert!(platform.ends_with(std::env::consts::ARCH));
-    }
-
-    #[test]
-    fn channels_keep_their_preference_names() {
-        for channel in [Channel::Stable, Channel::ReleaseCandidates] {
-            assert_eq!(
-                Channel::from_preference_name(channel.preference_name()),
-                Some(channel)
-            );
-        }
-        assert_eq!(Channel::from_preference_name("nightly"), None);
     }
 }
