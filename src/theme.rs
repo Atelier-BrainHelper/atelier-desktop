@@ -486,12 +486,20 @@ pub fn floating_sidebar_contact_shadow() -> Hsla {
 
 /// The sidebar's icons.
 pub fn sidebar_icon() -> Hsla {
-    rgb(0x787774).into()
+    rgb(SIDEBAR_ICON).into()
 }
 
-/// A sidebar icon that can't be used right now.
+/// The sidebar's icons, in hexadecimal.
+const SIDEBAR_ICON: u32 = 0x787774;
+
+/// How much of the icon colour a disabled icon keeps: see-through, so that
+/// it stays visible but faint on every paper colour (an opaque light grey
+/// vanished on the tinted papers).
+const DISABLED_ICON_OPACITY: f32 = 0.35;
+
+/// A sidebar icon that can't be used right now (back with no history).
 pub fn sidebar_icon_disabled() -> Hsla {
-    rgb(0xdfdfde).into()
+    Hsla::from(rgb(SIDEBAR_ICON)).opacity(DISABLED_ICON_OPACITY)
 }
 
 /// The sidebar's section headings.
@@ -1256,6 +1264,24 @@ mod tests {
             for other_color in &PaperColor::ALL[index + 1..] {
                 assert_ne!(color.paper_hex(), other_color.paper_hex());
             }
+        }
+    }
+
+    #[test]
+    fn a_disabled_sidebar_icon_stays_visible_on_every_paper() {
+        for paper_color in PaperColor::ALL {
+            let paper = paper_color.paper_hex();
+            let drawn = mix(paper, SIDEBAR_ICON, DISABLED_ICON_OPACITY);
+            let channel_gap = [16, 8, 0]
+                .into_iter()
+                .map(|shift| ((paper >> shift) & 0xff).abs_diff((drawn >> shift) & 0xff))
+                .max()
+                .unwrap();
+            assert!(
+                channel_gap >= 24,
+                "{} paper: the disabled icon is {channel_gap} away",
+                paper_color.name()
+            );
         }
     }
 
