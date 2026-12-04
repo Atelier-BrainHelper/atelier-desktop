@@ -136,7 +136,9 @@ jobs:
   publish:
     name: Publish the GitHub Release
     needs: build
-    runs-on: ubuntu-22.04
+    # Ubuntu 24.04, unlike the 22.04 the AppImage is built on, packages
+    # minisign. This job builds nothing, so the newer system changes no file.
+    runs-on: ubuntu-24.04
     # The only job allowed to write: it creates the release.
     permissions:
       contents: write
