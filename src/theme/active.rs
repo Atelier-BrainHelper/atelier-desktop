@@ -1,39 +1,86 @@
 //! The theme in use: the tint and appearance chosen on this device, the
-//! system's light or dark mode, and the palette they give. Kept as GPUI
+//! system's light or dark mode and accent colour, and the palette they
+//! give. Kept as GPUI
 //! global state, so every window reads the same palette with
 //! [`palette`], and rebuilt (then every window redrawn) when one of them
 //! changes.
 
 use std::sync::LazyLock;
 
-use gpui::{App, Global, Window};
+use gpui::{App, Global, Rgba, Window};
 
 use super::appearance::{Appearance, Mode};
 use super::palette::Palette;
 use super::tint::Tint;
+use super::tint_choice::TintChoice;
 
 /// The theme of the whole app.
+#[derive(Clone, Copy)]
 struct ActiveTheme {
     /// The tint chosen in the Settings panel.
-    tint: Tint,
+    tint_choice: TintChoice,
     /// The appearance chosen in the Settings panel.
     appearance: Appearance,
     /// Light or dark, as the system last said. Only used while
     /// `appearance` is [`Appearance::System`].
     system_mode: Mode,
-    /// The palette of `tint` in the mode `appearance` gives.
+    /// The system's accent colour, as last read; `None` where the system
+    /// has none. Only used while `tint_choice` is [`TintChoice::System`].
+    system_accent: Option<Rgba>,
+    /// The palette of the tint and mode the choices give.
     palette: Palette,
 }
 
 impl Global for ActiveTheme {}
 
 impl ActiveTheme {
-    fn new(tint: Tint, appearance: Appearance, system_mode: Mode) -> Self {
+    fn new(
+        tint_choice: TintChoice,
+        appearance: Appearance,
+        system_mode: Mode,
+        system_accent: Option<Rgba>,
+    ) -> Self {
         Self {
-            tint,
+            tint_choice,
             appearance,
             system_mode,
-            palette: Palette::new(tint, appearance.mode(system_mode)),
+            system_accent,
+            palette: Palette::new(
+                tint_choice.tint(system_accent),
+                appearance.mode(system_mode),
+            ),
+        }
+    }
+
+    /// The same choices, with the palette they give now.
+    fn refreshed(self) -> Self {
+        Self::new(
+            self.tint_choice,
+            self.appearance,
+            self.system_mode,
+            self.system_accent,
+        )
+    }
+
+    /// The theme in use, or the default one before [`install`].
+    fn current(cx: &App) -> Self {
+        cx.try_global::<Self>().copied().unwrap_or_else(|| {
+            Self::new(
+                TintChoice::default(),
+                Appearance::default(),
+                Mode::default(),
+                None,
+            )
+        })
+    }
+
+    /// Makes `self` the theme in use and redraws every window, unless
+    /// the palette stays the same.
+    fn apply(self, cx: &mut App) {
+        let palette_changes = palette(cx) != &self.palette;
+        cx.set_global(self);
+        if palette_changes {
+            cx.refresh_windows();
         }
     }
 }
@@ -48,32 +95,60 @@ pub fn palette(cx: &App) -> &Palette {
         .map_or(&DEFAULT_PALETTE, |theme| &theme.palette)
 }
 
-/// The tint in use.
-pub fn tint(cx: &App) -> Tint {
-    cx.try_global::<ActiveTheme>()
-        .map_or_else(Tint::default, |theme| theme.tint)
+/// The tint chosen in the Settings panel.
+pub fn tint_choice(cx: &App) -> TintChoice {
+    ActiveTheme::current(cx).tint_choice
+}
+
+/// The tint "System" gives now.
+pub fn system_tint(cx: &App) -> Tint {
+    TintChoice::System.tint(ActiveTheme::current(cx).system_accent)
 }
 
 /// The appearance chosen in the Settings panel.
 pub fn appearance(cx: &App) -> Appearance {
-    cx.try_global::<ActiveTheme>()
-        .map_or_else(Appearance::default, |theme| theme.appearance)
+    ActiveTheme::current(cx).appearance
 }
 
-/// Sets the theme from this device's preferences, before any window
-/// opens.
-pub fn install(tint: Tint, appearance: Appearance, cx: &mut App) {
+/// Sets the theme from this device's preferences and the system's accent
+/// colour (`None` where it has none), before any window opens.
+pub fn install(
+    tint_choice: TintChoice,
+    appearance: Appearance,
+    system_accent: Option<Rgba>,
+    cx: &mut App,
+) {
     cx.set_window_appearance(appearance.forced_window_appearance());
     let system_mode = Mode::of_system(cx.window_appearance());
-    cx.set_global(ActiveTheme::new(tint, appearance, system_mode));
+    cx.set_global(ActiveTheme::new(
+        tint_choice,
+        appearance,
+        system_mode,
+        system_accent,
+    ));
 }
 
-/// A tint swatch of the Settings panel: the whole app takes the tint at
+/// A tint choice of the Settings panel: the whole app takes the tint at
 /// once.
-pub fn set_tint(tint: Tint, cx: &mut App) {
-    let theme = ActiveTheme::new(tint, appearance(cx), system_mode(cx));
-    cx.set_global(theme);
-    cx.refresh_windows();
+pub fn set_tint(tint_choice: TintChoice, cx: &mut App) {
+    ActiveTheme {
+        tint_choice,
+        ..ActiveTheme::current(cx)
+    }
+    .refreshed()
+    .apply(cx);
+}
+
+/// The system's accent colour, read again (when a window comes back to
+/// the front, as the user may have changed it meanwhile): with the
+/// "System" tint, the app takes the new tint.
+pub fn set_system_accent(system_accent: Option<Rgba>, cx: &mut App) {
+    ActiveTheme {
+        system_accent,
+        ..ActiveTheme::current(cx)
+    }
+    .refreshed()
+    .apply(cx);
 }
 
 /// An "Appearance" choice of the Settings panel: the app turns light or
@@ -86,8 +161,13 @@ pub fn set_appearance(appearance: Appearance, cx: &mut App) {
         Appearance::System => Mode::of_system(cx.window_appearance()),
         Appearance::Light | Appearance::Dark => system_mode(cx),
     };
-    cx.set_global(ActiveTheme::new(tint(cx), appearance, system_mode));
-    cx.refresh_windows();
+    ActiveTheme {
+        appearance,
+        system_mode,
+        ..ActiveTheme::current(cx)
+    }
+    .refreshed()
+    .apply(cx);
 }
 
 /// Follows the system's light or dark appearance while `window` is open:
@@ -103,16 +183,19 @@ pub fn follow_system_appearance(window: &Window) {
             if system_mode == self::system_mode(cx) {
                 return;
             }
-            cx.set_global(ActiveTheme::new(tint(cx), Appearance::System, system_mode));
-            cx.refresh_windows();
+            ActiveTheme {
+                system_mode,
+                ..ActiveTheme::current(cx)
+            }
+            .refreshed()
+            .apply(cx);
         })
         .detach();
 }
 
 /// The system's mode, as last known.
 fn system_mode(cx: &App) -> Mode {
-    cx.try_global::<ActiveTheme>()
-        .map_or_else(Mode::default, |theme| theme.system_mode)
+    ActiveTheme::current(cx).system_mode
 }
 
 #[cfg(test)]
@@ -130,9 +213,9 @@ mod tests {
     #[gpui::test]
     fn choosing_a_tint_changes_the_palette(cx: &mut TestAppContext) {
         cx.update(|cx| {
-            install(Tint::Blue, Appearance::System, cx);
-            set_tint(Tint::Sage, cx);
-            assert_eq!(tint(cx), Tint::Sage);
+            install(TintChoice::Chosen(Tint::Blue), Appearance::System, None, cx);
+            set_tint(TintChoice::Chosen(Tint::Sage), cx);
+            assert_eq!(palette(cx).tint, Tint::Sage);
             assert_eq!(*palette(cx), Palette::new(Tint::Sage, Mode::Light));
         });
     }
@@ -140,13 +223,33 @@ mod tests {
     #[gpui::test]
     fn choosing_dark_turns_the_app_dark_and_system_turns_it_back(cx: &mut TestAppContext) {
         cx.update(|cx| {
-            install(Tint::Ink, Appearance::System, cx);
+            install(TintChoice::Chosen(Tint::Ink), Appearance::System, None, cx);
             set_appearance(Appearance::Dark, cx);
             assert_eq!(palette(cx).mode, Mode::Dark);
             assert_eq!(palette(cx).tint, Tint::Ink);
             // The test platform's system is light.
             set_appearance(Appearance::System, cx);
             assert_eq!(palette(cx).mode, Mode::Light);
+        });
+    }
+
+    #[gpui::test]
+    fn the_system_tint_follows_the_system_accent(cx: &mut TestAppContext) {
+        let green = Rgba {
+            r: 0.38,
+            g: 0.73,
+            b: 0.27,
+            a: 1.,
+        };
+        cx.update(|cx| {
+            install(TintChoice::System, Appearance::Light, None, cx);
+            assert_eq!(palette(cx).tint, Tint::Blue, "no accent: Blue");
+            set_system_accent(Some(green), cx);
+            assert_eq!(palette(cx).tint, Tint::Sage);
+            assert_eq!(system_tint(cx), Tint::Sage);
+            set_tint(TintChoice::Chosen(Tint::Lilac), cx);
+            assert_eq!(palette(cx).tint, Tint::Lilac);
+            assert_eq!(system_tint(cx), Tint::Sage, "still known for the Settings");
         });
     }
 }

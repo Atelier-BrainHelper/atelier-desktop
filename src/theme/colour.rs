@@ -66,6 +66,37 @@ impl Oklch {
     pub fn to_hsla(self) -> Hsla {
         self.to_rgba().into()
     }
+
+    /// A colour of the screen (gamma-encoded sRGB, such as the accent
+    /// colour the system reports) written as OKLCH: the reverse of
+    /// [`Oklch::to_rgba`].
+    pub fn from_rgba(colour: Rgba) -> Self {
+        let red = decode_gamma(colour.r);
+        let green = decode_gamma(colour.g);
+        let blue = decode_gamma(colour.b);
+        // Linear sRGB to OKLab (Björn Ottosson's published matrices).
+        let long = (0.412_221_46 * red + 0.536_332_55 * green + 0.051_445_995 * blue).cbrt();
+        let medium = (0.211_903_5 * red + 0.680_699_5 * green + 0.107_396_96 * blue).cbrt();
+        let short = (0.088_302_46 * red + 0.281_718_85 * green + 0.629_978_7 * blue).cbrt();
+        let lightness = 0.210_454_26 * long + 0.793_617_8 * medium - 0.004_072_047 * short;
+        let a = 1.977_998_5 * long - 2.428_592_2 * medium + 0.450_593_7 * short;
+        let b = 0.025_904_037 * long + 0.782_771_77 * medium - 0.808_675_77 * short;
+        Self {
+            lightness,
+            chroma: a.hypot(b),
+            hue: b.atan2(a).to_degrees().rem_euclid(360.),
+            alpha: colour.a,
+        }
+    }
+}
+
+/// A gamma-encoded sRGB channel, from 0 to 1, made linear.
+fn decode_gamma(encoded: f32) -> f32 {
+    if encoded <= 0.040_45 {
+        encoded / 12.92
+    } else {
+        ((encoded + 0.055) / 1.055).powf(2.4)
+    }
 }
 
 /// A linear sRGB channel, clipped to 0..1, in the screen's gamma.
@@ -115,14 +146,7 @@ pub fn contrast_ratio(foreground: Hsla, background: Hsla) -> f32 {
 #[cfg(test)]
 fn relative_luminance(colour: Hsla) -> f32 {
     let rgba = colour.to_rgb();
-    let linear = |channel: f32| {
-        if channel <= 0.040_45 {
-            channel / 12.92
-        } else {
-            ((channel + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    0.2126 * linear(rgba.r) + 0.7152 * linear(rgba.g) + 0.0722 * linear(rgba.b)
+    0.2126 * decode_gamma(rgba.r) + 0.7152 * decode_gamma(rgba.g) + 0.0722 * decode_gamma(rgba.b)
 }
 
 /// The colour in `#rrggbb`, as the reference tokens and Figma write it.
@@ -180,6 +204,26 @@ mod tests {
                         assert!((0. ..=1.).contains(&channel), "{colour:?}");
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn a_colour_comes_back_from_the_screen_as_written() {
+        for colour in [
+            Oklch::new(0.56, 0.165, 258.),
+            Oklch::new(0.6, 0.15, 155.),
+            Oklch::new(0.7, 0.12, 15.),
+            Oklch::new(0.32, 0.0016, 252.),
+        ] {
+            let back = Oklch::from_rgba(colour.to_rgba());
+            assert!(
+                (back.lightness - colour.lightness).abs() < 0.002,
+                "{back:?}"
+            );
+            assert!((back.chroma - colour.chroma).abs() < 0.002, "{back:?}");
+            if colour.chroma > 0.05 {
+                assert!((back.hue - colour.hue).abs() < 0.5, "{back:?}");
             }
         }
     }

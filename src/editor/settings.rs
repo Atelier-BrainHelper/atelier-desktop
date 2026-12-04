@@ -20,7 +20,7 @@ use super::sidebar::sidebar_icon;
 use super::text_field::TextField;
 use crate::build_kind::BuildKind;
 use crate::preferences::{DevicePreferences, PreferencesFile};
-use crate::theme::{self, Appearance, Tint};
+use crate::theme::{self, Appearance, Tint, TintChoice};
 use crate::window_frame::WindowButtonsSide;
 
 /// The Settings panel, while open.
@@ -58,9 +58,10 @@ impl Editor {
         self.preferences_file = Some(preferences_file);
     }
 
-    /// A tint swatch: tints the whole app at once, panel still open, so
-    /// that tints can be compared, and remembers it on this device.
-    pub(super) fn select_tint(&mut self, tint: Tint, cx: &mut Context<Self>) {
+    /// A tint swatch, or "System": tints the whole app at once, panel
+    /// still open, so that tints can be compared, and remembers it on this
+    /// device.
+    pub(super) fn select_tint(&mut self, tint: TintChoice, cx: &mut Context<Self>) {
         theme::set_tint(tint, cx);
         self.save_preferences(cx);
     }
@@ -95,7 +96,7 @@ impl Editor {
         // Read first: the file also holds choices made elsewhere (the
         // updater's), which this panel must keep.
         let preferences = DevicePreferences {
-            tint: theme::tint(cx),
+            tint: theme::tint_choice(cx),
             appearance: theme::appearance(cx),
             window_buttons_side: WindowButtonsSide::current(cx),
             ..preferences_file.load()
@@ -529,12 +530,48 @@ impl Editor {
         )
     }
 
-    /// The "Tint" setting: the current tint's name and one swatch per
-    /// tint, each in its own accent.
+    /// The "Tint" setting: the current tint's name, a "System" choice
+    /// (with a dot in the tint the system's accent gives), and one swatch
+    /// per tint, each in its own accent.
     fn render_tint_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = *theme::palette(cx);
+        let tint_choice = theme::tint_choice(cx);
+        let follows_the_system = tint_choice == TintChoice::System;
+        let system_accent = theme::Palette::new(theme::system_tint(cx), palette.mode).accent;
+        let system_choice = div()
+            .id("tint-system")
+            .debug_selector(|| "tint-system".to_string())
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .px(px(8.))
+            .py(px(2.))
+            .rounded(px(4.))
+            .cursor(CursorStyle::PointingHand)
+            .map(|button| {
+                if follows_the_system {
+                    button.bg(palette.selected_row)
+                } else {
+                    button.hover(|style| style.bg(palette.hover))
+                }
+            })
+            .child(
+                div()
+                    .size(px(theme::TINT_SWATCH_SIZE / 2.))
+                    .rounded_full()
+                    .bg(system_accent),
+            )
+            .child("System")
+            .on_click(cx.listener(|editor, _, _, cx| {
+                editor.select_tint(TintChoice::System, cx);
+            }));
+        let current_name = if follows_the_system {
+            format!("System · {}", palette.tint.name())
+        } else {
+            palette.tint.name().to_string()
+        };
         let swatches = Tint::ALL.iter().enumerate().map(|(index, &tint)| {
-            let is_selected = tint == palette.tint;
+            let is_selected = tint_choice == TintChoice::Chosen(tint);
             div()
                 .id(("tint", index))
                 .size(px(theme::TINT_SWATCH_SIZE))
@@ -548,7 +585,7 @@ impl Editor {
                 })
                 .cursor(CursorStyle::PointingHand)
                 .on_click(cx.listener(move |editor, _, _, cx| {
-                    editor.select_tint(tint, cx);
+                    editor.select_tint(TintChoice::Chosen(tint), cx);
                 }))
         });
         div()
@@ -559,17 +596,14 @@ impl Editor {
                     .justify_between()
                     .pb(px(6.))
                     .child("Tint")
-                    .child(
-                        div()
-                            .text_color(palette.text_muted)
-                            .child(palette.tint.name()),
-                    ),
+                    .child(div().text_color(palette.text_muted).child(current_name)),
             )
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(theme::TINT_SWATCH_GAP))
+                    .child(system_choice)
                     .children(swatches),
             )
     }
@@ -685,7 +719,7 @@ mod tests {
     use atelier_core::{BlockKind, Caret};
     use gpui::{Entity, TestAppContext, VisualTestContext};
 
-    use crate::editor::test_support::open_editor;
+    use crate::editor::test_support::{click, open_editor};
 
     const PAGE: &[(BlockKind, &str, usize)] = &[
         (BlockKind::Title, "T", 0),
@@ -790,8 +824,8 @@ mod tests {
         let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
         cx.simulate_keystrokes("secondary-,");
         editor.update(cx, |editor, cx| {
-            assert_eq!(theme::tint(cx), Tint::Blue);
-            editor.select_tint(Tint::Sage, cx);
+            assert_eq!(theme::palette(cx).tint, Tint::Blue);
+            editor.select_tint(TintChoice::Chosen(Tint::Sage), cx);
         });
         editor.read_with(cx, |editor, cx| {
             assert_eq!(theme::palette(cx).tint, Tint::Sage);
@@ -818,12 +852,38 @@ mod tests {
         let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
         editor.update(cx, |editor, cx| {
             editor.use_preferences_file(PreferencesFile::at(&preferences_path));
-            editor.select_tint(Tint::Lilac, cx);
+            editor.select_tint(TintChoice::Chosen(Tint::Lilac), cx);
             editor.select_appearance(Appearance::Dark, cx);
         });
         let saved = PreferencesFile::at(&preferences_path).load();
-        assert_eq!(saved.tint, Tint::Lilac);
+        assert_eq!(saved.tint, TintChoice::Chosen(Tint::Lilac));
         assert_eq!(saved.appearance, Appearance::Dark);
+    }
+
+    #[gpui::test]
+    fn the_system_tint_follows_the_accent_and_is_saved(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let preferences_path = folder.path().join("preferences.txt");
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
+        let green_accent = gpui::Rgba {
+            r: 0.38,
+            g: 0.73,
+            b: 0.27,
+            a: 1.,
+        };
+        editor.update(cx, |editor, cx| {
+            editor.use_preferences_file(PreferencesFile::at(&preferences_path));
+            editor.select_tint(TintChoice::Chosen(Tint::Ink), cx);
+            theme::set_system_accent(Some(green_accent), cx);
+        });
+        cx.simulate_keystrokes("secondary-,");
+        click("tint-system", cx);
+        editor.update(cx, |_, cx| {
+            assert_eq!(theme::tint_choice(cx), TintChoice::System);
+            assert_eq!(theme::palette(cx).tint, Tint::Sage);
+        });
+        let saved = PreferencesFile::at(&preferences_path).load();
+        assert_eq!(saved.tint, TintChoice::System);
     }
 
     #[gpui::test]
@@ -835,7 +895,7 @@ mod tests {
         editor.update(cx, |editor, cx| {
             assert_eq!(WindowButtonsSide::current(cx), WindowButtonsSide::Left);
             editor.use_preferences_file(PreferencesFile::at(&preferences_path));
-            editor.select_tint(Tint::Lilac, cx);
+            editor.select_tint(TintChoice::Chosen(Tint::Lilac), cx);
             editor.select_window_buttons_side(WindowButtonsSide::System, cx);
             assert_eq!(WindowButtonsSide::current(cx), WindowButtonsSide::System);
             assert!(editor.settings_panel.is_some());
@@ -843,7 +903,7 @@ mod tests {
         let saved = PreferencesFile::at(&preferences_path).load();
         assert_eq!(saved.window_buttons_side, WindowButtonsSide::System);
         // Choosing a side keeps the tint chosen before.
-        assert_eq!(saved.tint, Tint::Lilac);
+        assert_eq!(saved.tint, TintChoice::Chosen(Tint::Lilac));
     }
 
     #[gpui::test]

@@ -73,9 +73,11 @@ gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "ba63a022
 # Haptic feedback on the trackpad (`src/haptics.rs`) and the system's
 # "Swipe between pages" setting (`editor::navigation_gestures`), ADR 0034,
 # approved on 2026-11-30. GPUI already depends on this crate, same version: only its
-# small haptic part is compiled in addition. Zlib OR Apache-2.0 OR MIT.
+# small haptic part is compiled in addition. Its colour part reads the
+# system's accent colour (`src/system_accent.rs`, ADR 0046, approved on
+# 2026-12-05). Zlib OR Apache-2.0 OR MIT.
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSEvent", "NSHapticFeedback"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSColor", "NSColorSpace", "NSEvent", "NSHapticFeedback", "objc2-core-foundation"] }
 # `renamex_np`, which swaps the installed app and its update in one step
 # (`src/updates/install.rs`, approved on 2026-12-03). Already built for
 # GPUI. MIT OR Apache-2.0.

@@ -18,7 +18,7 @@
 //! The modules, from the bottom up:
 //!
 //! - `colour`: OKLCH to `Hsla`, mixing, contrast;
-//! - `tint` and `appearance`: what the user picks;
+//! - `tint`, `tint_choice` and `appearance`: what the user picks;
 //! - `palette`: the tokens and the rules of each mode;
 //! - `active`: the palette in use, as GPUI global state;
 //! - `paper`: how the materials (the sheet, the Paper) are drawn;
@@ -34,10 +34,12 @@ mod menus;
 mod palette;
 mod paper;
 mod tint;
+mod tint_choice;
 mod whiteboard;
 
 pub use active::{
-    appearance, follow_system_appearance, install, palette, set_appearance, set_tint, tint,
+    appearance, follow_system_appearance, install, palette, set_appearance, set_system_accent,
+    set_tint, system_tint, tint_choice,
 };
 pub use appearance::Appearance;
 pub use blocks::*;
@@ -47,4 +49,5 @@ pub use menus::*;
 pub use palette::Palette;
 pub use paper::*;
 pub use tint::Tint;
+pub use tint_choice::TintChoice;
 pub use whiteboard::*;

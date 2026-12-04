@@ -12,7 +12,9 @@ use std::{
 };
 
 use crate::startup::app_data_folder;
-use crate::theme::{Appearance, Tint};
+#[cfg(test)]
+use crate::theme::Tint;
+use crate::theme::{Appearance, TintChoice};
 use crate::window_frame::WindowButtonsSide;
 
 const PREFERENCES_FILE_NAME: &str = "preferences.txt";
@@ -24,8 +26,8 @@ const AUTOMATIC_UPDATES_NAME: &str = "automatic_updates";
 /// What the user chose for this device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DevicePreferences {
-    /// The app's tint (ADR 0044).
-    pub tint: Tint,
+    /// The app's tint (ADR 0044), or the system's accent (ADR 0046).
+    pub tint: TintChoice,
     /// Light, dark, or as the system shows.
     pub appearance: Appearance,
     /// Where the window buttons go (only used on Linux).
@@ -39,7 +41,7 @@ pub struct DevicePreferences {
 impl Default for DevicePreferences {
     fn default() -> Self {
         Self {
-            tint: Tint::default(),
+            tint: TintChoice::default(),
             appearance: Appearance::default(),
             window_buttons_side: WindowButtonsSide::default(),
             automatic_updates: true,
@@ -58,7 +60,7 @@ impl DevicePreferences {
             };
             match name.trim() {
                 TINT_NAME => {
-                    if let Some(tint) = Tint::from_storage_key(value.trim()) {
+                    if let Some(tint) = TintChoice::from_storage_key(value.trim()) {
                         preferences.tint = tint;
                     }
                 }
@@ -139,7 +141,7 @@ mod tests {
 
     fn sage() -> DevicePreferences {
         DevicePreferences {
-            tint: Tint::Sage,
+            tint: TintChoice::Chosen(Tint::Sage),
             appearance: Appearance::Dark,
             ..DevicePreferences::default()
         }
@@ -155,7 +157,8 @@ mod tests {
 
     #[test]
     fn every_tint_and_appearance_survives_a_save() {
-        for tint in Tint::ALL {
+        let tints = std::iter::once(TintChoice::System).chain(Tint::ALL.map(TintChoice::Chosen));
+        for tint in tints {
             for appearance in Appearance::ALL {
                 let preferences = DevicePreferences {
                     tint,
@@ -171,14 +174,17 @@ mod tests {
     }
 
     #[test]
-    fn a_paper_colour_of_an_earlier_version_falls_back_to_blue() {
+    fn a_paper_colour_of_an_earlier_version_falls_back_to_the_system_tint() {
         // Before ADR 0044, the line was `paper_color`, with other colours.
         for old_text in [
             "paper_color = ice\n",
             "paper_color = sage\n",
             "tint = slate\n",
         ] {
-            assert_eq!(DevicePreferences::from_text(old_text).tint, Tint::Blue);
+            assert_eq!(
+                DevicePreferences::from_text(old_text).tint,
+                TintChoice::System
+            );
         }
     }
 
@@ -210,7 +216,7 @@ mod tests {
     fn every_window_buttons_side_survives_a_save() {
         for window_buttons_side in WindowButtonsSide::ALL {
             let preferences = DevicePreferences {
-                tint: Tint::Lilac,
+                tint: TintChoice::Chosen(Tint::Lilac),
                 window_buttons_side,
                 ..DevicePreferences::default()
             };
@@ -253,6 +259,15 @@ mod tests {
             }
         );
         assert!(!preferences.to_text().contains("update_channel"));
+    }
+
+    #[test]
+    fn the_tint_follows_the_system_by_default() {
+        assert_eq!(DevicePreferences::default().tint, TintChoice::System);
+        assert_eq!(
+            DevicePreferences::from_text("tint = system\n").tint,
+            TintChoice::System
+        );
     }
 
     #[test]

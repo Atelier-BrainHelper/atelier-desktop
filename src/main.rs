@@ -19,6 +19,7 @@
 //! - [`perf`]: timings printed with `--timings`;
 //! - [`fonts`]: the fonts shipped with the app;
 //! - [`haptics`]: the trackpad's haptic feedback;
+//! - [`system_accent`]: the system's accent colour, for the "System" tint;
 //! - [`window_frame`]: the window's shadow, edges and buttons on Linux.
 //!
 //! The editing rules themselves live in `atelier-core` (the core repository,
@@ -43,6 +44,7 @@ mod preferences;
 mod sample;
 mod startup;
 mod stress_databases;
+mod system_accent;
 mod theme;
 mod update_atelier_button;
 mod updates;
@@ -93,12 +95,17 @@ fn main() {
             fonts::load_bundled_fonts(cx);
             // Every window draws its buttons on the side chosen in the
             // settings, the small windows too (see `window_frame`).
-            // And in the tint and appearance chosen there (ADR 0044).
+            // And in the tint and appearance chosen there (ADR 0044, 0046).
             let device_preferences = preferences::PreferencesFile::in_app_data_folder()
                 .map(|preferences_file| preferences_file.load())
                 .unwrap_or_default();
             cx.set_global(device_preferences.window_buttons_side);
-            theme::install(device_preferences.tint, device_preferences.appearance, cx);
+            theme::install(
+                device_preferences.tint,
+                device_preferences.appearance,
+                system_accent::read(),
+                cx,
+            );
             haptics::install_system_haptics(cx);
             // Before any window: Settings reads it (ADR 0038).
             updates::Updater::start(updates::UpdaterSetup::of_running_app(), cx);
@@ -219,6 +226,7 @@ fn open_editor_window_after_update(
                 window_frame::follow_system_button_layout(window);
                 theme::follow_system_appearance(window);
                 cx.new(|cx| {
+                    system_accent::follow(window, cx);
                     let mut editor = Editor::new(workspace, start_page, cx);
                     // Read once, here: only this window says it.
                     if app_log::crashed_last_time() {
