@@ -94,9 +94,9 @@ scripts/run.sh                              # the same, signed on macOS (see bel
 | `--stress-databases [row count]` | A generated workspace to measure databases and images, in memory, nothing saved: a database of 10,000 rows by default, inline databases, a page of photos, a gallery with covers. Prints timings. Its own options are [below](#databases-and-images---stress-databases). |
 | `--timings` | Prints timings in the terminal: time to the first frame, to open a page, to show a key… |
 | `--typing-test` | Types by itself, like a fast typist, then prints how long keys took to handle and to show, and how long saves took. Use it on a throwaway workspace: `--workspace /tmp/try --typing-test`. |
-| `--simulate-update` | Opens the workspace as if Atelier had just been updated, changing nothing: the short "Getting your workspace ready…" screen for 3 seconds, then the editor with the "Atelier was updated" card. Ignored in official builds. |
-| `--simulate-failed-update` | The same, but the short screen ends on the failure screen; "Try again" then succeeds. Ignored in official builds. |
-| `--simulate-newer-workspace` | Shows the screen of a workspace a newer Atelier updated ("Update Atelier", "Restore the backup from before the update…"), changing nothing: "Restore" opens the workspace as it is. Ignored in official builds. |
+| `--simulate-update` | Opens the workspace as if Atelier had just been updated, changing nothing: the short "Getting your workspace ready…" screen for 3 seconds, then the editor with the "Atelier was updated" card. Ignored in official builds and release candidates. |
+| `--simulate-failed-update` | The same, but the short screen ends on the failure screen; "Try again" then succeeds. Ignored in official builds and release candidates. |
+| `--simulate-newer-workspace` | Shows the screen of a workspace a newer Atelier updated ("Update Atelier", "Restore the backup from before the update…"), changing nothing: "Restore" opens the workspace as it is. Ignored in official builds and release candidates. |
 | `--scroll-test` | Scrolls the open page by itself, then prints how regular the frames were. Pairs with `--bench`. |
 
 Options combine, for example:
@@ -215,14 +215,20 @@ On Linux it runs the app without signing.
 
 Without `--workspace`, the app uses the first workspace of its data folder:
 
-| System | Official build (a release) | Every other build (`cargo run`, `scripts/run.sh`, tests) |
+| System | Official build (a release) or local release candidate | Development build (`cargo run`, `scripts/run.sh`, tests) |
 |---|---|---|
 | macOS | `~/Library/Application Support/Atelier/workspaces/<id>/` | `~/Library/Application Support/Atelier Dev/workspaces/<id>/` |
 | Linux | `$XDG_DATA_HOME/atelier/workspaces/<id>/`, usually `~/.local/share/atelier/workspaces/<id>/` | the same, in `atelier-dev` |
 
 Only the release workflow makes official builds (it sets
-`ATELIER_OFFICIAL_BUILD` at compile time), so nothing built from this
-folder touches the notes of the installed app. To try a build on real
+`ATELIER_OFFICIAL_BUILD` at compile time), and only
+`scripts/install-candidate.sh` makes release candidates (it sets
+`ATELIER_CANDIDATE_VERSION`), so nothing else built from this folder
+touches the notes of the installed app (`src/build_kind.rs`, ADRs 0039
+and 0043). A release candidate **is** the installed app: it uses your
+real workspace, and if it changes a saved format, its first launch
+updates the workspace (after a backup), so the previous official app can
+then only read it or offer to update. To try a development build on real
 notes, copy the workspace folder and open the copy with `--workspace`;
 the key is found in the keychain, which both share.
 
@@ -274,7 +280,8 @@ ATELIER_PHOTOS=~/Pictures/Trip cargo test --release -- --ignored gallery_of_real
 |---|---|
 | `scripts/bundle-macos.sh [label]` | Builds `Atelier.app`, signed, inside a `.dmg`, in `target/bundle/`. Signed with `ATELIER_SIGNING_IDENTITY` when set, ad hoc otherwise. |
 | `scripts/bundle-linux.sh [label]` | Builds an AppImage in `target/bundle/` (needs `appimagetool`). |
-| `scripts/release.sh [--dry-run] [--clean] <version>` | Cuts a release: checks the three repositories, merges `proto` into `main`, tags `v<version>` and pushes; the tag starts the GitHub workflow that publishes the DMG and the AppImage. `--dry-run` checks everything and changes nothing. |
+| `scripts/release.sh [--dry-run] [--clean] <version>` | Cuts an official release, a plain `X.Y.Z` equal to `Cargo.toml`'s version: checks the three repositories, merges `proto` into `main`, tags `v<version>` and pushes; the tag starts the GitHub workflow that publishes the DMG, the AppImage and the update feed. `--dry-run` checks everything and changes nothing. |
+| `scripts/install-candidate.sh [--dry-run] <X.Y.Z-rc.N> [--app <Atelier.app> \| --appimage <file>]` | Builds a release candidate from committed code (`Cargo.toml` must say `X.Y.Z`), signs it ad hoc like the release workflow, and installs it in place of `/Applications/Atelier.app` (or the given app or AppImage), the old one going to the Bin. Nothing is tagged or published; the candidate updates itself to the official `X.Y.Z` when it comes out (ADR 0043). The first launch asks once for the Mac's password: "Always Allow". |
 | `scripts/generate_icon_keywords.py <downloads folder>` | Rebuilds the search keywords of the icon picker (`assets/search/*.tsv`) from downloaded emoji and icon data (see the script's header). |
 
 Both bundle scripts take the app's icon from `assets/app-icon/icon-1024.png`

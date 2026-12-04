@@ -24,8 +24,8 @@
 #
 #   scripts/bundle-linux.sh [label]
 #
-# `label` only names the file (default: the version in Cargo.toml), for
-# example `0.0.1-alpha`.
+# `label` only names the file (default: the app's version: Cargo.toml's, or
+# `ATELIER_CANDIDATE_VERSION` for a local release candidate, ADR 0043).
 
 # -e: stop on the first failing command. -u: error on undefined variables.
 # -o pipefail: a pipeline fails if any command in it fails.
@@ -49,6 +49,7 @@ fi
 
 # The first `version = "…"` line of Cargo.toml is the package's version.
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+version="${ATELIER_CANDIDATE_VERSION:-${version}}"
 label="${1:-${version}}"
 arch="$(uname -m)" # x86_64 or aarch64
 
