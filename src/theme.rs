@@ -861,6 +861,11 @@ pub const WINDOW_SHADOW_SIZE: f32 = 12.;
 pub const WINDOW_CORNER_RADIUS: f32 = 10.;
 /// Diameter of the minimize, maximize and close buttons (Linux).
 pub const WINDOW_BUTTON_SIZE: f32 = 24.;
+/// Width and height of the symbol inside a window button (Linux): the
+/// minimize dash, the maximize square, the close cross.
+pub const WINDOW_BUTTON_SYMBOL_SIZE: f32 = 9.;
+/// Thickness of the lines that draw the window buttons' symbols (Linux).
+pub const WINDOW_BUTTON_SYMBOL_STROKE: f32 = 1.5;
 /// Width of the left gutter holding bullets, numbers and checkboxes.
 pub const MARKER_WIDTH: f32 = 26.;
 /// Size of a toggle heading's chevron icon. The drawn chevron is half its
