@@ -22,13 +22,24 @@
 //!   mouse events: the drop place needs the rows' positions, recorded while
 //!   they are drawn, and the UI tests can drive it.
 //!
+//! - **Ranges with Shift**: the table remembers the last row whose box or
+//!   checkbox was clicked. Shift+click on a box selects every shown row
+//!   from that one to the clicked one (the others stay selected). While
+//!   Shift is held, the pointer over a box shows that range, lightly,
+//!   without selecting it. Shift+click on a checkbox cell gives the same
+//!   value (the clicked box's opposite) to the range since the last click
+//!   and to the selected rows, as one undo step.
+//!
 //! Selected and dragged rows always belong to one database: selecting a row
 //! of another table clears the selection first.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::rc::Rc;
 
-use atelier_core::{DataSource, DatabaseError, DocumentId, EditKind, ViewsOwner};
+use atelier_core::{
+    DataSource, DatabaseError, DocumentId, EditKind, PropertyId, PropertyValue, ViewsOwner,
+};
 use gpui::{AnyElement, Bounds, Context, MouseDownEvent, Pixels, Point, px};
 
 use super::drag_label::drag_label;
@@ -96,8 +107,147 @@ impl Editor {
         self.selected_rows.contains(&row)
     }
 
-    /// The box left of a row: selects it, or unselects it.
-    pub(super) fn toggle_row_selection(&mut self, row: DocumentId, cx: &mut Context<Self>) {
+    /// The box left of a row: selects it, or unselects it. With Shift
+    /// (`extend`), selects every shown row from the last clicked one to
+    /// this one instead.
+    pub(super) fn click_row_box(
+        &mut self,
+        owner: ViewsOwner,
+        row: DocumentId,
+        extend: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let range = if extend {
+            self.rows_since_last_click(owner, row)
+        } else {
+            None
+        };
+        match range {
+            Some(range) => {
+                self.close_fields(cx);
+                for range_row in range {
+                    if !self.selected_rows.contains(&range_row) {
+                        self.selected_rows.push(range_row);
+                    }
+                }
+                cx.notify();
+            }
+            None => self.toggle_row_selection(row, cx),
+        }
+        self.last_clicked_row = Some((owner, row));
+        self.refresh_row_range_preview(cx);
+    }
+
+    /// A click on a checkbox cell: ticks or unticks it. With Shift
+    /// (`extend`) in a table (`owner`), gives the same value to every shown
+    /// row from the last clicked one, and to the selected rows of this
+    /// table, as one undo step.
+    pub(super) fn click_checkbox_cell(
+        &mut self,
+        owner: Option<ViewsOwner>,
+        row: DocumentId,
+        property: PropertyId,
+        extend: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let is_checked = self
+            .workspace
+            .property_values(row)
+            .and_then(|values| values.entry(property))
+            .is_some_and(|entry| entry.value == PropertyValue::Checkbox(true));
+        let mut ticked_rows = vec![row];
+        if let Some(owner) = owner {
+            if extend {
+                if let Some(range) = self.rows_since_last_click(owner, row) {
+                    ticked_rows = range;
+                }
+                for selected in self.selected_rows_in(owner.database()) {
+                    if !ticked_rows.contains(&selected) {
+                        ticked_rows.push(selected);
+                    }
+                }
+            }
+            self.last_clicked_row = Some((owner, row));
+        }
+        self.start_undo_step(EditKind::Other);
+        for ticked_row in ticked_rows {
+            if let Err(error) = self.workspace.set_property_value(
+                ticked_row,
+                property,
+                PropertyValue::Checkbox(!is_checked),
+            ) {
+                self.show_notice(error.to_string());
+                break;
+            }
+        }
+        self.refresh_row_range_preview(cx);
+        cx.notify();
+    }
+
+    /// The shown rows of a table from the last clicked one to `row`, both
+    /// included, in the order shown. `None` when no row of this table was
+    /// clicked, or when it isn't shown any more.
+    fn rows_since_last_click(&self, owner: ViewsOwner, row: DocumentId) -> Option<Vec<DocumentId>> {
+        let (clicked_owner, clicked_row) = self.last_clicked_row?;
+        if clicked_owner != owner {
+            return None;
+        }
+        let shown_rows = self.shown_rows(owner);
+        let from = shown_rows.iter().position(|&each| each == clicked_row)?;
+        let to = shown_rows.iter().position(|&each| each == row)?;
+        Some(shown_rows[from.min(to)..=from.max(to)].to_vec())
+    }
+
+    /// Shift was pressed or released (or the mouse moved, telling whether
+    /// it is held).
+    pub(super) fn set_shift_held(&mut self, shift_held: bool, cx: &mut Context<Self>) {
+        if self.shift_held != shift_held {
+            self.shift_held = shift_held;
+            self.refresh_row_range_preview(cx);
+        }
+    }
+
+    /// The pointer came on a row's box, or left it.
+    pub(super) fn hover_row_box(
+        &mut self,
+        owner: ViewsOwner,
+        row: DocumentId,
+        hovered: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if hovered {
+            self.hovered_row_box = Some((owner, row));
+        } else if self.hovered_row_box == Some((owner, row)) {
+            self.hovered_row_box = None;
+        }
+        self.refresh_row_range_preview(cx);
+    }
+
+    /// Works out the rows a Shift+click on the hovered box would select:
+    /// none unless Shift is held over a box of the table last clicked.
+    fn refresh_row_range_preview(&mut self, cx: &mut Context<Self>) {
+        let preview: HashSet<DocumentId> = match self.hovered_row_box {
+            Some((owner, row)) if self.shift_held => self
+                .rows_since_last_click(owner, row)
+                .unwrap_or_default()
+                .into_iter()
+                .collect(),
+            _ => HashSet::new(),
+        };
+        if preview != self.row_range_preview {
+            self.row_range_preview = preview;
+            cx.notify();
+        }
+    }
+
+    /// Whether a Shift+click would select this row (see
+    /// `refresh_row_range_preview`).
+    pub(super) fn is_row_previewed(&self, row: DocumentId) -> bool {
+        self.row_range_preview.contains(&row)
+    }
+
+    /// Selects a row, or unselects it.
+    fn toggle_row_selection(&mut self, row: DocumentId, cx: &mut Context<Self>) {
         self.close_fields(cx);
         // One table at a time: a row of another table starts a new
         // selection.
@@ -141,6 +291,8 @@ impl Editor {
             return false;
         }
         self.selected_rows.clear();
+        self.last_clicked_row = None;
+        self.refresh_row_range_preview(cx);
         cx.notify();
         true
     }
@@ -700,6 +852,159 @@ mod tests {
                 "the line is drawn above the second shown row"
             );
         });
+    }
+
+    /// Shift-clicks the middle of the element tagged `selector`.
+    fn shift_click(selector: &'static str, cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is drawn"));
+        cx.simulate_click(bounds.center(), Modifiers::shift());
+        cx.run_until_parked();
+    }
+
+    fn selected(editor: &gpui::Entity<Editor>, cx: &mut VisualTestContext) -> Vec<DocumentId> {
+        editor.read_with(cx, |editor, _| editor.selected_rows_in_order())
+    }
+
+    #[gpui::test]
+    fn a_shift_click_on_a_box_selects_every_row_since_the_last_click(cx: &mut TestAppContext) {
+        let (workspace, books, rows) = books();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        click("row-box-0", cx);
+        shift_click("row-box-2", cx);
+        assert_eq!(selected(&editor, cx), rows[..3]);
+    }
+
+    #[gpui::test]
+    fn shift_clicks_follow_each_other_from_the_last_one(cx: &mut TestAppContext) {
+        let (workspace, books, rows) = books();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        click("row-box-3", cx);
+        shift_click("row-box-2", cx);
+        shift_click("row-box-0", cx);
+        assert_eq!(selected(&editor, cx), rows);
+    }
+
+    #[gpui::test]
+    fn a_first_shift_click_selects_its_row_only(cx: &mut TestAppContext) {
+        let (workspace, books, rows) = books();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        shift_click("row-box-2", cx);
+        assert_eq!(selected(&editor, cx), [rows[2]]);
+    }
+
+    #[gpui::test]
+    fn holding_shift_over_a_box_previews_the_rows_without_selecting_them(cx: &mut TestAppContext) {
+        let (workspace, books, rows) = books();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        click("row-box-0", cx);
+        let over_box = cx.debug_bounds("row-box-2").unwrap().center();
+        cx.simulate_mouse_move(over_box, None, Modifiers::none());
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, _| assert!(editor.row_range_preview.is_empty()));
+        cx.simulate_modifiers_change(Modifiers::shift());
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, _| {
+            let mut previewed: Vec<DocumentId> = editor.row_range_preview.iter().copied().collect();
+            previewed.sort();
+            let mut expected = rows[..3].to_vec();
+            expected.sort();
+            assert_eq!(previewed, expected);
+        });
+        assert_eq!(selected(&editor, cx), [rows[0]], "nothing is selected yet");
+        cx.simulate_modifiers_change(Modifiers::none());
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, _| assert!(editor.row_range_preview.is_empty()));
+    }
+
+    /// `books` with a "Read" checkbox, its second column.
+    fn books_with_read() -> (
+        Workspace,
+        DocumentId,
+        Vec<DocumentId>,
+        atelier_core::PropertyId,
+    ) {
+        let (mut workspace, books, rows) = books();
+        let read = workspace
+            .add_property(books, "Read", atelier_core::PropertyType::Checkbox)
+            .unwrap();
+        (workspace, books, rows, read)
+    }
+
+    fn ticked(
+        editor: &gpui::Entity<Editor>,
+        rows: &[DocumentId],
+        read: atelier_core::PropertyId,
+        cx: &mut VisualTestContext,
+    ) -> Vec<bool> {
+        editor.read_with(cx, |editor, _| {
+            rows.iter()
+                .map(|&row| {
+                    editor
+                        .workspace
+                        .property_values(row)
+                        .and_then(|values| values.entry(read))
+                        .is_some_and(|entry| {
+                            entry.value == atelier_core::PropertyValue::Checkbox(true)
+                        })
+                })
+                .collect()
+        })
+    }
+
+    #[gpui::test]
+    fn a_shift_click_on_a_checkbox_ticks_every_row_since_the_last_click(cx: &mut TestAppContext) {
+        let (workspace, books, rows, read) = books_with_read();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        // Rows 0, 1, 2 and 3: cells 1, 1001, 2001 and 3001 of the "Read" column.
+        click("cell-1", cx);
+        assert_eq!(
+            ticked(&editor, &rows, read, cx),
+            [true, false, false, false]
+        );
+        shift_click("cell-2001", cx);
+        assert_eq!(ticked(&editor, &rows, read, cx), [true, true, true, false]);
+        // From there, a ticked box unticks its range.
+        shift_click("cell-1001", cx);
+        assert_eq!(
+            ticked(&editor, &rows, read, cx),
+            [true, false, false, false]
+        );
+        cx.simulate_keystrokes("secondary-z");
+        assert_eq!(
+            ticked(&editor, &rows, read, cx),
+            [true, true, true, false],
+            "one undo step"
+        );
+    }
+
+    #[gpui::test]
+    fn a_shift_click_on_a_checkbox_also_ticks_the_selected_rows(cx: &mut TestAppContext) {
+        let (workspace, books, rows, read) = books_with_read();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        click("row-box-3", cx);
+        // A plain click ticks row 0 only, and is the last click.
+        click("cell-1", cx);
+        shift_click("cell-1001", cx);
+        assert_eq!(
+            ticked(&editor, &rows, read, cx),
+            [true, true, false, true],
+            "the range since the last click, and the selected row"
+        );
+    }
+
+    #[gpui::test]
+    fn a_plain_click_on_a_checkbox_ticks_its_row_only(cx: &mut TestAppContext) {
+        let (workspace, books, rows, read) = books_with_read();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        click("row-box-3", cx);
+        click("cell-1", cx);
+        assert_eq!(
+            ticked(&editor, &rows, read, cx),
+            [true, false, false, false]
+        );
     }
 
     #[gpui::test]

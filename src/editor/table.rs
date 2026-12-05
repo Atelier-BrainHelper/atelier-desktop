@@ -29,8 +29,8 @@ use atelier_core::{
     PropertyValue, SelectOptionId, View, ViewId, ViewLayout, ViewsOwner,
 };
 use gpui::{
-    Anchor, AnyElement, Context, CursorStyle, Div, FontWeight, MouseButton, MouseDownEvent, Pixels,
-    SharedString, anchored, canvas, deferred, div, prelude::*, px, svg,
+    Anchor, AnyElement, ClickEvent, Context, CursorStyle, Div, FontWeight, MouseButton,
+    MouseDownEvent, Pixels, SharedString, anchored, canvas, deferred, div, prelude::*, px, svg,
 };
 
 use super::icon_picker::chosen_icon;
@@ -43,6 +43,19 @@ pub(super) const ROW_HEIGHT: f32 = 34.;
 /// Width of the gutter left of each row, holding its drag handle and its
 /// selection box.
 pub(super) const GUTTER_WIDTH: f32 = 48.;
+
+/// Where a cell is drawn: what `render_cell` needs besides its property
+/// and value.
+#[derive(Clone, Copy)]
+struct CellPlace {
+    /// Its element id (`row × MAX_COLUMNS + column` in a table).
+    number: usize,
+    /// The table's views; `None` on the row's own page, where a cell has
+    /// no table (no Shift ranges).
+    owner: Option<ViewsOwner>,
+    /// The row the cell belongs to.
+    row: DocumentId,
+}
 
 /// Side of the selection box left of a row, and of the header's.
 const ROW_BOX_SIZE: f32 = 16.;
@@ -307,29 +320,6 @@ impl Editor {
                 self.show_notice(error.to_string());
             }
         }
-    }
-
-    /// Ticks or unticks a checkbox cell.
-    fn toggle_checkbox_cell(
-        &mut self,
-        row_id: DocumentId,
-        property: &Property,
-        cx: &mut Context<Self>,
-    ) {
-        let is_checked = self
-            .workspace
-            .property_values(row_id)
-            .and_then(|values| values.entry(property.id))
-            .is_some_and(|entry| entry.value == PropertyValue::Checkbox(true));
-        self.start_undo_step(EditKind::Other);
-        if let Err(error) = self.workspace.set_property_value(
-            row_id,
-            property.id,
-            PropertyValue::Checkbox(!is_checked),
-        ) {
-            self.show_notice(error.to_string());
-        }
-        cx.notify();
     }
 
     // --- Drawing --------------------------------------------------------------
@@ -715,12 +705,19 @@ impl Editor {
                         )
                     },
                 );
-                self.render_cell(cell, cell_number, row_id, property, value, cx)
+                let place = CellPlace {
+                    number: cell_number,
+                    owner: Some(owner),
+                    row: row_id,
+                };
+                self.render_cell(cell, place, property, value, cx)
             })
             .collect();
 
         let is_selected = self.is_row_selected(row_id);
         let any_selected = !self.selected_rows.is_empty();
+        // Shift held over a box: the rows a click would add, lightly.
+        let is_previewed = !is_selected && self.is_row_previewed(row_id);
         // A read-only workspace keeps its order: no handle to drag the rows.
         // A sorted view has one: moving a row removes the sort.
         let handle_slot = div().w(px(18.)).h(px(24.)).flex_none();
@@ -765,16 +762,26 @@ impl Editor {
             .items_center()
             .justify_center()
             .cursor(CursorStyle::PointingHand)
-            .when(!is_selected && !any_selected, |selection_box| {
-                selection_box
-                    .opacity(0.)
-                    .group_hover("table-row", |style| style.opacity(1.))
-            })
-            .child(checkbox(is_selected, cx))
+            .when(
+                !is_selected && !any_selected && !is_previewed,
+                |selection_box| {
+                    selection_box
+                        .opacity(0.)
+                        .group_hover("table-row", |style| style.opacity(1.))
+                },
+            )
+            .child(
+                div()
+                    .when(is_previewed, |preview| preview.opacity(0.5))
+                    .child(checkbox(is_selected || is_previewed, cx)),
+            )
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |editor, _, window, cx| {
+            .on_hover(cx.listener(move |editor, hovered: &bool, _, cx| {
+                editor.hover_row_box(owner, row_id, *hovered, cx);
+            }))
+            .on_click(cx.listener(move |editor, click: &ClickEvent, window, cx| {
                 window.focus(&editor.focus_handle, cx);
-                editor.toggle_row_selection(row_id, cx);
+                editor.click_row_box(owner, row_id, click.modifiers().shift, cx);
             }));
 
         // The line showing where dragged rows would land: above this row,
@@ -822,6 +829,9 @@ impl Editor {
                     .when(is_selected, |cells| {
                         cells.bg(theme::palette(cx).accent_wash())
                     })
+                    .when(is_previewed, |cells| {
+                        cells.bg(theme::palette(cx).accent_preview_wash())
+                    })
                     .children(cells)
                     .child(div().w(px(ADD_COLUMN_WIDTH)).flex_none()),
             )
@@ -845,12 +855,16 @@ impl Editor {
     fn render_cell(
         &self,
         cell: Div,
-        cell_number: usize,
-        row_id: DocumentId,
+        place: CellPlace,
         property: &Property,
         value: Option<&PropertyValue>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let CellPlace {
+            number: cell_number,
+            owner,
+            row: row_id,
+        } = place;
         let property_id = property.id;
         let is_edited = self.is_editing(row_id, property_id);
         if is_edited && (property.is_edited_as_text() || property.kind == PropertyType::Title) {
@@ -890,17 +904,17 @@ impl Editor {
             }
             (PropertyType::Checkbox, value) => {
                 let is_checked = value == Some(&PropertyValue::Checkbox(true));
-                let checkbox_property = property.clone();
                 return cell
                     .cursor(CursorStyle::PointingHand)
                     .child(checkbox(is_checked, cx))
-                    .on_click(cx.listener(move |editor, _, window, cx| {
+                    .on_click(cx.listener(move |editor, click: &ClickEvent, window, cx| {
                         if editor.press_became_row_drag() {
                             return;
                         }
                         window.focus(&editor.focus_handle, cx);
                         editor.close_fields(cx);
-                        editor.toggle_checkbox_cell(row_id, &checkbox_property, cx);
+                        let extend = click.modifiers().shift;
+                        editor.click_checkbox_cell(owner, row_id, property_id, extend, cx);
                     }))
                     .into_any_element();
             }
@@ -1038,8 +1052,11 @@ impl Editor {
                     )
                     .child(self.render_cell(
                         value_area,
-                        PAGE_PROPERTY_IDS + column_index,
-                        row_id,
+                        CellPlace {
+                            number: PAGE_PROPERTY_IDS + column_index,
+                            owner: None,
+                            row: row_id,
+                        },
                         property,
                         value,
                         cx,

@@ -38,6 +38,12 @@ impl Palette {
         self.accent.opacity(0.1)
     }
 
+    /// Rows a Shift+click would select, while Shift is held over a row's
+    /// box: half as strong as selected rows.
+    pub fn accent_preview_wash(&self) -> Hsla {
+        self.accent.opacity(0.05)
+    }
+
     /// What a dragged page or block would go inside.
     pub fn drop_target(&self) -> Hsla {
         self.accent.opacity(0.18)

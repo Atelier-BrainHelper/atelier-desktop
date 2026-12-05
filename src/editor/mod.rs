@@ -159,10 +159,11 @@ use atelier_core::{
 use gpui::{
     Action, AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler,
     EntityInputHandler, FocusHandle, Focusable, Font, FontStyle, FontWeight, Hsla, ListAlignment,
-    ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection,
-    Pixels, Point, ScrollEvent, ScrollHandle, SharedString, StrikethroughStyle, StyledText, Task,
-    TextLayout, TextRun, UTF16Selection, UnderlineStyle, Window, actions, anchored, canvas,
-    deferred, div, fill, font, list, point, prelude::*, px, size, svg,
+    ListState, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    NavigationDirection, Pixels, Point, ScrollEvent, ScrollHandle, SharedString,
+    StrikethroughStyle, StyledText, Task, TextLayout, TextRun, UTF16Selection, UnderlineStyle,
+    Window, actions, anchored, canvas, deferred, div, fill, font, list, point, prelude::*, px,
+    size, svg,
 };
 
 use crate::navigation::NavigationHistory;
@@ -619,6 +620,16 @@ pub struct Editor {
     /// The rows selected with their box, in the order they were picked
     /// (see the `row_selection` module). Cleared when another page opens.
     selected_rows: Vec<DocumentId>,
+    /// The last row whose box or checkbox was clicked, and its table:
+    /// where a Shift+click's range starts (see `row_selection`).
+    last_clicked_row: Option<(ViewsOwner, DocumentId)>,
+    /// The row box under the pointer, and its table.
+    hovered_row_box: Option<(ViewsOwner, DocumentId)>,
+    /// Whether Shift is held, as the last key or mouse event said.
+    shift_held: bool,
+    /// The rows a Shift+click on the hovered box would select, shown
+    /// lightly while Shift is held.
+    row_range_preview: HashSet<DocumentId>,
     /// Rows being dragged by their handle.
     row_drag: Option<row_selection::RowDrag>,
     /// A board's card being dragged.
@@ -878,6 +889,10 @@ impl Editor {
             table_scroll_x: HashMap::new(),
             shown_views: HashMap::new(),
             selected_rows: Vec::new(),
+            last_clicked_row: None,
+            hovered_row_box: None,
+            shift_held: false,
+            row_range_preview: HashSet::new(),
             row_drag: None,
             card_drag: None,
             board_bounds: Rc::default(),
@@ -2224,6 +2239,9 @@ impl Editor {
         self.is_selecting = false;
         self.table_scroll_x.clear();
         self.selected_rows.clear();
+        self.last_clicked_row = None;
+        self.hovered_row_box = None;
+        self.row_range_preview.clear();
         self.row_drag = None;
         self.card_drag = None;
         let title_end = self.page().title().len();
@@ -2477,6 +2495,7 @@ impl Editor {
     /// extends the selection (text inside the block where the drag started,
     /// whole blocks beyond it).
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.set_shift_held(event.modifiers.shift, cx);
         if self.sidebar_motion.pointer_moved(
             f32::from(event.position.x),
             event.pressed_button.is_some(),
@@ -4519,6 +4538,9 @@ impl Render for Editor {
                 },
             ))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_modifiers_changed(cx.listener(|editor, event: &ModifiersChangedEvent, _, cx| {
+                editor.set_shift_held(event.modifiers.shift, cx);
+            }))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .child(material::app_background(if showing_whiteboard {
