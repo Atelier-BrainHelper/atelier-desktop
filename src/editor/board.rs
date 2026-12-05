@@ -100,7 +100,8 @@ impl Editor {
 
     /// How many cards a board's column shows, before its "Load more".
     fn board_column_limit(&self, owner: ViewsOwner, option: Option<SelectOptionId>) -> usize {
-        self.board_card_limits
+        self.pane
+            .board_card_limits
             .get(&(owner, option))
             .copied()
             .unwrap_or(BOARD_CARDS_PER_LOAD)
@@ -115,7 +116,8 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         let limit = self.board_column_limit(owner, option);
-        self.board_card_limits
+        self.pane
+            .board_card_limits
             .insert((owner, option), limit + BOARD_CARDS_PER_LOAD);
         cx.notify();
     }
@@ -234,7 +236,7 @@ impl Editor {
                         cards.push(card_drop_line(cx));
                     }
                     let card_number = column_index * 10_000 + card_index;
-                    let board_bounds = self.board_bounds.clone();
+                    let board_bounds = self.pane.board_bounds.clone();
                     cards.push(
                         self.render_row_card(
                             owner,
@@ -295,7 +297,7 @@ impl Editor {
                         .into_any_element(),
                     );
                 }
-                let column_bounds = self.board_bounds.clone();
+                let column_bounds = self.pane.board_bounds.clone();
                 let new_card = new_page_card(("board-new-card", column_index), cx)
                     .debug_selector(move || format!("board-new-card-{column_index}"))
                     .w_full()

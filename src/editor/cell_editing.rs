@@ -193,6 +193,7 @@ impl Editor {
             return Some(workspace_name_field);
         }
         if let Some(title_field) = self
+            .pane
             .whiteboard
             .as_mut()
             .and_then(|view| view.title_field.as_mut())

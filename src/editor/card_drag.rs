@@ -101,10 +101,10 @@ impl Editor {
     /// for the value, so releasing it won't open the card's page. Returns
     /// `false` when the press became a drag (the card moves instead).
     pub(super) fn take_card_press_for_value(&mut self) -> bool {
-        if self.card_drag.as_ref().is_some_and(|drag| drag.moved) {
+        if self.pane.card_drag.as_ref().is_some_and(|drag| drag.moved) {
             return false;
         }
-        self.card_drag = None;
+        self.pane.card_drag = None;
         true
     }
 
@@ -124,7 +124,7 @@ impl Editor {
             return;
         };
         self.close_fields(cx);
-        self.card_drag = Some(CardDrag {
+        self.pane.card_drag = Some(CardDrag {
             owner,
             view,
             row,
@@ -144,12 +144,16 @@ impl Editor {
         if self.is_read_only() {
             return;
         }
-        let Some((database, row)) = self.card_drag.as_ref().map(|drag| (drag.owner, drag.row))
+        let Some((database, row)) = self
+            .pane
+            .card_drag
+            .as_ref()
+            .map(|drag| (drag.owner, drag.row))
         else {
             return;
         };
         let target = self.card_target_at(database, row, position);
-        let Some(drag) = &mut self.card_drag else {
+        let Some(drag) = &mut self.pane.card_drag else {
             return;
         };
         drag.position = position;
@@ -169,7 +173,7 @@ impl Editor {
     /// moves the card where the line was, as one undo step. Returns `false`
     /// when no card was pressed.
     pub(super) fn finish_card_drag(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(drag) = self.card_drag.take() else {
+        let Some(drag) = self.pane.card_drag.take() else {
             return false;
         };
         cx.notify();
@@ -196,7 +200,7 @@ impl Editor {
     /// Escape during a drag: the card stays where it is. Returns `false`
     /// when no card was being dragged.
     pub(super) fn cancel_card_drag(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(drag) = self.card_drag.take() else {
+        let Some(drag) = self.pane.card_drag.take() else {
             return false;
         };
         cx.notify();
@@ -213,7 +217,7 @@ impl Editor {
         position: Point<Pixels>,
     ) -> Option<CardTarget> {
         let database = owner.database();
-        let bounds = self.board_bounds.borrow();
+        let bounds = self.pane.board_bounds.borrow();
         let distance_to = |column_bounds: &Bounds<Pixels>| {
             if position.x < column_bounds.left() {
                 column_bounds.left() - position.x
@@ -251,7 +255,8 @@ impl Editor {
 
     /// Whether this card is being dragged (it fades).
     pub(super) fn is_card_dragged(&self, row: DocumentId) -> bool {
-        self.card_drag
+        self.pane
+            .card_drag
             .as_ref()
             .is_some_and(|drag| drag.moved && drag.row == row)
     }
@@ -259,7 +264,8 @@ impl Editor {
     /// Where the dragged card would land on a database's board, while one
     /// of its cards is dragged.
     pub(super) fn card_drop_target(&self, owner: ViewsOwner) -> Option<CardTarget> {
-        self.card_drag
+        self.pane
+            .card_drag
             .as_ref()
             .filter(|drag| drag.moved && drag.owner == owner)?
             .target
@@ -267,7 +273,7 @@ impl Editor {
 
     /// The dragged card's title, following the pointer.
     pub(super) fn render_card_drag_label(&self, cx: &gpui::App) -> Option<AnyElement> {
-        let drag = self.card_drag.as_ref().filter(|drag| drag.moved)?;
+        let drag = self.pane.card_drag.as_ref().filter(|drag| drag.moved)?;
         let info = self.workspace.info(drag.row);
         let label = displayed_title(info.map_or("", |info| info.title.as_str())).to_string();
         Some(drag_label(None, label, drag.position, cx))

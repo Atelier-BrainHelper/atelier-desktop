@@ -46,7 +46,7 @@ impl Editor {
     /// The active row's page, for Cmd+C, Cmd+V and Cmd+D: only while the
     /// mouse is over the sidebar and no block of the page is selected.
     fn sidebar_shortcut_target(&self) -> Option<DocumentId> {
-        let applies = self.block_selection.is_none() && self.sidebar_motion.pointer_is_over();
+        let applies = self.pane.block_selection.is_none() && self.sidebar_motion.pointer_is_over();
         self.sidebar_keyboard_target().filter(|_| applies)
     }
 
@@ -264,7 +264,7 @@ impl Editor {
         change: impl FnOnce(&mut Workspace) -> Output,
         cx: &mut Context<Self>,
     ) -> Output {
-        let caret_block = self.page().blocks[self.caret.block].id;
+        let caret_block = self.page().blocks[self.pane.caret.block].id;
         let block_ids = |editor: &Self| -> Vec<_> {
             editor.page().blocks.iter().map(|block| block.id).collect()
         };
@@ -275,8 +275,8 @@ impl Editor {
         if blocks_after != blocks_before {
             let keyboard_page = self.sidebar_keyboard_page;
             let caret = match blocks_after.iter().position(|&id| id == caret_block) {
-                Some(block_index) => Caret::new(block_index, self.caret.offset),
-                None => Caret::new(self.caret.block.min(blocks_after.len() - 1), 0),
+                Some(block_index) => Caret::new(block_index, self.pane.caret.offset),
+                None => Caret::new(self.pane.caret.block.min(blocks_after.len() - 1), 0),
             };
             self.set_caret(caret, cx);
             self.sidebar_keyboard_page = keyboard_page;
@@ -533,7 +533,7 @@ mod tests {
         });
         cx.simulate_keystrokes("secondary-d");
         editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.caret, Caret::new(3, 3));
+            assert_eq!(editor.pane.caret, Caret::new(3, 3));
             assert_eq!(editor.page().blocks[3].text, "after");
         });
     }

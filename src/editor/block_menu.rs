@@ -449,8 +449,8 @@ impl Editor {
             None
         } else {
             let typing_place = TextPlace {
-                caret: self.caret,
-                selection_anchor: self.selection_anchor,
+                caret: self.pane.caret,
+                selection_anchor: self.pane.selection_anchor,
             };
             // The title can't be selected: nothing happens there.
             self.select_caret_block(cx);
@@ -467,7 +467,7 @@ impl Editor {
     /// last frame: in the margin left of the block, level with its first
     /// line. `None` when the block isn't drawn.
     pub(super) fn block_handle_center(&self, block_index: usize) -> Option<Point<Pixels>> {
-        let row = self.block_list.bounds_for_item(block_index)?;
+        let row = self.pane.block_list.bounds_for_item(block_index)?;
         let block = self.page().blocks.get(block_index)?;
         let column_width = px(theme::PAGE_WIDTH).min(row.size.width);
         let column_left = row.left() + (row.size.width - column_width) / 2.;
@@ -584,7 +584,7 @@ impl Editor {
             return;
         }
         self.set_caret(place.caret, cx);
-        self.selection_anchor = place.selection_anchor;
+        self.pane.selection_anchor = place.selection_anchor;
     }
 
     /// The search changed: the highlight goes back to the first line.
@@ -830,7 +830,7 @@ impl Editor {
         let window_width = window.viewport_size().width;
         let block_bottom = self
             .selected_group()
-            .and_then(|group| self.block_list.bounds_for_item(group.end - 1))
+            .and_then(|group| self.pane.block_list.bounds_for_item(group.end - 1))
             .map(|bounds| bounds.bottom());
         let anchor = self.resolved_block_menu_anchor(menu.anchor);
         let origin = block_menu_origin(anchor, block_bottom, window_width);
@@ -1330,7 +1330,7 @@ mod tests {
         assert!(child_is_in_the_trash(&editor, child, cx));
         editor.read_with(cx, |editor, _| {
             assert_eq!(
-                editor.caret,
+                editor.pane.caret,
                 Caret::new(1, "text".len()),
                 "at the end of the text above"
             );
@@ -1368,7 +1368,7 @@ mod tests {
     #[gpui::test]
     fn collapse_to_page_opens_a_new_page_holding_the_blocks(cx: &mut TestAppContext) {
         let (editor, cx) = open_editor(cx, PAGE, Caret::new(3, 0));
-        let page_id = editor.read_with(cx, |editor, _| editor.shown_page);
+        let page_id = editor.read_with(cx, |editor, _| editor.pane.shown_page);
         cx.simulate_keystrokes("shift-down");
         let in_c = point_in_block(&editor, 4, 0., cx);
         cx.simulate_mouse_down(in_c, MouseButton::Right, Modifiers::none());
@@ -1376,13 +1376,17 @@ mod tests {
         click("block-menu-collapse-to-page", cx);
 
         let new_page = editor.read_with(cx, |editor, _| {
-            assert_ne!(editor.shown_page, page_id, "the new page opens");
-            assert_eq!(editor.caret, Caret::new(0, 0), "ready for its title");
+            assert_ne!(editor.pane.shown_page, page_id, "the new page opens");
+            assert_eq!(editor.pane.caret, Caret::new(0, 0), "ready for its title");
             assert_eq!(
-                editor.workspace.info(editor.shown_page).unwrap().parent,
+                editor
+                    .workspace
+                    .info(editor.pane.shown_page)
+                    .unwrap()
+                    .parent,
                 Some(page_id)
             );
-            editor.shown_page
+            editor.pane.shown_page
         });
         assert_eq!(texts(&editor, cx), ["", "b", "c"]);
         editor.read_with(cx, |editor, _| {
@@ -1395,12 +1399,12 @@ mod tests {
     #[gpui::test]
     fn one_undo_puts_back_the_collapsed_blocks(cx: &mut TestAppContext) {
         let (editor, cx) = open_editor(cx, PAGE, Caret::new(4, 0));
-        let page_id = editor.read_with(cx, |editor, _| editor.shown_page);
+        let page_id = editor.read_with(cx, |editor, _| editor.pane.shown_page);
         click_handle(&editor, 1, cx);
         click("block-menu-collapse-to-page", cx);
         cx.simulate_keystrokes("secondary-z");
         editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.shown_page, page_id, "back on the page");
+            assert_eq!(editor.pane.shown_page, page_id, "back on the page");
         });
         assert_eq!(texts(&editor, cx), ["T", "a", "a1", "b", "c"]);
     }
@@ -1679,7 +1683,9 @@ mod tests {
         editor: &gpui::Entity<Editor>,
         cx: &mut VisualTestContext,
     ) -> (Caret, usize) {
-        editor.read_with(cx, |editor, _| (editor.caret, editor.selection_anchor))
+        editor.read_with(cx, |editor, _| {
+            (editor.pane.caret, editor.pane.selection_anchor)
+        })
     }
 
     #[gpui::test]
@@ -1701,6 +1707,7 @@ mod tests {
         let menu = cx.debug_bounds("block-menu").expect("the menu is drawn");
         let row = editor.read_with(cx, |editor, _| {
             editor
+                .pane
                 .block_list
                 .bounds_for_item(3)
                 .expect("the row is drawn")
@@ -1729,7 +1736,7 @@ mod tests {
         cx.simulate_keystrokes("escape");
         assert_eq!(menu_state(&editor, cx), None);
         editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.block_selection, None, "back to the text");
+            assert_eq!(editor.pane.block_selection, None, "back to the text");
         });
         assert_eq!(caret_and_anchor(&editor, cx), before);
     }
@@ -1765,7 +1772,7 @@ mod tests {
         let second_kind = turn_into_kinds()[1];
         editor.read_with(cx, |editor, _| {
             assert_eq!(editor.page().blocks[1].kind, second_kind);
-            assert_eq!(editor.block_selection, None);
+            assert_eq!(editor.pane.block_selection, None);
         });
         assert_eq!(menu_state(&editor, cx), None);
         cx.simulate_input("!");
@@ -1830,8 +1837,8 @@ mod tests {
         cx.simulate_keystrokes("secondary-/");
         assert_eq!(menu_state(&editor, cx), None);
         editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.block_selection, None);
-            assert_eq!(editor.caret, Caret::new(0, 1));
+            assert_eq!(editor.pane.block_selection, None);
+            assert_eq!(editor.pane.caret, Caret::new(0, 1));
         });
     }
 }

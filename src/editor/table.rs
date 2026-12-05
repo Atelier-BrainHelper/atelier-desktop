@@ -216,7 +216,7 @@ pub(super) fn find_option(
 impl Editor {
     /// The open database: the open page's id, if that page is a database.
     pub(super) fn open_database_id(&self) -> Option<DocumentId> {
-        let page_id = self.shown_page;
+        let page_id = self.pane.shown_page;
         self.workspace.database(page_id).map(|_| page_id)
     }
 
@@ -249,14 +249,18 @@ impl Editor {
 
     /// How far a database's table is scrolled sideways.
     pub(super) fn table_scroll_x(&self, owner: ViewsOwner) -> Pixels {
-        self.table_scroll_x.get(&owner).copied().unwrap_or(px(0.))
+        self.pane
+            .table_scroll_x
+            .get(&owner)
+            .copied()
+            .unwrap_or(px(0.))
     }
 
     /// Shows another view of a database, from its first column.
     pub(super) fn show_view(&mut self, owner: ViewsOwner, view_id: ViewId, cx: &mut Context<Self>) {
         self.close_fields(cx);
         self.shown_views.insert(owner, view_id);
-        self.table_scroll_x.remove(&owner);
+        self.pane.table_scroll_x.remove(&owner);
         cx.notify();
     }
 
@@ -525,6 +529,7 @@ impl Editor {
                 let property_id = property.id;
                 let has_menu = menu_on(Some(property_id));
                 let is_resized = self
+                    .pane
                     .column_resize
                     .as_ref()
                     .is_some_and(|resize| resize.is_on(property_id));
@@ -723,7 +728,7 @@ impl Editor {
             .collect();
 
         let is_selected = self.is_row_selected(row_id);
-        let any_selected = !self.selected_rows.is_empty();
+        let any_selected = !self.pane.selected_rows.is_empty();
         // Shift held over a box: the rows a click would add, lightly.
         let is_previewed = !is_selected && self.is_row_previewed(row_id);
         // A read-only workspace keeps its order: no handle to drag the rows.
@@ -806,7 +811,7 @@ impl Editor {
                 .rounded(px(2.))
                 .bg(theme::palette(cx).accent)
         };
-        let row_bounds = self.table_row_bounds.clone();
+        let row_bounds = self.pane.table_row_bounds.clone();
 
         div()
             .id(("table-row", row_index))
@@ -1015,7 +1020,7 @@ impl Editor {
     /// line per property (its icon and name, then its value), edited like
     /// the table's cells. Empty for a page that isn't a row.
     pub(super) fn render_page_properties(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let row_id = self.shown_page;
+        let row_id = self.pane.shown_page;
         let database_id = self.workspace.info(row_id)?.parent?;
         let database = self.workspace.database(database_id)?;
         let row_values = self.workspace.property_values(row_id);

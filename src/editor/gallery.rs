@@ -435,7 +435,7 @@ impl Editor {
                 _ => return,
             }
         } else {
-            match self.listed_items.get(item_index) {
+            match self.pane.listed_items.get(item_index) {
                 Some(&ListItem::GalleryLine {
                     database,
                     first_card,
@@ -461,7 +461,8 @@ impl Editor {
 
     /// How many cards a full-page gallery shows, before its "Load more".
     fn gallery_card_limit(&self, owner: ViewsOwner) -> usize {
-        self.gallery_card_limits
+        self.pane
+            .gallery_card_limits
             .get(&owner)
             .copied()
             .unwrap_or(GALLERY_CARDS_PER_LOAD)
@@ -471,7 +472,8 @@ impl Editor {
     /// [`GALLERY_CARDS_PER_LOAD`] more cards. Kept until the window closes.
     fn load_more_gallery_cards(&mut self, owner: ViewsOwner, cx: &mut Context<Self>) {
         let limit = self.gallery_card_limit(owner);
-        self.gallery_card_limits
+        self.pane
+            .gallery_card_limits
             .insert(owner, limit + GALLERY_CARDS_PER_LOAD);
         cx.notify();
     }
@@ -480,9 +482,9 @@ impl Editor {
     /// width in the last frame (at least one). Before the first frame, the
     /// list's width without its side padding stands in.
     fn gallery_cards_per_line(&self) -> usize {
-        let gallery_width = self.gallery_width.get().map_or_else(
+        let gallery_width = self.pane.gallery_width.get().map_or_else(
             || {
-                let list_width = f32::from(self.block_list.viewport_bounds().size.width);
+                let list_width = f32::from(self.pane.block_list.viewport_bounds().size.width);
                 list_width - 2. * theme::DATABASE_SIDE_PADDING
             },
             f32::from,
@@ -579,7 +581,7 @@ impl Editor {
         // The line measures the gallery's width as it is drawn: when the
         // window was resized, the columns were worked out from the old
         // width, and another frame redraws them.
-        let gallery_width = self.gallery_width.clone();
+        let gallery_width = self.pane.gallery_width.clone();
         let width_probe = canvas(
             move |bounds, _, cx| {
                 let measured = bounds.size.width;
@@ -937,7 +939,7 @@ mod tests {
         let (workspace, books) = big_gallery(GALLERY_CARDS_PER_LOAD + 30);
         let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
         let load_more = |editor: &Editor| {
-            editor.listed_items.iter().find_map(|item| match item {
+            editor.pane.listed_items.iter().find_map(|item| match item {
                 ListItem::GalleryLoadMore { hidden_count, .. } => Some(*hidden_count),
                 _ => None,
             })
@@ -950,6 +952,7 @@ mod tests {
         editor.read_with(cx, |editor, _| {
             assert_eq!(load_more(editor), None, "every card is shown");
             let shown_cards: usize = editor
+                .pane
                 .listed_items
                 .iter()
                 .map(|item| match item {
@@ -1149,10 +1152,10 @@ mod tests {
         cx.simulate_resize(gpui::size(px(1200.), px(800.)));
         cx.run_until_parked();
         editor.read_with(cx, |editor, _| {
-            let gallery_lines: Vec<usize> = (0..editor.listed_items.len())
+            let gallery_lines: Vec<usize> = (0..editor.pane.listed_items.len())
                 .filter(|&index| {
                     matches!(
-                        editor.listed_items.get(index),
+                        editor.pane.listed_items.get(index),
                         Some(ListItem::GalleryLine { .. })
                     )
                 })

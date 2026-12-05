@@ -261,7 +261,7 @@ impl Editor {
     ) {
         match self.workspace.add_image(bytes) {
             Ok(image) => {
-                self.cover_reposition = None;
+                self.pane.cover_reposition = None;
                 self.start_undo_step(EditKind::Other);
                 self.workspace
                     .edit_page(page, |page| page.cover = Some(PageCover::centered(image)));
@@ -273,7 +273,7 @@ impl Editor {
 
     /// "Remove" on the cover, as one undo step.
     pub(super) fn remove_cover(&mut self, page: DocumentId, cx: &mut Context<Self>) {
-        self.cover_reposition = None;
+        self.pane.cover_reposition = None;
         self.start_undo_step(EditKind::Other);
         self.workspace.edit_page(page, |page| page.cover = None);
         cx.notify();
@@ -291,7 +291,7 @@ impl Editor {
         else {
             return;
         };
-        self.cover_reposition = Some(CoverReposition {
+        self.pane.cover_reposition = Some(CoverReposition {
             page,
             position: f32::from(vertical_position),
             drag_start: None,
@@ -301,7 +301,7 @@ impl Editor {
 
     /// The mouse pressed on the cover while repositioning.
     fn press_on_cover(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
-        if let Some(reposition) = &mut self.cover_reposition {
+        if let Some(reposition) = &mut self.pane.cover_reposition {
             reposition.drag_start = Some((event.position.y, reposition.position));
             cx.notify();
         }
@@ -311,7 +311,7 @@ impl Editor {
     /// whether the cover took the move.
     pub(super) fn drag_cover(&mut self, mouse_y: Pixels, cx: &mut Context<Self>) -> bool {
         let overflow = self.cover_overflow();
-        let Some(reposition) = &mut self.cover_reposition else {
+        let Some(reposition) = &mut self.pane.cover_reposition else {
             return false;
         };
         let Some((start_y, start_position)) = reposition.drag_start else {
@@ -330,14 +330,14 @@ impl Editor {
     /// The button was released: the drag of the image ends (the mode stays
     /// until "Save position").
     pub(super) fn release_cover(&mut self) {
-        if let Some(reposition) = &mut self.cover_reposition {
+        if let Some(reposition) = &mut self.pane.cover_reposition {
             reposition.drag_start = None;
         }
     }
 
     /// "Save position", as one undo step.
     fn save_cover_position(&mut self, cx: &mut Context<Self>) {
-        let Some(reposition) = self.cover_reposition.take() else {
+        let Some(reposition) = self.pane.cover_reposition.take() else {
             return;
         };
         let new_position = reposition.position.round() as u8;
@@ -356,7 +356,7 @@ impl Editor {
     /// Escape or "Cancel" while repositioning: the image goes back. Returns
     /// `false` when nothing was being repositioned.
     pub(super) fn cancel_cover_reposition(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.cover_reposition.take().is_none() {
+        if self.pane.cover_reposition.take().is_none() {
             return false;
         }
         cx.notify();
@@ -366,7 +366,7 @@ impl Editor {
     /// How far, in pixels, the open page's image overflows its frame
     /// vertically: how far it can move.
     fn cover_overflow(&self) -> f32 {
-        let frame_width = f32::from(self.cover_frame_width.get());
+        let frame_width = f32::from(self.pane.cover_frame_width.get());
         let size = self
             .page()
             .cover
@@ -432,9 +432,9 @@ impl Editor {
         let blurred_image = self.cover_images.get(&image_id)?.blurred.clone()?;
         Some(CoverOnScreen {
             blurred_image,
-            image_bounds: self.cover_image_bounds.clone(),
-            frame_bounds: self.cover_frame_bounds.clone(),
-            page_viewport: self.block_list.viewport_bounds(),
+            image_bounds: self.pane.cover_image_bounds.clone(),
+            frame_bounds: self.pane.cover_frame_bounds.clone(),
+            page_viewport: self.pane.block_list.viewport_bounds(),
         })
     }
 
@@ -449,7 +449,7 @@ impl Editor {
         let cover_image = self.cover_image(cx)?;
         let saved_position = f32::from(saved_position);
         let position = reposition.map_or(saved_position, |reposition| reposition.position);
-        let frame_width = f32::from(self.cover_frame_width.get());
+        let frame_width = f32::from(self.pane.cover_frame_width.get());
         let placed = div().absolute();
         let (placed, fit) = match cover_image.size {
             Some(size) if frame_width > 0. => {
@@ -464,7 +464,7 @@ impl Editor {
             // The first frame, before the frame's width is known.
             _ => (placed.size_full(), ObjectFit::Cover),
         };
-        let image_bounds = self.cover_image_bounds.clone();
+        let image_bounds = self.pane.cover_image_bounds.clone();
         let image = placed
             .child(img(cover_image.image).size_full().object_fit(fit))
             // Where the image is on screen, for the paper over it.
@@ -484,8 +484,9 @@ impl Editor {
     /// The cover across the top of the open page, with its buttons.
     pub(super) fn render_page_cover(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let cover = self.page().cover?;
-        let page = self.shown_page;
+        let page = self.pane.shown_page;
         let reposition = self
+            .pane
             .cover_reposition
             .filter(|reposition| reposition.page == page);
         let content = match cover {
@@ -497,8 +498,8 @@ impl Editor {
             }
         };
         let can_reposition = cover.image().is_some();
-        let frame_width_cell = self.cover_frame_width.clone();
-        let frame_bounds = self.cover_frame_bounds.clone();
+        let frame_width_cell = self.pane.cover_frame_width.clone();
+        let frame_bounds = self.pane.cover_frame_bounds.clone();
         let cover_button = |id: &'static str, label: &'static str| {
             div()
                 .id(id)
@@ -633,7 +634,7 @@ impl Editor {
         if self.is_read_only() {
             return header;
         }
-        let page = self.shown_page;
+        let page = self.pane.shown_page;
         header.on_drop(cx.listener(move |editor, paths: &ExternalPaths, _, cx| {
             editor.drop_cover_files(page, paths, cx);
         }))
@@ -648,7 +649,7 @@ impl Editor {
         if self.is_read_only() {
             return None;
         }
-        let page = self.shown_page;
+        let page = self.pane.shown_page;
         let info = self.workspace.info(page);
         let lacks_icon = info.is_some_and(|info| info.icon.is_none());
         let lacks_cover = self.page().cover.is_none();
@@ -859,8 +860,8 @@ mod tests {
         cx.run_until_parked();
         let frame = cx.debug_bounds("page-cover").unwrap();
         editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.cover_frame_bounds.get(), Some(frame));
-            let image = editor.cover_image_bounds.get().unwrap();
+            assert_eq!(editor.pane.cover_frame_bounds.get(), Some(frame));
+            let image = editor.pane.cover_image_bounds.get().unwrap();
             // Centered: as much of the image above the frame as below it.
             let above = frame.top() - image.top();
             let below = image.bottom() - frame.bottom();
@@ -880,7 +881,9 @@ mod tests {
             editor.start_cover_reposition(page, cx);
         });
         cx.simulate_keystrokes("escape");
-        editor.read_with(cx, |editor, _| assert!(editor.cover_reposition.is_none()));
+        editor.read_with(cx, |editor, _| {
+            assert!(editor.pane.cover_reposition.is_none())
+        });
     }
 
     #[gpui::test]
@@ -939,7 +942,9 @@ mod tests {
             let page = editor.history.current_document();
             editor.start_cover_reposition(page, cx);
         });
-        editor.read_with(cx, |editor, _| assert!(editor.cover_reposition.is_none()));
+        editor.read_with(cx, |editor, _| {
+            assert!(editor.pane.cover_reposition.is_none())
+        });
     }
 
     #[gpui::test]

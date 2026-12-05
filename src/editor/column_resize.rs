@@ -48,7 +48,7 @@ impl Editor {
     /// How wide a column is drawn in a view: its width being dragged, the
     /// width the view keeps for it, or its type's default width.
     pub(super) fn column_width_in(&self, view: &View, property: &Property) -> Pixels {
-        if let Some(resize) = &self.column_resize
+        if let Some(resize) = &self.pane.column_resize
             && resize.view == view.id
             && resize.property == property.id
         {
@@ -94,7 +94,7 @@ impl Editor {
             return;
         };
         let start_width = self.column_width_in(shown_view, definition);
-        self.column_resize = Some(ColumnResize {
+        self.pane.column_resize = Some(ColumnResize {
             owner,
             view,
             property,
@@ -108,7 +108,7 @@ impl Editor {
     /// The mouse moved with the button held: the column follows it, within
     /// the minimum and maximum widths.
     pub(super) fn update_column_resize(&mut self, mouse_x: Pixels, cx: &mut Context<Self>) {
-        let Some(resize) = &mut self.column_resize else {
+        let Some(resize) = &mut self.pane.column_resize else {
             return;
         };
         let wanted = resize.start_width + (mouse_x - resize.start_x);
@@ -119,7 +119,7 @@ impl Editor {
     /// The button was released: saves the new width in the view, as one
     /// undo step. Returns `false` when no column was being resized.
     pub(super) fn finish_column_resize(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(resize) = self.column_resize.take() else {
+        let Some(resize) = self.pane.column_resize.take() else {
             return false;
         };
         cx.notify();
@@ -257,7 +257,7 @@ impl Editor {
     /// Escape while resizing: the column keeps its width. Returns `false`
     /// when no column was being resized.
     pub(super) fn cancel_column_resize(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.column_resize.take().is_none() {
+        if self.pane.column_resize.take().is_none() {
             return false;
         }
         cx.notify();
@@ -403,7 +403,7 @@ mod tests {
         cx: &mut VisualTestContext,
     ) {
         editor.update(cx, |editor, cx| {
-            let dune = editor.shown_rows(ViewsOwner::Database(editor.shown_page))[0];
+            let dune = editor.shown_rows(ViewsOwner::Database(editor.pane.shown_page))[0];
             editor
                 .workspace
                 .set_property_value(dune, author, atelier_core::PropertyValue::Text(name.into()))

@@ -297,7 +297,7 @@ mod tests {
         );
         editor.read_with(cx, |editor, _| {
             assert!(editor.date_editor.is_none());
-            assert_eq!(editor.caret, Caret::new(1, 7));
+            assert_eq!(editor.pane.caret, Caret::new(1, 7));
         });
         cx.simulate_keystrokes("secondary-z");
         assert_eq!(

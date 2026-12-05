@@ -575,7 +575,7 @@ impl Editor {
     /// The page's icon above its title, a click on it opening the picker;
     /// `None` without one ("Add icon" is in `page_cover`'s header actions).
     pub(super) fn render_page_header_icon(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let page_id = self.shown_page;
+        let page_id = self.pane.shown_page;
         let info = self.workspace.info(page_id);
         info.and_then(|info| info.icon.as_ref())?;
         Some(

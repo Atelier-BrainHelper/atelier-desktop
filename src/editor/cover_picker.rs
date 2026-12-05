@@ -83,7 +83,7 @@ impl Editor {
             return;
         }
         self.close_fields(cx);
-        self.cover_reposition = None;
+        self.pane.cover_reposition = None;
         let has_image = self
             .workspace
             .page(page)

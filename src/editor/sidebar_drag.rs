@@ -563,7 +563,7 @@ mod tests {
         unfold(&editor, parent, cx);
         drag_and_drop(&editor, sub_page, other, IN_THE_MIDDLE, cx);
         editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.caret, Caret::new(1, 3));
+            assert_eq!(editor.pane.caret, Caret::new(1, 3));
             assert_eq!(editor.page().blocks[1].text, "after");
         });
     }

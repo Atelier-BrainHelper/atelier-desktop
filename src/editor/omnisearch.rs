@@ -488,7 +488,11 @@ mod tests {
         editor.read_with(cx, |editor, _| {
             assert_eq!(editor.history.current_document(), sample.trip);
             // "Sleep in a " is 11 bytes long.
-            assert_eq!(editor.caret, Caret::new(1, 11), "at the start of the word");
+            assert_eq!(
+                editor.pane.caret,
+                Caret::new(1, 11),
+                "at the start of the word"
+            );
             let block = editor.workspace.page(sample.trip).unwrap().blocks[1].id;
             assert_eq!(editor.flashed_block(), Some(block));
         });
@@ -508,7 +512,7 @@ mod tests {
         cx.simulate_keystrokes("enter");
         editor.read_with(cx, |editor, _| {
             assert_eq!(editor.history.current_document(), sample.trip);
-            assert_eq!(editor.caret.block, 0, "in the title");
+            assert_eq!(editor.pane.caret.block, 0, "in the title");
             assert_eq!(editor.flashed_block(), None);
         });
     }

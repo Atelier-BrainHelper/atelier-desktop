@@ -56,7 +56,7 @@ pub(super) fn eased_lift(progress: f32) -> f32 {
 impl Editor {
     /// The pointer came on a card, or left it.
     pub(super) fn hover_card(&mut self, key: CardKey, hovered: bool, cx: &mut Context<Self>) {
-        let lift = self.card_lifts.entry(key).or_insert(CardLift {
+        let lift = self.pane.card_lifts.entry(key).or_insert(CardLift {
             lifted: false,
             progress: 0.,
             stepped_at: None,
@@ -71,12 +71,12 @@ impl Editor {
     /// Called once per frame: moves every lifting or settling card, forgets
     /// those that came to rest, and asks for the next frame while one moves.
     pub(super) fn advance_card_lifts(&mut self, window: &mut Window) {
-        if self.card_lifts.is_empty() {
+        if self.pane.card_lifts.is_empty() {
             return;
         }
         let now = Instant::now();
         let mut moving = false;
-        for lift in self.card_lifts.values_mut() {
+        for lift in self.pane.card_lifts.values_mut() {
             let elapsed = lift
                 .stepped_at
                 .map_or(Duration::ZERO, |stepped_at| now - stepped_at);
@@ -85,7 +85,8 @@ impl Editor {
             let target = if lift.lifted { 1. } else { 0. };
             moving |= lift.progress != target;
         }
-        self.card_lifts
+        self.pane
+            .card_lifts
             .retain(|_, lift| lift.lifted || lift.progress > 0.);
         if moving {
             window.request_animation_frame();
@@ -98,7 +99,8 @@ impl Editor {
         if self.is_card_dragged(key.1) {
             return 1.;
         }
-        self.card_lifts
+        self.pane
+            .card_lifts
             .get(&key)
             .map_or(0., |lift| eased_lift(lift.progress))
     }
@@ -106,7 +108,10 @@ impl Editor {
     /// Whether the pointer is on a card (for the tests).
     #[cfg(test)]
     pub(super) fn is_card_lifted(&self, key: CardKey) -> bool {
-        self.card_lifts.get(&key).is_some_and(|lift| lift.lifted)
+        self.pane
+            .card_lifts
+            .get(&key)
+            .is_some_and(|lift| lift.lifted)
     }
 }
 

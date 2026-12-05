@@ -42,7 +42,7 @@ pub(super) fn flash_opacity(elapsed: Duration) -> Option<f32> {
 impl Editor {
     /// Makes `block` of the open page flash, from the next frame on.
     pub(super) fn flash_block(&mut self, block: BlockId, cx: &mut Context<Self>) {
-        self.block_flash = Some(BlockFlash {
+        self.pane.block_flash = Some(BlockFlash {
             block,
             started: None,
             opacity: 0.,
@@ -54,7 +54,7 @@ impl Editor {
     /// the flash (scrolling to its block if needed), moves it along, and
     /// asks for the next frame while it lasts.
     pub(super) fn advance_block_flash(&mut self, window: &mut Window) {
-        let Some(flash) = self.block_flash else {
+        let Some(flash) = self.pane.block_flash else {
             return;
         };
         let Some(block_index) = self
@@ -64,40 +64,41 @@ impl Editor {
             .position(|block| block.id == flash.block)
         else {
             // The block is gone, or another page is open.
-            self.block_flash = None;
+            self.pane.block_flash = None;
             return;
         };
         let now = Instant::now();
         let started = flash.started.unwrap_or_else(|| {
-            let visible = self.block_list.viewport_bounds();
+            let visible = self.pane.block_list.viewport_bounds();
             let in_view = self
+                .pane
                 .block_list
                 .bounds_for_item(block_index)
                 .is_some_and(|bounds| {
                     bounds.bottom() > visible.top() && bounds.top() < visible.bottom()
                 });
             if !in_view {
-                self.block_list.scroll_to_reveal_item(block_index);
+                self.pane.block_list.scroll_to_reveal_item(block_index);
             }
             now
         });
         match flash_opacity(now.saturating_duration_since(started)) {
             Some(opacity) => {
-                self.block_flash = Some(BlockFlash {
+                self.pane.block_flash = Some(BlockFlash {
                     started: Some(started),
                     opacity,
                     ..flash
                 });
                 window.request_animation_frame();
             }
-            None => self.block_flash = None,
+            None => self.pane.block_flash = None,
         }
     }
 
     /// How strong the flash of the block at `block_index` is in this
     /// frame, `None` when it isn't flashing.
     pub(super) fn block_flash_opacity(&self, block_index: usize) -> Option<f32> {
-        let flash = self.block_flash?;
+        let flash = self.pane.block_flash?;
         let block = self.page().blocks.get(block_index)?;
         (block.id == flash.block).then_some(flash.opacity)
     }
@@ -105,7 +106,7 @@ impl Editor {
     /// The block flashing (or about to), for the tests.
     #[cfg(test)]
     pub(super) fn flashed_block(&self) -> Option<BlockId> {
-        self.block_flash.map(|flash| flash.block)
+        self.pane.block_flash.map(|flash| flash.block)
     }
 }
 

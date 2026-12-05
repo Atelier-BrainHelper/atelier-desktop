@@ -65,7 +65,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         let is_new = matches!(source, ViewSource::New { .. });
-        let page_id = self.shown_page;
+        let page_id = self.pane.shown_page;
         self.start_undo_step(EditKind::Other);
         let (database_id, block_id) =
             match self
@@ -118,7 +118,7 @@ impl Editor {
         if scroll_x != self.table_scroll_x(owner) {
             self.scroll_moved_content_sideways = true;
         }
-        self.table_scroll_x.insert(owner, scroll_x);
+        self.pane.table_scroll_x.insert(owner, scroll_x);
         cx.notify();
     }
 
@@ -585,7 +585,7 @@ mod tests {
                 .collect();
             assert_eq!(names, ["Name", "Tags"]);
             // The cursor waits in the paragraph below.
-            assert_eq!(editor.caret, Caret::new(2, 0));
+            assert_eq!(editor.pane.caret, Caret::new(2, 0));
             assert!(page.blocks[2].kind.has_text());
         });
         cx.simulate_keystrokes("secondary-z");

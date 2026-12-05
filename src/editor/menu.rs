@@ -513,8 +513,8 @@ impl Editor {
                 popover.child(material::blurred_cover(cover, corners))
             })
             .child(material::blurred_page_content(
-                self.block_layouts.clone(),
-                self.page_link_smudges.clone(),
+                self.pane.block_layouts.clone(),
+                self.pane.page_link_smudges.clone(),
                 corners,
             ))
             .child(

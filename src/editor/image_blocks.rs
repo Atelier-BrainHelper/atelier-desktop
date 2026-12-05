@@ -112,7 +112,7 @@ impl Editor {
     /// then puts them at `block_index`, one under the other, as one undo
     /// step. A file that can't be read is reported and skipped.
     fn add_files(&mut self, block_index: usize, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        let page = self.shown_page;
+        let page = self.pane.shown_page;
         let read = cx.background_executor().spawn(async move {
             paths
                 .iter()
@@ -268,7 +268,7 @@ mod tests {
                 .map(|block| matches!(block.kind, BlockKind::Image { .. }))
                 .collect();
             assert_eq!(kinds, [false, false, true, true, false]);
-            assert_eq!(editor.caret, Caret::new(4, 0));
+            assert_eq!(editor.pane.caret, Caret::new(4, 0));
         });
         assert!(cx.debug_bounds("image-block-2").is_some());
         // One undo step for both.

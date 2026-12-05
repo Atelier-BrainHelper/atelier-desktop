@@ -303,12 +303,12 @@ impl WhiteboardView {
 impl Editor {
     /// The board's title field, while the board is renamed.
     pub(super) fn whiteboard_title_field(&self) -> Option<&TextField> {
-        self.whiteboard.as_ref()?.title_field.as_ref()
+        self.pane.whiteboard.as_ref()?.title_field.as_ref()
     }
 
     /// Whether a whiteboard fills the window instead of a page.
     pub(super) fn shows_whiteboard(&self) -> bool {
-        self.whiteboard.is_some()
+        self.pane.whiteboard.is_some()
     }
 
     /// Whether the page's keys (typing, arrows, Enter…) reach the page: not
@@ -336,14 +336,14 @@ impl Editor {
                 camera.origin.x -= free_left;
                 camera
             });
-        self.whiteboard = Some(WhiteboardView::new(board, camera));
+        self.pane.whiteboard = Some(WhiteboardView::new(board, camera));
     }
 
     /// Stops showing the whiteboard, if one is shown: saves its title and
     /// remembers its framing.
     pub(super) fn leave_whiteboard(&mut self) {
         self.finish_renaming_whiteboard();
-        if let Some(view) = self.whiteboard.take() {
+        if let Some(view) = self.pane.whiteboard.take() {
             self.whiteboard_cameras.insert(view.id, view.camera);
         }
     }
@@ -372,7 +372,7 @@ impl Editor {
     /// `/whiteboard`: creates an empty board linked at `block_index` of the
     /// open page, and opens it, its title ready to type.
     pub(super) fn create_sub_whiteboard(&mut self, block_index: usize, cx: &mut Context<Self>) {
-        let parent = self.shown_page;
+        let parent = self.pane.shown_page;
         if let Some(board) = self
             .workspace
             .create_sub_whiteboard(parent, block_index, "")
@@ -386,7 +386,7 @@ impl Editor {
     /// the view, then opens it, ready for its title. Back returns to the
     /// board.
     fn create_on_shown_whiteboard(&mut self, kind: DocumentKind, cx: &mut Context<Self>) {
-        let Some(view) = &self.whiteboard else {
+        let Some(view) = &self.pane.whiteboard else {
             return;
         };
         let board = view.id;
@@ -418,7 +418,7 @@ impl Editor {
         if self.is_read_only() {
             return;
         }
-        let Some(board) = self.whiteboard.as_ref().map(|view| view.id) else {
+        let Some(board) = self.pane.whiteboard.as_ref().map(|view| view.id) else {
             return;
         };
         let title = self
@@ -426,7 +426,7 @@ impl Editor {
             .info(board)
             .map(|info| info.title.clone())
             .unwrap_or_default();
-        if let Some(view) = &mut self.whiteboard {
+        if let Some(view) = &mut self.pane.whiteboard {
             view.title_field = Some(TextField::all_selected(title));
         }
         cx.notify();
@@ -435,7 +435,7 @@ impl Editor {
     /// Saves the typed title and closes the field. Returns `false` when the
     /// field wasn't open.
     pub(super) fn finish_renaming_whiteboard(&mut self) -> bool {
-        let Some(view) = &mut self.whiteboard else {
+        let Some(view) = &mut self.pane.whiteboard else {
             return false;
         };
         let Some(field) = view.title_field.take() else {
@@ -466,7 +466,7 @@ impl Editor {
         if self.swipe_holds(event) {
             return;
         }
-        let Some(view) = &mut self.whiteboard else {
+        let Some(view) = &mut self.pane.whiteboard else {
             return;
         };
         let Some(bounds) = view.canvas_bounds.get() else {
@@ -496,7 +496,7 @@ impl Editor {
 
     /// Pinching zooms around the fingers.
     fn on_whiteboard_pinch(&mut self, event: &PinchEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(view) = &mut self.whiteboard else {
+        let Some(view) = &mut self.pane.whiteboard else {
             return;
         };
         let Some(bounds) = view.canvas_bounds.get() else {
@@ -518,12 +518,12 @@ impl Editor {
     ) {
         self.close_fields(cx);
         if event.click_count >= 2 {
-            if let Some(view) = &mut self.whiteboard {
+            if let Some(view) = &mut self.pane.whiteboard {
                 view.press = None;
             }
             return self.open_document(document, cx);
         }
-        if let Some(view) = &mut self.whiteboard {
+        if let Some(view) = &mut self.pane.whiteboard {
             view.card_menu = None;
             if event.modifiers.shift {
                 // Shift+click selects; it never drags.
@@ -568,7 +568,7 @@ impl Editor {
         // Every line of the cards' menu but "Export…" changes the board:
         // a read-only workspace only selects the card.
         let read_only = self.is_read_only();
-        if let Some(view) = &mut self.whiteboard {
+        if let Some(view) = &mut self.pane.whiteboard {
             if !view.selected_cards.contains(&document) {
                 view.selected_cards = vec![document];
             }
@@ -589,7 +589,8 @@ impl Editor {
     fn on_canvas_mouse_down(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
         self.close_fields(cx);
         let kept_selection = if event.modifiers.shift {
-            self.whiteboard
+            self.pane
+                .whiteboard
                 .as_ref()
                 .map(|view| view.selected_cards.clone())
                 .unwrap_or_default()
@@ -597,7 +598,7 @@ impl Editor {
             self.clear_card_selection(cx);
             Vec::new()
         };
-        let Some(view) = &mut self.whiteboard else {
+        let Some(view) = &mut self.pane.whiteboard else {
             return;
         };
         view.card_menu = None;
@@ -619,7 +620,8 @@ impl Editor {
     /// Whether the empty canvas is pressed, or a rectangle drawn: the
     /// window's mouse moves go to it.
     pub(super) fn has_card_marquee(&self) -> bool {
-        self.whiteboard
+        self.pane
+            .whiteboard
             .as_ref()
             .is_some_and(|view| view.marquee.is_some())
     }
@@ -627,7 +629,7 @@ impl Editor {
     /// The mouse moves with the empty canvas pressed: far enough, the press
     /// becomes a rectangle, which selects the cards it touches.
     pub(super) fn update_card_marquee(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
-        let Some(view) = &mut self.whiteboard else {
+        let Some(view) = &mut self.pane.whiteboard else {
             return;
         };
         let Some(marquee) = &mut view.marquee else {
@@ -651,7 +653,7 @@ impl Editor {
     /// with Shift. Called when the mouse moves and when the canvas scrolls
     /// under the rectangle.
     fn select_cards_in_marquee(&mut self, cx: &mut Context<Self>) {
-        let Some(view) = &self.whiteboard else {
+        let Some(view) = &self.pane.whiteboard else {
             return;
         };
         let Some(marquee) = view.marquee.as_ref().filter(|marquee| marquee.is_drawn) else {
@@ -669,7 +671,7 @@ impl Editor {
                 selected.push(document);
             }
         }
-        if let Some(view) = &mut self.whiteboard
+        if let Some(view) = &mut self.pane.whiteboard
             && view.selected_cards != selected
         {
             view.selected_cards = selected;
@@ -681,7 +683,7 @@ impl Editor {
     /// the cards stay selected. Returns `false` when no rectangle was
     /// drawn (a click on the canvas, or nothing).
     pub(super) fn finish_card_marquee(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(view) = &mut self.whiteboard else {
+        let Some(view) = &mut self.pane.whiteboard else {
             return false;
         };
         let Some(marquee) = view.marquee.take() else {
@@ -694,7 +696,7 @@ impl Editor {
     /// Escape on a board: closes the cards' menu, or else leaves the
     /// selection. Returns `false` when there was neither.
     pub(super) fn escape_card_selection(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(view) = &mut self.whiteboard else {
+        let Some(view) = &mut self.pane.whiteboard else {
             return false;
         };
         if view.card_menu.take().is_some() {
@@ -707,7 +709,7 @@ impl Editor {
     /// Leaves the cards' selection and closes their menu. Returns `false`
     /// when no card was selected.
     fn clear_card_selection(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(view) = &mut self.whiteboard else {
+        let Some(view) = &mut self.pane.whiteboard else {
             return false;
         };
         view.card_menu = None;
@@ -723,11 +725,11 @@ impl Editor {
     /// selected card, its line highlighted, or closes it when open. Does
     /// nothing without a selected card.
     pub(super) fn toggle_card_menu_from_keyboard(&mut self, cx: &mut Context<Self>) {
-        let Some(view) = &self.whiteboard else {
+        let Some(view) = &self.pane.whiteboard else {
             return;
         };
         if view.card_menu.is_some() {
-            if let Some(view) = &mut self.whiteboard {
+            if let Some(view) = &mut self.pane.whiteboard {
                 view.card_menu = None;
             }
             return cx.notify();
@@ -738,7 +740,7 @@ impl Editor {
         if self.is_read_only() {
             return;
         }
-        if let Some(view) = &mut self.whiteboard {
+        if let Some(view) = &mut self.pane.whiteboard {
             view.card_menu = Some(CardMenu {
                 position,
                 highlighted_line: Some(CardMenuLine::CollapseToPage),
@@ -751,7 +753,7 @@ impl Editor {
     /// card, at its left edge. `None` without a selected card on the board,
     /// or before the canvas was drawn.
     fn card_menu_position_under_selection(&self) -> Option<Point<Pixels>> {
-        let view = self.whiteboard.as_ref()?;
+        let view = self.pane.whiteboard.as_ref()?;
         let last_selected = *view.selected_cards.last()?;
         let board = self.workspace.whiteboard(view.id)?;
         let card = board
@@ -780,6 +782,7 @@ impl Editor {
             return false;
         }
         let Some(menu) = self
+            .pane
             .whiteboard
             .as_mut()
             .and_then(|view| view.card_menu.as_mut())
@@ -802,7 +805,12 @@ impl Editor {
         if self.has_focused_field() {
             return false;
         }
-        let Some(menu) = self.whiteboard.as_ref().and_then(|view| view.card_menu) else {
+        let Some(menu) = self
+            .pane
+            .whiteboard
+            .as_ref()
+            .and_then(|view| view.card_menu)
+        else {
             return false;
         };
         match menu.highlighted_line {
@@ -820,7 +828,7 @@ impl Editor {
     /// "Export…" on the selected cards (ADR 0032): their documents, with
     /// what they hold.
     fn export_selected_cards(&mut self, cx: &mut Context<Self>) {
-        let Some(view) = &mut self.whiteboard else {
+        let Some(view) = &mut self.pane.whiteboard else {
             return;
         };
         view.card_menu = None;
@@ -835,7 +843,7 @@ impl Editor {
     /// new page opens, ready for its title. One undo step puts everything
     /// back.
     fn collapse_selected_cards_to_page(&mut self, cx: &mut Context<Self>) {
-        let Some(view) = &mut self.whiteboard else {
+        let Some(view) = &mut self.pane.whiteboard else {
             return;
         };
         let board = view.id;
@@ -854,7 +862,7 @@ impl Editor {
     /// The selected cards' documents in the order of the cards (the
     /// sidebar's order), which is the order they keep when moved together.
     pub(super) fn selected_cards_in_card_order(&self) -> Vec<DocumentId> {
-        let Some(view) = &self.whiteboard else {
+        let Some(view) = &self.pane.whiteboard else {
             return Vec::new();
         };
         self.workspace
@@ -874,7 +882,7 @@ impl Editor {
     /// selected cards' documents, where the menu was. The cards stay
     /// selected until they move.
     fn open_move_cards_palette(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        let Some(view) = &mut self.whiteboard else {
+        let Some(view) = &mut self.pane.whiteboard else {
             return;
         };
         view.card_menu = None;
@@ -888,7 +896,7 @@ impl Editor {
     /// that brings the window back to the board: they leave the board and
     /// the selection.
     pub(super) fn move_selected_cards_to(&mut self, place: PagePlace, cx: &mut Context<Self>) {
-        let Some(board) = self.whiteboard.as_ref().map(|view| view.id) else {
+        let Some(board) = self.pane.whiteboard.as_ref().map(|view| view.id) else {
             return;
         };
         let documents = self.selected_cards_in_card_order();
@@ -897,7 +905,7 @@ impl Editor {
         }
         self.start_whiteboard_undo_step(board);
         if self.workspace.move_pages(&documents, place) {
-            if let Some(view) = &mut self.whiteboard {
+            if let Some(view) = &mut self.pane.whiteboard {
                 view.selected_cards.clear();
             }
             if let PagePlace::Inside(new_parent) = place
@@ -918,14 +926,14 @@ impl Editor {
         if self.has_focused_field() || self.sidebar_keyboard_target().is_some() {
             return false;
         }
-        let Some(board) = self.whiteboard.as_ref().map(|view| view.id) else {
+        let Some(board) = self.pane.whiteboard.as_ref().map(|view| view.id) else {
             return false;
         };
         let documents = self.selected_cards_in_card_order();
         if documents.is_empty() {
             return false;
         }
-        if let Some(view) = &mut self.whiteboard {
+        if let Some(view) = &mut self.pane.whiteboard {
             view.card_menu = None;
         }
         if documents.iter().any(|&page| self.refuses_for_import(page)) {
@@ -938,7 +946,7 @@ impl Editor {
                 self.after_page_left_the_tree(&trashed, cx);
             }
         }
-        if let Some(view) = &mut self.whiteboard {
+        if let Some(view) = &mut self.pane.whiteboard {
             view.selected_cards.clear();
         }
         cx.notify();
@@ -948,7 +956,8 @@ impl Editor {
     /// Whether a card is pressed on the board: the window's mouse moves go
     /// to it (they reach the window even over a floating sidebar).
     pub(super) fn has_card_press(&self) -> bool {
-        self.whiteboard
+        self.pane
+            .whiteboard
             .as_ref()
             .is_some_and(|view| view.press.is_some())
     }
@@ -963,7 +972,7 @@ impl Editor {
             return;
         }
         let over_sidebar = self.pointer_is_on_sidebar(event.position);
-        let Some(view) = &mut self.whiteboard else {
+        let Some(view) = &mut self.pane.whiteboard else {
             return;
         };
         let zoom = view.camera.zoom;
@@ -991,6 +1000,7 @@ impl Editor {
             .then(|| self.sidebar_drop_at(&documents, event.position))
             .flatten();
         if let Some(press) = self
+            .pane
             .whiteboard
             .as_mut()
             .and_then(|view| view.press.as_mut())
@@ -1007,7 +1017,7 @@ impl Editor {
     /// Escape while a card is dragged: it goes back to its place. Returns
     /// `false` when no card was dragged.
     pub(super) fn cancel_card_press(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(view) = &mut self.whiteboard else {
+        let Some(view) = &mut self.pane.whiteboard else {
             return false;
         };
         let was_dragged = view
@@ -1033,7 +1043,7 @@ impl Editor {
     /// The documents of the cards dragged on the board, which the tree may
     /// take; empty before the press became a drag.
     pub(super) fn card_press_documents(&self) -> Vec<DocumentId> {
-        match self.whiteboard.as_ref().and_then(|view| view.press) {
+        match self.pane.whiteboard.as_ref().and_then(|view| view.press) {
             Some(press) if press.dragged_to.is_some() => self.pressed_documents(press),
             _ => Vec::new(),
         }
@@ -1041,13 +1051,13 @@ impl Editor {
 
     /// Where the dragged card's document would land in the tree.
     pub(super) fn card_press_tree_place(&self) -> Option<PagePlace> {
-        self.whiteboard.as_ref()?.press?.tree_drop
+        self.pane.whiteboard.as_ref()?.press?.tree_drop
     }
 
     /// Over the sidebar, the dragged cards' documents and the pointer, for
     /// their label.
     pub(super) fn card_press_label_place(&self) -> Option<(Vec<DocumentId>, Point<Pixels>)> {
-        let press = self.whiteboard.as_ref()?.press?;
+        let press = self.pane.whiteboard.as_ref()?.press?;
         press
             .over_sidebar
             .then(|| (self.pressed_documents(press), press.position))
@@ -1059,7 +1069,7 @@ impl Editor {
     fn on_whiteboard_mouse_up(&mut self, cx: &mut Context<Self>) {
         self.release_zoom_slider(cx);
         self.finish_card_marquee(cx);
-        let Some(view) = &mut self.whiteboard else {
+        let Some(view) = &mut self.pane.whiteboard else {
             return;
         };
         let board = view.id;
@@ -1072,7 +1082,7 @@ impl Editor {
             // cards stay where they were.
             if let Some(place) = press.tree_drop {
                 let documents = self.pressed_documents(press);
-                if let Some(view) = &mut self.whiteboard {
+                if let Some(view) = &mut self.pane.whiteboard {
                     view.selected_cards.retain(|each| !documents.contains(each));
                 }
                 self.move_documents_in_tree(&documents, place, cx);
@@ -1098,7 +1108,7 @@ impl Editor {
     /// title and its toolbar in the part from `free_left`, right of a
     /// pinned sidebar.
     pub(super) fn render_whiteboard(&self, free_left: f32, cx: &mut Context<Self>) -> AnyElement {
-        let Some(view) = &self.whiteboard else {
+        let Some(view) = &self.pane.whiteboard else {
             return div().into_any_element();
         };
         let Some(board) = self.workspace.whiteboard(view.id) else {
@@ -1265,7 +1275,7 @@ impl Editor {
 
     /// The cards' menu, at the pointer, while it is open.
     pub(super) fn render_card_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let view = self.whiteboard.as_ref()?;
+        let view = self.pane.whiteboard.as_ref()?;
         let card_menu = view.card_menu?;
         let position = card_menu.position;
         let title = match view.selected_cards.len() {
@@ -1345,7 +1355,7 @@ impl Editor {
             .debug_selector(|| "card-menu".to_string())
             .child(self.popover_layers(cx))
             .on_mouse_down_out(cx.listener(|editor, _, _, cx| {
-                if let Some(view) = &mut editor.whiteboard
+                if let Some(view) = &mut editor.pane.whiteboard
                     && view.card_menu.take().is_some()
                 {
                     cx.notify();
@@ -1417,6 +1427,7 @@ impl Editor {
             }))
             .on_click(cx.listener(|editor, _, window, cx| {
                 let is_renaming = editor
+                    .pane
                     .whiteboard
                     .as_ref()
                     .is_some_and(|view| view.title_field.is_some());
@@ -1813,7 +1824,13 @@ mod tests {
 
     fn selected_cards(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> Vec<DocumentId> {
         editor.read_with(cx, |editor, _| {
-            editor.whiteboard.as_ref().unwrap().selected_cards.clone()
+            editor
+                .pane
+                .whiteboard
+                .as_ref()
+                .unwrap()
+                .selected_cards
+                .clone()
         })
     }
 
@@ -1975,7 +1992,7 @@ mod tests {
         let new_page = editor.read_with(cx, |editor, _| {
             let new_page = editor.history.current_document();
             assert!(!editor.shows_whiteboard(), "the new page opens");
-            assert_eq!(editor.caret, Caret::new(0, 0), "ready for its title");
+            assert_eq!(editor.pane.caret, Caret::new(0, 0), "ready for its title");
             assert_eq!(
                 editor.workspace.info(new_page).unwrap().children,
                 [osaka, nara]
@@ -2046,7 +2063,9 @@ mod tests {
             touch_phase: TouchPhase::Moved,
             source: gpui::ScrollSource::Pointer,
         });
-        let framing = editor.read_with(cx, |editor, _| editor.whiteboard.as_ref().unwrap().camera);
+        let framing = editor.read_with(cx, |editor, _| {
+            editor.pane.whiteboard.as_ref().unwrap().camera
+        });
         double_click(card_center(cx), cx);
         editor.read_with(cx, |editor, _| {
             assert_eq!(editor.history.current_document(), kyoto);
@@ -2056,7 +2075,7 @@ mod tests {
         cx.simulate_keystrokes("secondary-[");
         editor.read_with(cx, |editor, _| {
             assert_eq!(editor.history.current_document(), board);
-            assert_eq!(editor.whiteboard.as_ref().unwrap().camera, framing);
+            assert_eq!(editor.pane.whiteboard.as_ref().unwrap().camera, framing);
         });
     }
 

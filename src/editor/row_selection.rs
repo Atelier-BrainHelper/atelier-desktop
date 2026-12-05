@@ -82,7 +82,8 @@ impl Editor {
     /// The selected rows that are still rows of their database, in its
     /// order. A selected row deleted meanwhile (or undone) drops out.
     pub(super) fn selected_rows_in_order(&self) -> Vec<DocumentId> {
-        self.selected_rows
+        self.pane
+            .selected_rows
             .first()
             .and_then(|&row| self.database_of_row(row))
             .map_or_else(Vec::new, |database_id| self.selected_rows_in(database_id))
@@ -99,12 +100,12 @@ impl Editor {
             .rows()
             .iter()
             .copied()
-            .filter(|row| self.selected_rows.contains(row))
+            .filter(|row| self.pane.selected_rows.contains(row))
             .collect()
     }
 
     pub(super) fn is_row_selected(&self, row: DocumentId) -> bool {
-        self.selected_rows.contains(&row)
+        self.pane.selected_rows.contains(&row)
     }
 
     /// The box left of a row: selects it, or unselects it. With Shift
@@ -126,15 +127,15 @@ impl Editor {
             Some(range) => {
                 self.close_fields(cx);
                 for range_row in range {
-                    if !self.selected_rows.contains(&range_row) {
-                        self.selected_rows.push(range_row);
+                    if !self.pane.selected_rows.contains(&range_row) {
+                        self.pane.selected_rows.push(range_row);
                     }
                 }
                 cx.notify();
             }
             None => self.toggle_row_selection(row, cx),
         }
-        self.last_clicked_row = Some((owner, row));
+        self.pane.last_clicked_row = Some((owner, row));
         self.refresh_row_range_preview(cx);
     }
 
@@ -167,7 +168,7 @@ impl Editor {
                     }
                 }
             }
-            self.last_clicked_row = Some((owner, row));
+            self.pane.last_clicked_row = Some((owner, row));
         }
         self.start_undo_step(EditKind::Other);
         for ticked_row in ticked_rows {
@@ -188,7 +189,7 @@ impl Editor {
     /// included, in the order shown. `None` when no row of this table was
     /// clicked, or when it isn't shown any more.
     fn rows_since_last_click(&self, owner: ViewsOwner, row: DocumentId) -> Option<Vec<DocumentId>> {
-        let (clicked_owner, clicked_row) = self.last_clicked_row?;
+        let (clicked_owner, clicked_row) = self.pane.last_clicked_row?;
         if clicked_owner != owner {
             return None;
         }
@@ -216,9 +217,9 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         if hovered {
-            self.hovered_row_box = Some((owner, row));
-        } else if self.hovered_row_box == Some((owner, row)) {
-            self.hovered_row_box = None;
+            self.pane.hovered_row_box = Some((owner, row));
+        } else if self.pane.hovered_row_box == Some((owner, row)) {
+            self.pane.hovered_row_box = None;
         }
         self.refresh_row_range_preview(cx);
     }
@@ -226,7 +227,7 @@ impl Editor {
     /// Works out the rows a Shift+click on the hovered box would select:
     /// none unless Shift is held over a box of the table last clicked.
     fn refresh_row_range_preview(&mut self, cx: &mut Context<Self>) {
-        let preview: HashSet<DocumentId> = match self.hovered_row_box {
+        let preview: HashSet<DocumentId> = match self.pane.hovered_row_box {
             Some((owner, row)) if self.shift_held => self
                 .rows_since_last_click(owner, row)
                 .unwrap_or_default()
@@ -234,8 +235,8 @@ impl Editor {
                 .collect(),
             _ => HashSet::new(),
         };
-        if preview != self.row_range_preview {
-            self.row_range_preview = preview;
+        if preview != self.pane.row_range_preview {
+            self.pane.row_range_preview = preview;
             cx.notify();
         }
     }
@@ -243,7 +244,7 @@ impl Editor {
     /// Whether a Shift+click would select this row (see
     /// `refresh_row_range_preview`).
     pub(super) fn is_row_previewed(&self, row: DocumentId) -> bool {
-        self.row_range_preview.contains(&row)
+        self.pane.row_range_preview.contains(&row)
     }
 
     /// Selects a row, or unselects it.
@@ -252,20 +253,22 @@ impl Editor {
         // One table at a time: a row of another table starts a new
         // selection.
         let selection_database = self
+            .pane
             .selected_rows
             .first()
             .and_then(|&selected| self.database_of_row(selected));
         if selection_database.is_some() && selection_database != self.database_of_row(row) {
-            self.selected_rows.clear();
+            self.pane.selected_rows.clear();
         }
         if let Some(index) = self
+            .pane
             .selected_rows
             .iter()
             .position(|&selected| selected == row)
         {
-            self.selected_rows.remove(index);
+            self.pane.selected_rows.remove(index);
         } else {
-            self.selected_rows.push(row);
+            self.pane.selected_rows.push(row);
         }
         cx.notify();
     }
@@ -278,20 +281,22 @@ impl Editor {
             return;
         };
         let all_rows = database.source().rows().to_vec();
-        let all_selected =
-            !all_rows.is_empty() && all_rows.iter().all(|row| self.selected_rows.contains(row));
-        self.selected_rows = if all_selected { Vec::new() } else { all_rows };
+        let all_selected = !all_rows.is_empty()
+            && all_rows
+                .iter()
+                .all(|row| self.pane.selected_rows.contains(row));
+        self.pane.selected_rows = if all_selected { Vec::new() } else { all_rows };
         cx.notify();
     }
 
     /// Escape, or another page opening. Returns `false` when no row was
     /// selected.
     pub(super) fn clear_row_selection(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.selected_rows.is_empty() {
+        if self.pane.selected_rows.is_empty() {
             return false;
         }
-        self.selected_rows.clear();
-        self.last_clicked_row = None;
+        self.pane.selected_rows.clear();
+        self.pane.last_clicked_row = None;
         self.refresh_row_range_preview(cx);
         cx.notify();
         true
@@ -304,7 +309,7 @@ impl Editor {
         if rows.iter().any(|&row| self.refuses_for_import(row)) {
             return cx.notify();
         }
-        self.selected_rows.clear();
+        self.pane.selected_rows.clear();
         if rows.is_empty() {
             return cx.notify();
         }
@@ -339,7 +344,7 @@ impl Editor {
         } else {
             vec![row]
         };
-        self.row_drag = Some(RowDrag {
+        self.pane.row_drag = Some(RowDrag {
             owner,
             rows,
             shown_rows: self.shown_rows(owner),
@@ -368,17 +373,17 @@ impl Editor {
     /// a cell then does nothing. Asked by the cells' clicks, which come
     /// before the release ends the drag (`finish_row_drag`).
     pub(super) fn press_became_row_drag(&self) -> bool {
-        self.row_drag.as_ref().is_some_and(|drag| drag.moved)
+        self.pane.row_drag.as_ref().is_some_and(|drag| drag.moved)
     }
 
     /// The mouse moved with the button held: updates where the rows would
     /// land.
     pub(super) fn update_row_drag(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        let Some(drag) = &self.row_drag else {
+        let Some(drag) = &self.pane.row_drag else {
             return;
         };
         let gap = self.row_gap_at(&drag.shown_rows, position.y);
-        let Some(drag) = &mut self.row_drag else {
+        let Some(drag) = &mut self.pane.row_drag else {
             return;
         };
         drag.position = position;
@@ -398,7 +403,7 @@ impl Editor {
     /// undo step. In a sorted view, the sort gives way first (see the
     /// module's doc). Returns `false` when no row was pressed.
     pub(super) fn finish_row_drag(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(drag) = self.row_drag.take() else {
+        let Some(drag) = self.pane.row_drag.take() else {
             return false;
         };
         cx.notify();
@@ -466,7 +471,7 @@ impl Editor {
     /// Escape during a drag: the rows stay where they are. Returns `false`
     /// when no row was being dragged.
     pub(super) fn cancel_row_drag(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(drag) = self.row_drag.take() else {
+        let Some(drag) = self.pane.row_drag.take() else {
             return false;
         };
         cx.notify();
@@ -478,7 +483,7 @@ impl Editor {
     /// whose middle is below it, or after the last one drawn.
     fn row_gap_at(&self, shown_rows: &[DocumentId], mouse_y: Pixels) -> Option<usize> {
         let index_of = |row: DocumentId| shown_rows.iter().position(|&each| each == row);
-        let all_drawn_rows = self.table_row_bounds.borrow();
+        let all_drawn_rows = self.pane.table_row_bounds.borrow();
         let drawn_rows: Vec<&(DocumentId, Bounds<Pixels>)> = all_drawn_rows
             .iter()
             .filter(|(row, _)| shown_rows.contains(row))
@@ -499,7 +504,8 @@ impl Editor {
 
     /// Whether this row is being dragged (it fades).
     pub(super) fn is_row_dragged(&self, row: DocumentId) -> bool {
-        self.row_drag
+        self.pane
+            .row_drag
             .as_ref()
             .is_some_and(|drag| drag.moved && drag.rows.contains(&row))
     }
@@ -510,6 +516,7 @@ impl Editor {
     /// database's own, or a view block's).
     pub(super) fn row_drop_lines(&self, owner: ViewsOwner, row_index: usize) -> (bool, bool) {
         let Some(drag) = self
+            .pane
             .row_drag
             .as_ref()
             .filter(|drag| drag.moved && drag.owner == owner)
@@ -525,7 +532,7 @@ impl Editor {
 
     /// The dragged row's title (or how many rows), following the pointer.
     pub(super) fn render_row_drag_label(&self, cx: &gpui::App) -> Option<AnyElement> {
-        let drag = self.row_drag.as_ref().filter(|drag| drag.moved)?;
+        let drag = self.pane.row_drag.as_ref().filter(|drag| drag.moved)?;
         let label = match drag.rows.as_slice() {
             [single_row] => {
                 let info = self.workspace.info(*single_row);
@@ -620,7 +627,7 @@ mod tests {
         assert_eq!(row_order(&editor, books, cx), [rows[1], rows[3]]);
         editor.read_with(cx, |editor, _| {
             assert_eq!(editor.workspace.trash().len(), 2);
-            assert!(editor.selected_rows.is_empty());
+            assert!(editor.pane.selected_rows.is_empty());
         });
         cx.simulate_keystrokes("secondary-z");
         assert_eq!(row_order(&editor, books, cx), rows);
@@ -635,7 +642,9 @@ mod tests {
             assert_eq!(editor.selected_rows_in_order(), rows);
         });
         click("select-all-rows", cx);
-        editor.read_with(cx, |editor, _| assert!(editor.selected_rows.is_empty()));
+        editor.read_with(cx, |editor, _| {
+            assert!(editor.pane.selected_rows.is_empty())
+        });
     }
 
     #[gpui::test]
@@ -644,7 +653,9 @@ mod tests {
         let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
         click("row-box-1", cx);
         cx.simulate_keystrokes("escape");
-        editor.read_with(cx, |editor, _| assert!(editor.selected_rows.is_empty()));
+        editor.read_with(cx, |editor, _| {
+            assert!(editor.pane.selected_rows.is_empty())
+        });
     }
 
     #[gpui::test]
@@ -731,7 +742,7 @@ mod tests {
         click("cell-0", cx);
         editor.read_with(cx, |editor, _| {
             assert_eq!(editor.history.current_document(), rows[0]);
-            assert!(editor.row_drag.is_none());
+            assert!(editor.pane.row_drag.is_none());
         });
     }
 
@@ -903,11 +914,14 @@ mod tests {
         let over_box = cx.debug_bounds("row-box-2").unwrap().center();
         cx.simulate_mouse_move(over_box, None, Modifiers::none());
         cx.run_until_parked();
-        editor.read_with(cx, |editor, _| assert!(editor.row_range_preview.is_empty()));
+        editor.read_with(cx, |editor, _| {
+            assert!(editor.pane.row_range_preview.is_empty())
+        });
         cx.simulate_modifiers_change(Modifiers::shift());
         cx.run_until_parked();
         editor.read_with(cx, |editor, _| {
-            let mut previewed: Vec<DocumentId> = editor.row_range_preview.iter().copied().collect();
+            let mut previewed: Vec<DocumentId> =
+                editor.pane.row_range_preview.iter().copied().collect();
             previewed.sort();
             let mut expected = rows[..3].to_vec();
             expected.sort();
@@ -916,7 +930,9 @@ mod tests {
         assert_eq!(selected(&editor, cx), [rows[0]], "nothing is selected yet");
         cx.simulate_modifiers_change(Modifiers::none());
         cx.run_until_parked();
-        editor.read_with(cx, |editor, _| assert!(editor.row_range_preview.is_empty()));
+        editor.read_with(cx, |editor, _| {
+            assert!(editor.pane.row_range_preview.is_empty())
+        });
     }
 
     /// `books` with a "Read" checkbox, its second column.
@@ -1013,6 +1029,6 @@ mod tests {
         let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
         click("row-handle-1", cx);
         assert_eq!(row_order(&editor, books, cx), rows);
-        editor.read_with(cx, |editor, _| assert!(editor.row_drag.is_none()));
+        editor.read_with(cx, |editor, _| assert!(editor.pane.row_drag.is_none()));
     }
 }

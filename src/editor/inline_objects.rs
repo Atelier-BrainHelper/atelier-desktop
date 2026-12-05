@@ -200,7 +200,7 @@ impl Editor {
     /// The selected text with each object written as its label, for the
     /// clipboard.
     pub(super) fn selected_text_with_labels(&self) -> String {
-        let displayed_text = self.displayed_text(self.caret.block);
+        let displayed_text = self.displayed_text(self.pane.caret.block);
         let selected_range = displayed_text.displayed_range(&self.selected_range());
         displayed_text.text[selected_range].to_string()
     }

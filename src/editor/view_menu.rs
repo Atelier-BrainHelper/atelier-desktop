@@ -313,7 +313,7 @@ impl Editor {
         }) {
             self.show_notice(error.to_string());
         }
-        self.table_scroll_x.remove(&owner);
+        self.pane.table_scroll_x.remove(&owner);
         self.show_view_menu_page(ViewMenuPage::Main, cx);
     }
 
@@ -407,7 +407,7 @@ impl Editor {
         {
             self.show_notice(error.to_string());
         }
-        self.table_scroll_x.remove(&owner);
+        self.pane.table_scroll_x.remove(&owner);
         cx.notify();
     }
 

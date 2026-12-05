@@ -49,16 +49,16 @@ impl Editor {
     /// block whose text can't have styles (the title, code), or on selected
     /// blocks.
     pub(super) fn toggle_equation(&mut self, cx: &mut Context<Self>) {
-        if self.has_focused_field() || self.block_selection.is_some() {
+        if self.has_focused_field() || self.pane.block_selection.is_some() {
             return;
         }
-        let block_index = self.caret.block;
+        let block_index = self.pane.caret.block;
         if !self.page().blocks[block_index].kind.holds_styles() {
             return;
         }
         let selected_range = self.selected_range();
         if selected_range.is_empty() {
-            return self.open_equation_field(block_index, self.caret.offset, false, "", cx);
+            return self.open_equation_field(block_index, self.pane.caret.offset, false, "", cx);
         }
         self.start_undo_step(EditKind::Other);
         if let Some(caret) =
@@ -196,12 +196,12 @@ impl Editor {
         if !self.selected_range().is_empty() {
             return false;
         }
-        let block_index = self.caret.block;
+        let block_index = self.pane.caret.block;
         let text = self.caret_block_text();
         let equation_offset = if moving_right {
-            self.caret.offset
-        } else if self.caret.offset > 0 {
-            previous_boundary(text, self.caret.offset)
+            self.pane.caret.offset
+        } else if self.pane.caret.offset > 0 {
+            previous_boundary(text, self.pane.caret.offset)
         } else {
             return false;
         };
@@ -342,7 +342,7 @@ mod tests {
                 .map(|(_, latex)| latex)
                 .collect();
             assert_eq!(drawn, ["x^2"]);
-            assert_eq!(editor.caret, Caret::new(1, 6));
+            assert_eq!(editor.pane.caret, Caret::new(1, 6));
         });
         cx.simulate_keystrokes("secondary-z");
         assert_eq!(block_text_and_marks(&editor, cx).0, "so x^2", "undo");
@@ -380,7 +380,7 @@ mod tests {
         );
         editor.read_with(cx, |editor, _| {
             assert!(editor.equation_editor.is_none());
-            assert_eq!(editor.caret, Caret::new(1, 6));
+            assert_eq!(editor.pane.caret, Caret::new(1, 6));
         });
     }
 
@@ -402,7 +402,7 @@ mod tests {
             assert!(editor.equation_editor.is_none());
             let object_length = INLINE_OBJECT_CHARACTER.len_utf8();
             assert_eq!(
-                editor.caret,
+                editor.pane.caret,
                 Caret::new(1, 6 + object_length),
                 "still after x^2"
             );
@@ -430,7 +430,7 @@ mod tests {
         );
         editor.read_with(cx, |editor, _| {
             assert!(editor.equation_editor.is_none());
-            assert_eq!(editor.caret, Caret::new(1, after_equation));
+            assert_eq!(editor.pane.caret, Caret::new(1, after_equation));
         });
         // From the left, it opens with the cursor at its start; Left leaves.
         editor.update(cx, |editor, cx| editor.set_caret(Caret::new(1, 3), cx));
@@ -442,7 +442,7 @@ mod tests {
         cx.simulate_keystrokes("left");
         editor.read_with(cx, |editor, _| {
             assert!(editor.equation_editor.is_none());
-            assert_eq!(editor.caret, Caret::new(1, 3));
+            assert_eq!(editor.pane.caret, Caret::new(1, 3));
         });
     }
 

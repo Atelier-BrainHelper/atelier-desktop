@@ -97,7 +97,7 @@ impl Editor {
     fn mention_menu_query(&self) -> Option<&str> {
         let mention_menu = self.mention_menu.as_ref()?;
         self.caret_block_text()
-            .get(mention_menu.at_offset + 1..self.caret.offset)
+            .get(mention_menu.at_offset + 1..self.pane.caret.offset)
     }
 
     /// The pages and dates matching the query, best first: the pages,
@@ -137,8 +137,8 @@ impl Editor {
             return;
         };
         let at_offset = mention_menu.at_offset;
-        let still_valid = mention_menu.block_index == self.caret.block
-            && self.caret.offset > at_offset
+        let still_valid = mention_menu.block_index == self.pane.caret.block
+            && self.pane.caret.offset > at_offset
             && self.caret_block_text().get(at_offset..at_offset + 1) == Some("@")
             && !self
                 .mention_menu_query()
@@ -199,7 +199,7 @@ impl Editor {
         // One step for the whole choice: undo brings back the `@query` text.
         self.start_undo_step(EditKind::Other);
         let block_index = mention_menu.block_index;
-        let query_range = mention_menu.at_offset..self.caret.offset;
+        let query_range = mention_menu.at_offset..self.pane.caret.offset;
         let at_caret = Caret::new(block_index, mention_menu.at_offset);
         let caret_after_mention = self.edit_page(|page| {
             page.replace_text(block_index, query_range, "");
@@ -308,7 +308,7 @@ impl Editor {
     /// "Backlinks" under the last block: the pages mentioning the open page,
     /// each opening it on a click. `None` when no page mentions it.
     pub(super) fn render_backlinks(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let backlinks = self.workspace.backlinks(self.shown_page);
+        let backlinks = self.workspace.backlinks(self.pane.shown_page);
         if backlinks.is_empty() {
             return None;
         }
@@ -358,7 +358,7 @@ impl Editor {
     /// How many pages mention the open page: the backlinks item of the
     /// list changes with it.
     pub(super) fn backlink_count(&self) -> usize {
-        self.workspace.backlinks(self.shown_page).len()
+        self.workspace.backlinks(self.pane.shown_page).len()
     }
 }
 
@@ -408,7 +408,7 @@ mod ui_tests {
                 block.marks,
                 [TextMark::new(0..3, TextStyle::Mention { page: kyoto })]
             );
-            assert_eq!(editor.caret, Caret::new(1, 3));
+            assert_eq!(editor.pane.caret, Caret::new(1, 3));
             assert_eq!(editor.displayed_text(1).text, "@Kyoto");
             assert!(editor.mention_menu.is_none());
         });
@@ -458,7 +458,9 @@ mod ui_tests {
         mention_kyoto(&editor, cx);
         cx.simulate_input("!");
         cx.simulate_keystrokes("left left");
-        editor.read_with(cx, |editor, _| assert_eq!(editor.caret, Caret::new(1, 0)));
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.pane.caret, Caret::new(1, 0))
+        });
     }
 
     #[gpui::test]
@@ -524,6 +526,7 @@ mod ui_tests {
             assert_eq!(editor.workspace.backlinks(kyoto), [journal]);
             assert!(
                 editor
+                    .pane
                     .listed_items
                     .contains(&super::super::ListItem::Backlinks(1))
             );
@@ -576,7 +579,7 @@ mod ui_tests {
         editor.read_with(cx, |editor, _| {
             assert_eq!(editor.displayed_text(1).text, "@Tomorrow");
             assert_eq!(
-                editor.caret,
+                editor.pane.caret,
                 Caret::new(1, INLINE_OBJECT_CHARACTER.len_utf8())
             );
         });

@@ -32,8 +32,8 @@ enum CodeEdge {
 impl Editor {
     /// The edge of inline code the cursor is at, if any.
     fn code_edge_at_caret(&self) -> Option<CodeEdge> {
-        let offset = self.caret.offset;
-        let marks = &self.page().blocks[self.caret.block].marks;
+        let offset = self.pane.caret.offset;
+        let marks = &self.page().blocks[self.pane.caret.block].marks;
         let code_marks = marks.iter().filter(|mark| mark.style == TextStyle::Code);
         let mut edge = None;
         for mark in code_marks {
@@ -55,12 +55,13 @@ impl Editor {
     /// Puts the cursor inside or outside the code at its edge, without
     /// moving it.
     fn set_code_side(&mut self, inside: bool) {
-        self.pending_styles
+        self.pane
+            .pending_styles
             .retain(|(style, _)| *style != TextStyle::Code);
         // Outside is what the core does at an edge: only inside needs a
         // pending style.
         if inside {
-            self.pending_styles.push((TextStyle::Code, true));
+            self.pane.pending_styles.push((TextStyle::Code, true));
         }
     }
 
@@ -68,7 +69,7 @@ impl Editor {
     /// outside) without moving. Returns `false` when there is no edge to
     /// cross: the cursor then moves as usual.
     pub(super) fn cross_code_edge(&mut self, moving_right: bool, cx: &mut Context<Self>) -> bool {
-        if !self.selected_range().is_empty() || self.block_selection.is_some() {
+        if !self.selected_range().is_empty() || self.pane.block_selection.is_some() {
             return false;
         }
         let Some(edge) = self.code_edge_at_caret() else {
@@ -135,7 +136,7 @@ mod tests {
         let (editor, cx) = with_code(cx, Caret::new(1, 7));
         cx.simulate_keystrokes("right");
         editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.caret, Caret::new(1, 8));
+            assert_eq!(editor.pane.caret, Caret::new(1, 8));
             assert!(editor.caret_is_in_code(), "arrived from inside");
         });
         cx.simulate_input("s");
@@ -150,7 +151,7 @@ mod tests {
         let (editor, cx) = with_code(cx, Caret::new(1, 7));
         cx.simulate_keystrokes("right right");
         editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.caret, Caret::new(1, 8), "did not move");
+            assert_eq!(editor.pane.caret, Caret::new(1, 8), "did not move");
             assert!(!editor.caret_is_in_code());
         });
         cx.simulate_input("!");
@@ -166,12 +167,12 @@ mod tests {
         let (editor, cx) = with_code(cx, Caret::new(1, 9));
         cx.simulate_keystrokes("left");
         editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.caret, Caret::new(1, 8));
+            assert_eq!(editor.pane.caret, Caret::new(1, 8));
             assert!(!editor.caret_is_in_code(), "arrived from outside");
         });
         cx.simulate_keystrokes("left");
         editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.caret, Caret::new(1, 8), "did not move");
+            assert_eq!(editor.pane.caret, Caret::new(1, 8), "did not move");
             assert!(editor.caret_is_in_code());
         });
     }
@@ -181,7 +182,7 @@ mod tests {
         let (editor, cx) = with_code(cx, Caret::new(1, 3));
         cx.simulate_keystrokes("right");
         editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.caret, Caret::new(1, 4));
+            assert_eq!(editor.pane.caret, Caret::new(1, 4));
             assert!(!editor.caret_is_in_code(), "before the code");
         });
         cx.simulate_keystrokes("right");
