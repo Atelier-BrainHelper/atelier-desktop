@@ -62,6 +62,11 @@ pub const PAPER_SHEEN_REACH: f32 = 0.42;
 /// text's smudges. Only macOS makes that copy for now.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub const COVER_BLUR_SOURCE_SIZE: u32 = 80;
+/// How strongly the veil over the side panel's cover is blurred while
+/// the panel is resized, as the Gaussian's standard deviation in pixels
+/// of the cover's tiny copy: a very strong blur, saying the image is still
+/// there, waiting for its new width.
+pub const COVER_VEIL_BLUR_SIGMA: f32 = 7.;
 /// The height of the fade at a scrolling edge (the sidebar's list).
 pub const SCROLL_FADE_HEIGHT: f32 = 28.;
 /// How many pixels must be hidden for that fade to reach full strength.

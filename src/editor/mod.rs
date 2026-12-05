@@ -120,6 +120,7 @@ mod page_menu;
 mod page_palette;
 mod pane;
 mod panel_motion;
+mod panel_resize;
 mod property_menu;
 mod read_only_banner;
 mod row_selection;
@@ -472,9 +473,17 @@ pub struct Editor {
     parked_role: side_panel::ParkedRole,
     /// How the side panel moves (see `panel_motion`).
     panel_motion: panel_motion::PanelMotion,
-    /// The width of the page's area at the last frame: the page a panel
-    /// grows over keeps its layout while it is covered.
-    page_area_width: Rc<Cell<Pixels>>,
+    /// Where the page's area was at the last frame: the side panel's edge
+    /// snaps to the dot grid across it, and the page a panel grows over
+    /// keeps its layout while it is covered.
+    page_area_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// The side panel's width as its edge was last dragged to, kept in
+    /// this device's preferences; `None` covers half of the page.
+    panel_width: Option<Pixels>,
+    /// The side panel's edge being dragged (see `panel_resize`).
+    panel_resize: Option<panel_resize::PanelResize>,
+    /// The side panel's cover clearing up after a resize.
+    panel_cover_unveil: Option<panel_resize::CoverUnveil>,
     /// Whether `pane` is the side panel's right now.
     panel_in_place: bool,
     /// Whether the side panel has the keyboard (it was pressed last).
@@ -754,7 +763,10 @@ impl Editor {
             parked_pane: None,
             parked_role: side_panel::ParkedRole::Panel,
             panel_motion: panel_motion::PanelMotion::new(),
-            page_area_width: Rc::default(),
+            page_area_bounds: Rc::default(),
+            panel_width: None,
+            panel_resize: None,
+            panel_cover_unveil: None,
             panel_in_place: false,
             panel_has_focus: false,
             card_lifts: HashMap::new(),
@@ -2452,6 +2464,9 @@ impl Editor {
         if button_is_held && self.drag_cover(event.position.y, cx) {
             return;
         }
+        if button_is_held && self.drag_panel_edge(event.position.x, cx) {
+            return;
+        }
         if self.has_sidebar_drag() {
             if button_is_held {
                 self.update_sidebar_drag(event.position, cx);
@@ -2526,6 +2541,7 @@ impl Editor {
         self.finish_row_drag(cx);
         self.finish_card_drag(cx);
         self.finish_column_resize(cx);
+        self.finish_panel_resize(cx);
         self.finish_block_drag(cx);
         self.finish_marquee(cx);
         let released_press = self.pane.pending_marquee.take();
@@ -4655,9 +4671,9 @@ impl Render for Editor {
                     .child({
                         // Measures the page's area, for the page a side
                         // panel grows over (see `side_panel`).
-                        let page_area_width = self.page_area_width.clone();
+                        let page_area_bounds = self.page_area_bounds.clone();
                         canvas(
-                            move |bounds, _, _| page_area_width.set(bounds.size.width),
+                            move |bounds, _, _| page_area_bounds.set(bounds),
                             |_, _, _, _| {},
                         )
                         .absolute()
@@ -4668,6 +4684,7 @@ impl Render for Editor {
         self.put_in_place(self.panel_has_focus);
         let content = content
             .child(self.render_sidebar(window, cx))
+            .children(self.render_panel_resize_cursor())
             .children(self.render_swipe_arrow(window, cx))
             .children(self.render_marquee(cx))
             .children(self.render_block_menu(window, cx))

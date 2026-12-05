@@ -53,8 +53,9 @@ impl Editor {
 
     /// Saves the next changes of this device's preferences to
     /// `preferences_file`. The app applied the saved ones at launch (see
-    /// `theme::install`).
+    /// `theme::install`); the side panel takes its width from it here.
     pub fn use_preferences_file(&mut self, preferences_file: PreferencesFile) {
+        self.use_saved_panel_width(&preferences_file.load());
         self.preferences_file = Some(preferences_file);
     }
 

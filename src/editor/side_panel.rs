@@ -33,9 +33,7 @@
 use std::time::Instant;
 
 use atelier_core::{Caret, DocumentId};
-use gpui::{
-    AnyElement, Context, CursorStyle, MouseButton, Window, div, list, prelude::*, px, relative, svg,
-};
+use gpui::{AnyElement, Context, CursorStyle, MouseButton, Window, div, list, prelude::*, px, svg};
 
 use super::Editor;
 use super::pane::Pane;
@@ -360,15 +358,16 @@ impl Editor {
         let is_closing = self.parked_role == ParkedRole::ClosingPanel;
         // Out of the page by the part of its width not slid in yet; the
         // page's area clips it, so it comes from the page's own edge.
-        let slid_out_share = (1. - self.panel_motion.slide_amount()) * theme::PANEL_WIDTH_SHARE;
+        let panel_width = self.panel_width_now();
+        let slid_out_width = panel_width * (1. - self.panel_motion.slide_amount());
         div()
             .id("side-panel")
             .debug_selector(|| "side-panel".to_string())
             .absolute()
             .top_0()
-            .right(relative(-slid_out_share))
+            .right(-slid_out_width)
             .bottom_0()
-            .w(relative(theme::PANEL_WIDTH_SHARE))
+            .w(panel_width)
             .occlude()
             .flex()
             .flex_col()
@@ -390,6 +389,7 @@ impl Editor {
             })
             .child(bar)
             .child(blocks)
+            .when(!is_closing, |panel| panel.child(self.render_panel_edge(cx)))
             // A closing panel is closed: nothing in it can be pressed
             // while it slides out.
             .when(is_closing, |panel| {
@@ -409,15 +409,15 @@ impl Editor {
             (palette.page, palette.stroke)
         };
         let growth = self.panel_motion.growth().unwrap_or(1.);
-        let uncovered_share = (1. - theme::PANEL_WIDTH_SHARE) * (1. - growth);
-        let page_width = self.page_area_width.get();
+        let page_width = self.page_area_bounds.get().size.width;
+        let uncovered_width = (page_width - self.panel_width_now()) * (1. - growth);
         div()
             .debug_selector(|| "left-page".to_string())
             .absolute()
             .top(px(theme::TOP_BAR_HEIGHT))
             .left_0()
             .bottom_0()
-            .w(relative(uncovered_share))
+            .w(uncovered_width)
             .overflow_hidden()
             .occlude()
             .bg(page_colour)

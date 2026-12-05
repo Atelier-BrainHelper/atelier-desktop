@@ -113,6 +113,9 @@ pub(super) struct CoverImage {
     /// A tiny copy of the image, which the paper stretches into a blur;
     /// `None` until it is made, or where the system can't make it.
     blurred: Option<Arc<Image>>,
+    /// The tiny copy under a strong blur, veiling the side panel's cover
+    /// while the panel is resized; `None` until it is made.
+    veil: Option<Arc<Image>>,
 }
 
 /// The cover being repositioned.
@@ -186,6 +189,35 @@ pub(crate) fn read_image_file(path: &Path) -> Result<Vec<u8>, String> {
         return Ok(bytes);
     }
     convert_heic_to_jpeg(path)
+}
+
+/// The cover's tiny copy (a PNG) under a strong Gaussian blur, as PNG:
+/// the veil over the side panel's cover while the panel is resized.
+/// `None` if the copy can't be read.
+fn veil_copy(tiny_png: &[u8]) -> Option<Vec<u8>> {
+    let tiny = image::load_from_memory_with_format(tiny_png, image::ImageFormat::Png)
+        .ok()?
+        .to_rgba8();
+    let (width, height) = tiny.dimensions();
+    // The blur reads beyond the copy's sides as transparent, which would
+    // leave the veil's edges see-through over the sharp image. The copy is
+    // first widened by repeating its edge pixels, blurred, then cut back.
+    let margin = (theme::COVER_VEIL_BLUR_SIGMA * 3.).ceil() as u32;
+    let widened = image::RgbaImage::from_fn(width + 2 * margin, height + 2 * margin, |x, y| {
+        let source_x = x.saturating_sub(margin).min(width - 1);
+        let source_y = y.saturating_sub(margin).min(height - 1);
+        let mut pixel = *tiny.get_pixel(source_x, source_y);
+        // A veil hides what is under it.
+        pixel[3] = 255;
+        pixel
+    });
+    let blurred = image::imageops::blur(&widened, theme::COVER_VEIL_BLUR_SIGMA);
+    let blurred = image::imageops::crop_imm(&blurred, margin, margin, width, height).to_image();
+    let mut png = Vec::new();
+    blurred
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .ok()?;
+    Some(png)
 }
 
 /// A copy of the image at most `COVER_BLUR_SOURCE_SIZE` pixels wide or
@@ -467,21 +499,26 @@ impl Editor {
             image: Arc::new(Image::from_bytes(image_format(kind), bytes.to_vec())),
             size: atelier_core::image_size(&bytes),
             blurred: None,
+            veil: None,
         };
         self.cover_images.insert(image_id, cover_image.clone());
         // The tiny copy is made off the interface's thread, then kept.
-        let making = cx
-            .background_executor()
-            .spawn(async move { tiny_copy(&bytes) });
+        let making = cx.background_executor().spawn(async move {
+            let tiny = tiny_copy(&bytes);
+            let veil = tiny.as_deref().and_then(veil_copy);
+            (tiny, veil)
+        });
         cx.spawn(async move |editor, cx| {
-            let Some(tiny) = making.await else {
+            let (tiny, veil) = making.await;
+            if tiny.is_none() && veil.is_none() {
                 return;
-            };
+            }
+            let as_image = |png: Vec<u8>| Arc::new(Image::from_bytes(ImageFormat::Png, png));
             editor
                 .update(cx, |editor, cx| {
                     if let Some(cover_image) = editor.cover_images.get_mut(&image_id) {
-                        cover_image.blurred =
-                            Some(Arc::new(Image::from_bytes(ImageFormat::Png, tiny)));
+                        cover_image.blurred = tiny.map(as_image);
+                        cover_image.veil = veil.map(as_image);
                         cx.notify();
                     }
                 })
@@ -589,18 +626,59 @@ impl Editor {
             .into_any_element()
     }
 
+    /// In tests, the decoded covers stand in for their tiny copies, which
+    /// only the system makes, from images the tests can't decode.
+    #[cfg(test)]
+    pub(super) fn stand_in_for_tiny_copies(&mut self) {
+        for cover_image in self.cover_images.values_mut() {
+            cover_image.blurred = Some(cover_image.image.clone());
+            cover_image.veil = Some(cover_image.image.clone());
+        }
+    }
+
+    /// The veil over the side panel's cover while it is resized and as it
+    /// clears up: the image's tiniest copy stretched over the frame, a
+    /// very strong blur. `None` when there is no veil, or no copy yet.
+    fn panel_cover_veil(
+        &mut self,
+        cover_image: &CoverImage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let opacity = self.panel_cover_veil_opacity(window, cx);
+        if opacity <= 0. {
+            return None;
+        }
+        let veil_image = cover_image.veil.clone().or(cover_image.blurred.clone())?;
+        Some(
+            div()
+                .debug_selector(|| "panel-cover-veil".to_string())
+                .absolute()
+                .size_full()
+                .opacity(opacity)
+                .child(img(veil_image).size_full().object_fit(ObjectFit::Fill)),
+        )
+    }
+
     /// The cover's image, framed at `saved_position` or where it is being
     /// dragged; `None` while it can't be read.
     fn render_cover_image(
         &mut self,
         saved_position: u8,
         reposition: Option<CoverReposition>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let cover_image = self.cover_image(cx)?;
         let saved_position = f32::from(saved_position);
         let position = reposition.map_or(saved_position, |reposition| reposition.position);
-        let frame_width = f32::from(self.pane.cover_frame_width.get());
+        // While the side panel is resized, its cover keeps the width it
+        // had when the edge was pressed, under a veil.
+        let frame_width = self
+            .frozen_panel_cover_width()
+            .unwrap_or_else(|| self.pane.cover_frame_width.get());
+        let frame_width = f32::from(frame_width);
+        let veil = self.panel_cover_veil(&cover_image, window, cx);
         // Before the frame's width is known (a pane's first frame), the
         // image is not drawn: centred, then moved to its place at the next
         // frame, it would be seen jumping.
@@ -620,7 +698,14 @@ impl Editor {
                 .left_0()
                 .size_full(),
             );
-        Some(image.into_any_element())
+        Some(
+            div()
+                .absolute()
+                .size_full()
+                .child(image)
+                .children(veil)
+                .into_any_element(),
+        )
     }
 
     /// The cover across the top of the open page, with its buttons. Just
@@ -641,13 +726,17 @@ impl Editor {
         let content = match cover {
             PageCover::Image {
                 vertical_position, ..
-            } => self.render_cover_image(vertical_position, reposition, cx)?,
+            } => self.render_cover_image(vertical_position, reposition, window, cx)?,
             PageCover::Pattern(pattern) => {
                 pattern_canvas(pattern, theme::COVER_PATTERN_PITCH).into_any_element()
             }
         };
         let content = self.fade_cover_in(content);
         let can_reposition = cover.image().is_some();
+        // While the side panel's edge is held, the buttons are left out in
+        // both panes: the pointer passing over a cover isn't aiming at
+        // them.
+        let shows_buttons = reposition.is_some() || self.panel_resize.is_none();
         let frame_width_cell = self.pane.cover_frame_width.clone();
         let frame_bounds = self.pane.cover_frame_bounds.clone();
         let cover_button = |id: &'static str, label: &'static str| {
@@ -775,7 +864,9 @@ impl Editor {
                     )
                 })
                 // "Change cover", "Reposition" and "Remove" all change it.
-                .when(!self.is_read_only(), |cover| cover.child(buttons))
+                .when(!self.is_read_only() && shows_buttons, |cover| {
+                    cover.child(buttons)
+                })
                 .into_any_element(),
         )
     }
@@ -808,7 +899,9 @@ impl Editor {
         let info = self.workspace.info(page);
         let lacks_icon = info.is_some_and(|info| info.icon.is_none());
         let lacks_cover = self.page().cover.is_none();
-        if !lacks_icon && !lacks_cover {
+        // While the side panel's edge is held, the pointer passing over a
+        // page isn't aiming at its buttons.
+        if (!lacks_icon && !lacks_cover) || self.panel_resize.is_some() {
             return None;
         }
         // The app's own drags (blocks, pages, rows) use plain mouse events,
@@ -930,6 +1023,35 @@ mod tests {
     }
 
     #[test]
+    fn the_veil_is_the_tiny_copy_blurred_at_the_same_size() {
+        // A tiny copy, half black and half white.
+        let mut tiny = image::RgbaImage::new(40, 20);
+        for (x, _, pixel) in tiny.enumerate_pixels_mut() {
+            let value = if x < 20 { 0 } else { 255 };
+            *pixel = image::Rgba([value, value, value, 255]);
+        }
+        let mut tiny_png = Vec::new();
+        tiny.write_to(
+            &mut std::io::Cursor::new(&mut tiny_png),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+        let veil = veil_copy(&tiny_png).expect("a PNG");
+        let veil = image::load_from_memory(&veil).unwrap().to_rgba8();
+        assert_eq!(veil.dimensions(), (40, 20));
+        // The sharp edge between the halves is gone.
+        let left_of_edge = veil.get_pixel(18, 10)[0];
+        let right_of_edge = veil.get_pixel(21, 10)[0];
+        assert!(
+            left_of_edge > 40 && right_of_edge < 215,
+            "{left_of_edge} {right_of_edge}"
+        );
+        // Every pixel hides the image under it, up to the edges.
+        assert!(veil.pixels().all(|pixel| pixel[3] == 255));
+        assert!(veil_copy(b"not a png").is_none());
+    }
+
+    #[test]
     fn heic_photos_are_recognized_by_their_brand() {
         assert!(is_heic(b"\0\0\0\x18ftypheic\0\0\0\0"));
         assert!(is_heic(b"\0\0\0\x18ftypmif1\0\0\0\0"));
@@ -971,12 +1093,8 @@ mod tests {
         let (editor, cx) =
             crate::editor::test_support::open_editor_on(cx, workspace, dune, Caret::new(0, 0));
         set_cover(&editor, &square_png(), cx);
-        // The system makes the blurred copy in the app; the tests can't
-        // decode the image, so the cover stands in for it.
         editor.update(cx, |editor, cx| {
-            for cover_image in editor.cover_images.values_mut() {
-                cover_image.blurred = Some(cover_image.image.clone());
-            }
+            editor.stand_in_for_tiny_copies();
             cx.notify();
         });
         cx.run_until_parked();

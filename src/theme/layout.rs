@@ -12,8 +12,15 @@ pub const DATABASE_SIDE_PADDING: f32 = 96.;
 
 /// Width of the text column in pixels (the default page width).
 pub const PAGE_WIDTH: f32 = 708.;
-/// The share of the page the side panel covers when it opens.
+/// The share of the page the side panel covers until its edge is dragged.
 pub const PANEL_WIDTH_SHARE: f32 = 0.5;
+/// The narrowest the side panel gets: twenty steps of the dot grid.
+pub const PANEL_MIN_WIDTH: f32 = 20. * DOT_PITCH;
+/// How much of the page the side panel always leaves to its left: twelve
+/// steps of the dot grid.
+pub const PANEL_MIN_PAGE_SHOWN: f32 = 12. * DOT_PITCH;
+/// Width of the strip along the side panel's left edge that drags it.
+pub const PANEL_EDGE_GRAB_WIDTH: f32 = 8.;
 /// Height of the side panel's top bar, with its buttons.
 pub const PANEL_BAR_HEIGHT: f32 = 40.;
 /// Size of the side panel's buttons.
