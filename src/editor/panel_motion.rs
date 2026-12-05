@@ -2,6 +2,10 @@
 //! of the page and out again, and on ⌘O it grows over the page it covers
 //! until it becomes the page.
 //!
+//! A centred panel (ADR 0051) goes to full page in three steps: its
+//! content fades out (the panel itself stays), then it grows into the
+//! page's shape, then the page's content fades in.
+//!
 //! This module holds no drawing: it keeps the timing, and
 //! says where things are at each frame, so the motion can be tested
 //! without a window. The panel's state changes at once (open, closed, in
@@ -20,6 +24,22 @@ const GROWTH_DURATION: Duration = Duration::from_millis(330);
 /// Into the growth, when the page's content starts to appear: the panel's
 /// content is laid out again for the full width, out of sight.
 const CONTENT_FADE_START: f32 = 0.35;
+
+/// A centred panel's ⌘O, step 1: how long its content takes to fade out.
+pub(super) const CENTRED_FADE_OUT_DURATION: Duration = Duration::from_millis(120);
+/// Step 2: how long the empty panel takes to grow into the page.
+pub(super) const CENTRED_GROWTH_DURATION: Duration = Duration::from_millis(330);
+/// Step 3: how long the page's content takes to fade in.
+pub(super) const CENTRED_FADE_IN_DURATION: Duration = Duration::from_millis(200);
+
+/// How a panel grows into the page on ⌘O.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GrowthKind {
+    /// From the right edge, the page's content fading in on the way.
+    FromTheSide,
+    /// From the centre, the page's content fading in once grown.
+    FromTheCentre,
+}
 
 /// A slide on its way: from where it started to where it goes.
 #[derive(Clone, Copy, Debug)]
@@ -43,6 +63,17 @@ pub(super) struct PanelMotion {
     growth_start: Option<Instant>,
     /// How far the growth has gone, eased, at the last frame.
     growth: f32,
+    /// How the panel grows.
+    growth_kind: GrowthKind,
+    /// How far into the page's content fading in, after a centred growth
+    /// (0 to 1).
+    content_fade_in: f32,
+    /// A centred panel's ⌘O: when its content started fading out.
+    fade_out_start: Option<Instant>,
+    /// The opacity of the panel's content, at the last frame.
+    panel_content_opacity: f32,
+    /// The fade out ended: the editor can open the page in full page.
+    fade_out_finished: bool,
 }
 
 impl PanelMotion {
@@ -54,6 +85,11 @@ impl PanelMotion {
             slide_target: 0.,
             growth_start: None,
             growth: 0.,
+            growth_kind: GrowthKind::FromTheSide,
+            content_fade_in: 0.,
+            fade_out_start: None,
+            panel_content_opacity: 1.,
+            fade_out_finished: false,
         }
     }
 
@@ -79,8 +115,42 @@ impl PanelMotion {
     pub(super) fn start_growth(&mut self, now: Instant) {
         self.growth_start = Some(now);
         self.growth = 0.;
+        self.growth_kind = GrowthKind::FromTheSide;
         self.slide = None;
         self.slid_in = self.slide_target;
+    }
+
+    /// ⌘O on a centred panel, step 1: its content fades out from `now`.
+    pub(super) fn start_content_fade_out(&mut self, now: Instant) {
+        self.fade_out_start = Some(now);
+        self.fade_out_finished = false;
+    }
+
+    /// Whether the panel's content is fading out (step 1).
+    pub(super) fn is_fading_out(&self) -> bool {
+        self.fade_out_start.is_some()
+    }
+
+    /// Stops a fade out: the panel closed meanwhile. Its content shows
+    /// again.
+    pub(super) fn cancel_fade_out(&mut self) {
+        self.fade_out_start = None;
+        self.fade_out_finished = false;
+        self.panel_content_opacity = 1.;
+    }
+
+    /// Whether the fade out just ended, once: the editor then opens the
+    /// page in full page, and the panel grows (steps 2 and 3).
+    pub(super) fn take_finished_fade_out(&mut self) -> bool {
+        std::mem::take(&mut self.fade_out_finished)
+    }
+
+    /// Steps 2 and 3, from `now`: the emptied centred panel grows into the
+    /// page, then the page's content fades in.
+    pub(super) fn start_centred_growth(&mut self, now: Instant) {
+        self.start_growth(now);
+        self.growth_kind = GrowthKind::FromTheCentre;
+        self.content_fade_in = 0.;
     }
 
     /// Ends every motion at once (reduced motion, or the tests).
@@ -89,17 +159,50 @@ impl PanelMotion {
         self.slid_in = self.slide_target;
         self.growth_start = None;
         self.growth = 0.;
+        self.fade_out_start = None;
+        self.panel_content_opacity = 1.;
     }
 
     /// Moves the motion to `now`.
     pub(super) fn advance(&mut self, now: Instant) {
-        if let Some(growth_start) = self.growth_start {
-            let progress = progress_since(growth_start, now, GROWTH_DURATION);
+        if let Some(fade_out_start) = self.fade_out_start {
+            let progress = progress_since(fade_out_start, now, CENTRED_FADE_OUT_DURATION);
             if progress >= 1. {
-                self.growth_start = None;
-                self.growth = 0.;
+                self.fade_out_start = None;
+                self.panel_content_opacity = 0.;
+                self.fade_out_finished = true;
             } else {
-                self.growth = ease_in_out(progress);
+                self.panel_content_opacity = 1. - ease_in(progress);
+            }
+        }
+        if let Some(growth_start) = self.growth_start {
+            match self.growth_kind {
+                GrowthKind::FromTheSide => {
+                    let progress = progress_since(growth_start, now, GROWTH_DURATION);
+                    if progress >= 1. {
+                        self.growth_start = None;
+                        self.growth = 0.;
+                    } else {
+                        self.growth = ease_in_out(progress);
+                    }
+                }
+                GrowthKind::FromTheCentre => {
+                    let growth_progress =
+                        progress_since(growth_start, now, CENTRED_GROWTH_DURATION);
+                    let fade_in_progress = progress_since(
+                        growth_start + CENTRED_GROWTH_DURATION,
+                        now,
+                        CENTRED_FADE_IN_DURATION,
+                    );
+                    if fade_in_progress >= 1. {
+                        self.growth_start = None;
+                        self.growth = 0.;
+                        self.content_fade_in = 0.;
+                    } else {
+                        self.growth = ease_in_out(growth_progress.min(1.));
+                        self.content_fade_in = ease_out(fade_in_progress.max(0.));
+                    }
+                }
             }
         }
         if self.slid_in == self.slide_target {
@@ -129,7 +232,20 @@ impl PanelMotion {
 
     /// Whether a frame must follow.
     pub(super) fn is_animating(&self) -> bool {
-        self.slid_in != self.slide_target || self.growth_start.is_some()
+        self.slid_in != self.slide_target
+            || self.growth_start.is_some()
+            || self.fade_out_start.is_some()
+            || self.fade_out_finished
+    }
+
+    /// The opacity of the panel's own content: fading out before a
+    /// centred panel grows (step 1), 1 otherwise.
+    pub(super) fn panel_content_opacity(&self) -> f32 {
+        if self.fade_out_start.is_some() || self.fade_out_finished {
+            self.panel_content_opacity
+        } else {
+            1.
+        }
     }
 
     /// How far the panel has slid into the page: 0 out, 1 in place.
@@ -151,9 +267,15 @@ impl PanelMotion {
     /// The opacity of the page's content while the panel grows into it:
     /// hidden at first, then fading in. 1 when it isn't growing.
     pub(super) fn page_content_opacity(&self) -> f32 {
-        self.growth().map_or(1., |growth| {
-            ((growth - CONTENT_FADE_START) / (1. - CONTENT_FADE_START)).clamp(0., 1.)
-        })
+        let Some(growth) = self.growth() else {
+            return 1.;
+        };
+        match self.growth_kind {
+            GrowthKind::FromTheSide => {
+                ((growth - CONTENT_FADE_START) / (1. - CONTENT_FADE_START)).clamp(0., 1.)
+            }
+            GrowthKind::FromTheCentre => self.content_fade_in,
+        }
     }
 }
 
@@ -233,6 +355,38 @@ mod tests {
         motion.advance(start + Duration::from_millis(300));
         assert!(motion.page_content_opacity() > 0.5);
         motion.advance(start + GROWTH_DURATION);
+        assert_eq!(motion.growth(), None);
+        assert_eq!(motion.page_content_opacity(), 1.);
+        assert!(!motion.is_animating());
+    }
+
+    #[test]
+    fn a_centred_panel_empties_grows_then_shows_the_page() {
+        let start = Instant::now();
+        let mut motion = PanelMotion::new();
+        // 1. Its content fades out, the panel staying where it is.
+        motion.start_content_fade_out(start);
+        motion.advance(start + Duration::from_millis(60));
+        let fading = motion.panel_content_opacity();
+        assert!(fading > 0. && fading < 1., "{fading}");
+        assert!(!motion.take_finished_fade_out());
+        motion.advance(start + CENTRED_FADE_OUT_DURATION);
+        assert_eq!(motion.panel_content_opacity(), 0.);
+        assert!(motion.take_finished_fade_out(), "time to switch");
+        assert!(!motion.take_finished_fade_out(), "said once");
+        // 2. It grows into the page, its content still hidden.
+        let switch = start + CENTRED_FADE_OUT_DURATION;
+        motion.start_centred_growth(switch);
+        motion.advance(switch + CENTRED_GROWTH_DURATION / 2);
+        let growth = motion.growth().unwrap();
+        assert!(growth > 0. && growth < 1., "{growth}");
+        assert_eq!(motion.page_content_opacity(), 0.);
+        // 3. Grown: the page's content fades in.
+        motion.advance(switch + CENTRED_GROWTH_DURATION + CENTRED_FADE_IN_DURATION / 2);
+        assert_eq!(motion.growth(), Some(1.));
+        let appearing = motion.page_content_opacity();
+        assert!(appearing > 0. && appearing < 1., "{appearing}");
+        motion.advance(switch + CENTRED_GROWTH_DURATION + CENTRED_FADE_IN_DURATION);
         assert_eq!(motion.growth(), None);
         assert_eq!(motion.page_content_opacity(), 1.);
         assert!(!motion.is_animating());

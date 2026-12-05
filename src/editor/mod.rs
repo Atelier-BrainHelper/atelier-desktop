@@ -4314,7 +4314,7 @@ impl Render for Editor {
         self.refresh_icon_picker();
         self.sidebar_row_bounds.borrow_mut().clear();
         // First: the side panel's pane may leave once its motion ends.
-        if self.advance_panel_motion(Instant::now()) {
+        if self.advance_panel_motion(Instant::now(), cx) {
             window.request_animation_frame();
         }
         self.keep_panel_valid(cx);

@@ -1733,7 +1733,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn command_o_opens_a_centred_page_in_full_page_at_once(cx: &mut TestAppContext) {
+    fn command_o_grows_a_centred_page_into_the_full_page(cx: &mut TestAppContext) {
         let (mut workspace, books, _, [dune, _]) = books();
         let owner = ViewsOwner::Database(books);
         let view = workspace.database(books).unwrap().views()[0].id;
@@ -1747,11 +1747,38 @@ mod tests {
         assert!(is_drawn("centred-panel-veil", cx));
         cx.simulate_keystrokes("secondary-o");
         cx.run_until_parked();
+        // Step 1: the panel's content fades out; the panel stays open.
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.panel_page(), Some(dune));
+            assert!(editor.panel_motion.is_fading_out());
+        });
+        assert!(is_drawn("centred-panel-veil", cx));
+        // Steps 2 and 3, once faded out.
+        editor.update(cx, |editor, cx| {
+            let faded_out =
+                std::time::Instant::now() + crate::editor::panel_motion::CENTRED_FADE_OUT_DURATION;
+            editor.advance_panel_motion(faded_out, cx);
+        });
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
         editor.read_with(cx, |editor, _| {
             assert_eq!(editor.history.current_document(), dune);
             assert_eq!(editor.panel_page(), None);
         });
         assert!(!is_drawn("centred-panel-veil", cx));
-        assert!(!is_drawn("left-page", cx), "no growth from the right edge");
+        // The page grows from the panel's place in the centre, not from
+        // the right edge.
+        assert!(is_drawn("centred-growth", cx));
+        assert!(!is_drawn("left-page", cx));
+        let growing = cx.debug_bounds("centred-growth-card").unwrap();
+        let page_area = cx.debug_bounds("centred-growth").unwrap();
+        assert!(
+            growing.size.width < page_area.size.width,
+            "it starts smaller"
+        );
+        editor.update(cx, |editor, _| editor.panel_motion.finish());
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert!(!is_drawn("centred-growth", cx), "gone once grown");
     }
 }

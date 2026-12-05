@@ -27,8 +27,8 @@
 //!
 //! A view may open its rows "in the centre" instead (ADR 0051): the same
 //! panel, drawn in the middle of the page over a veil, fading in and
-//! rising a little. A press on the veil closes it; ⌘O opens its page in
-//! full page at once. It can't be resized.
+//! rising a little. A press on the veil closes it; on ⌘O it grows from
+//! the centre until it fills the page. It can't be resized.
 //!
 //! The panel slides in from the page's right edge and out again; on ⌘O
 //! it grows over the page until it becomes the page (see
@@ -162,6 +162,8 @@ impl Editor {
             return self.report_unreadable_page(row, cx);
         }
         self.panel_centred = centred;
+        // A ⌘O fading the panel's content out gives way to the new row.
+        self.panel_motion.cancel_fade_out();
         self.close_fields(cx);
         // Leaving the panel's page saves it at once, as leaving a page does.
         self.save_now();
@@ -216,6 +218,7 @@ impl Editor {
         self.close_fields(cx);
         self.put_in_place(false);
         self.panel_has_focus = false;
+        self.panel_motion.cancel_fade_out();
         // Closed now; drawn while it slides out.
         self.parked_role = ParkedRole::ClosingPanel;
         self.panel_motion.slide_out();
@@ -229,8 +232,23 @@ impl Editor {
     /// ⌘O, or the panel's button: opens the panel's page in full page (in
     /// the history), closing the panel. The panel's pane becomes the
     /// page's, with its caret, selection and scroll; it grows over the
-    /// page it leaves.
+    /// page it leaves. A centred panel first lets its content fade out
+    /// (see `panel_motion`): the page opens when it has.
     pub(super) fn open_panel_in_full_page(&mut self, cx: &mut Context<Self>) {
+        if self.panel_page().is_none() || self.panel_motion.is_fading_out() {
+            return;
+        }
+        if self.panel_centred && !cx.reduce_motion() {
+            self.panel_motion.start_content_fade_out(Instant::now());
+            cx.notify();
+            return;
+        }
+        self.switch_panel_to_full_page(cx);
+    }
+
+    /// [`Editor::open_panel_in_full_page`], once the panel is ready to
+    /// grow.
+    fn switch_panel_to_full_page(&mut self, cx: &mut Context<Self>) {
         let Some(page) = self.panel_page() else {
             return;
         };
@@ -244,21 +262,29 @@ impl Editor {
         self.parked_role = ParkedRole::LeftPage;
         self.history.visit(page, place_left);
         self.show_page_kept_in_place(page);
-        self.panel_motion.start_growth(Instant::now());
-        // The growth starts from the panel on the right: a centred one
-        // becomes the page at once.
-        if cx.reduce_motion() || self.panel_centred {
+        if self.panel_centred {
+            self.panel_motion.start_centred_growth(Instant::now());
+        } else {
+            self.panel_motion.start_growth(Instant::now());
+        }
+        if cx.reduce_motion() {
             self.panel_motion.finish();
             self.drop_parked_pane();
         }
         cx.notify();
     }
 
-    /// Before drawing: moves the panel to this frame, and forgets the
-    /// parked pane once a closing panel has left the page or a panel has
-    /// grown into it. Returns whether a frame must follow.
-    pub(super) fn advance_panel_motion(&mut self, now: Instant) -> bool {
+    /// Before drawing: moves the panel to this frame, opens a centred
+    /// panel's page in full page once its content has faded out, and
+    /// forgets the parked pane once a closing panel has left the page or a
+    /// panel has grown into it. Returns whether a frame must follow.
+    pub(super) fn advance_panel_motion(&mut self, now: Instant, cx: &mut Context<Self>) -> bool {
         self.panel_motion.advance(now);
+        if self.panel_motion.take_finished_fade_out() && self.is_panel_open() {
+            self.switch_panel_to_full_page(cx);
+            // The growth starts at this frame.
+            self.panel_motion.advance(now);
+        }
         let is_over = match self.parked_role {
             ParkedRole::Panel => false,
             ParkedRole::ClosingPanel => self.panel_motion.has_slid_out(),
@@ -304,6 +330,9 @@ impl Editor {
         Some(match self.parked_role {
             ParkedRole::Panel | ParkedRole::ClosingPanel => {
                 self.with_pane(true, |editor| editor.render_panel_pane(window, cx))
+            }
+            ParkedRole::LeftPage if self.panel_centred => {
+                self.with_pane(true, |editor| editor.render_centred_growth(window, cx))
             }
             ParkedRole::LeftPage => {
                 self.with_pane(true, |editor| editor.render_left_page(window, cx))
@@ -410,8 +439,8 @@ impl Editor {
                     .on_mouse_move(cx.listener(Self::on_mouse_move))
                     .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             })
-            .child(bar)
-            .child(blocks);
+            .child(bar.opacity(self.panel_motion.panel_content_opacity()))
+            .child(blocks.opacity(self.panel_motion.panel_content_opacity()));
         let panel = if self.panel_centred {
             self.place_centred_panel(panel, is_closing, cx)
         } else {
@@ -492,6 +521,81 @@ impl Editor {
             .size_full()
             .child(veil)
             .child(panel)
+            .into_any_element()
+    }
+
+    /// After ⌘O on the centred panel, the page it leaves (its pane in
+    /// place) and the panel growing from the centre into the whole page:
+    /// a card of the page's colour, its corners less and less round, over
+    /// the page and its veil fading away. The new page's content fades in
+    /// under the card as the card fades out (see
+    /// `PanelMotion::page_content_opacity`). Below the top bar, which
+    /// already shows the new page.
+    fn render_centred_growth(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.prepare_pane_for_frame(window, cx);
+        let (page_colour, edge_colour, shadow, backdrop) = {
+            let palette = theme::palette(cx);
+            (
+                palette.page,
+                palette.stroke,
+                palette.overlay_shadow(1.),
+                palette.backdrop,
+            )
+        };
+        let growth = self.panel_motion.growth().unwrap_or(1.);
+        let left_behind = 1. - growth;
+        let area = self.page_area_bounds.get().size;
+        let below_bar = area.height - px(theme::TOP_BAR_HEIGHT);
+        // Where the centred panel was, from under the top bar.
+        let start_width = (area.width - px(2. * theme::CENTRED_PANEL_MARGIN))
+            .min(px(theme::CENTRED_PANEL_MAX_WIDTH))
+            .max(px(0.));
+        let start_left = (area.width - start_width) / 2.;
+        let start_top = px(theme::CENTRED_PANEL_MARGIN - theme::TOP_BAR_HEIGHT);
+        let start_height = area.height - px(2. * theme::CENTRED_PANEL_MARGIN);
+        let between = |start: gpui::Pixels, end: gpui::Pixels| start + (end - start) * growth;
+        let card = div()
+            .debug_selector(|| "centred-growth-card".to_string())
+            .absolute()
+            .left(between(start_left, px(0.)))
+            .top(between(start_top, px(0.)))
+            .w(between(start_width, area.width))
+            .h(between(start_height, below_bar))
+            .rounded(px(theme::CENTRED_PANEL_RADIUS * left_behind))
+            .bg(page_colour)
+            .border_1()
+            .border_color(edge_colour)
+            .shadow(vec![shadow])
+            .opacity(1. - self.panel_motion.page_content_opacity());
+        div()
+            .debug_selector(|| "centred-growth".to_string())
+            .absolute()
+            .top(px(theme::TOP_BAR_HEIGHT))
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .occlude()
+            .child(
+                // The page left, fading with its veil.
+                div()
+                    .absolute()
+                    .size_full()
+                    .bg(page_colour)
+                    .opacity(left_behind)
+                    .child(
+                        list(
+                            self.pane.block_list.clone(),
+                            cx.processor(|editor, item_index, window, cx| {
+                                editor.with_pane(true, |editor| {
+                                    editor.render_list_item(item_index, window, cx)
+                                })
+                            }),
+                        )
+                        .size_full(),
+                    )
+                    .child(div().absolute().size_full().bg(backdrop)),
+            )
+            .child(card)
             .into_any_element()
     }
 
