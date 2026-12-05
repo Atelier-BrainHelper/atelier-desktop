@@ -13,10 +13,12 @@
 #      the version released.
 #   3. From 0.1.0 on, checks that the core has this version's golden
 #      workspace committed (`scripts/check-golden-workspace.sh`, ADR 0037).
-#   4. Removes old bundles (`--clean`: also the whole `target/` folders).
-#   5. Runs `scripts/check.sh` of the core and of the desktop app.
-#   6. Shows what it will do and asks you to type the version to confirm.
-#   7. In each repository, core first: merges `proto` into `main`, tags it,
+#   4. Checks the release notes, `release-notes/<version>.md`: written,
+#      no longer a draft, in the format (`scripts/release-notes.py`, ADR 0050).
+#   5. Removes old bundles (`--clean`: also the whole `target/` folders).
+#   6. Runs `scripts/check.sh` of the core and of the desktop app.
+#   7. Shows what it will do and asks you to type the version to confirm.
+#   8. In each repository, core first: merges `proto` into `main`, tags it,
 #      pushes `main` and the tag, goes back to `proto`.
 #
 # The order matters: the workflow clones the core at the same tag, so the core
@@ -109,6 +111,9 @@ done
 
 step "Checking the golden workspace"
 scripts/check-golden-workspace.sh "${core}" "${version}"
+
+step "Checking the release notes"
+python3 scripts/release-notes.py check "${version}"
 
 step "Cleaning"
 rm -rf "${desktop}/target/bundle"

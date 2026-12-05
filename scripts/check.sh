@@ -5,7 +5,8 @@
 #   1. formatting   (cargo fmt)
 #   2. lints        (cargo clippy, warnings are errors)
 #   3. tests        (cargo test)
-#   4. script tests (the release script's golden workspace check)
+#   4. script tests (the release script's golden workspace check, the
+#                    release notes' format check)
 #
 # The core has its own checks in its repository (`../atelier-core/scripts/check.sh`).
 #
@@ -38,5 +39,6 @@ cargo test
 
 step "Script tests"
 scripts/test-check-golden-workspace.sh
+python3 scripts/test-release-notes.py
 
 step "All checks passed"
