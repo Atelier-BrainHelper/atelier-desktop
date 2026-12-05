@@ -497,6 +497,8 @@ impl Editor {
                 self.show_notice(error.to_string());
             }
         }
+        // Choosing a number shows that many rows, even the one already set.
+        self.forget_loaded_rows(owner);
         self.show_view_menu_page(ViewMenuPage::Main, cx);
     }
 

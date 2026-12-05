@@ -2989,7 +2989,7 @@ impl Editor {
                     self.render_gallery_load_more(ViewsOwner::Database(database), hidden_count, cx)
                 }
                 Some(&ListItem::Board { database, .. }) => {
-                    self.render_board(ViewsOwner::Database(database), None, cx)
+                    self.render_board(ViewsOwner::Database(database), cx)
                 }
                 Some(ListItem::Backlinks(_)) => self
                     .render_backlinks(cx)
@@ -4228,8 +4228,6 @@ impl Editor {
     pub(super) fn prepare_pane_for_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.forget_last_frame_bounds();
         self.pane.page_viewport = self.pane.block_list.viewport_bounds();
-        // Drawn again in this frame, where they are on screen.
-        self.pane.inline_more_lines.borrow_mut().clear();
         self.sync_block_list();
         self.prepare_caret_reveal();
         self.advance_block_flash(window);
@@ -4378,7 +4376,6 @@ impl Render for Editor {
                 // The root hears an event last: everything inside has
                 // scrolled by then.
                 editor.after_scroll();
-                editor.load_more_rows_on_scroll(event, cx);
                 editor.follow_swipe(event, window, cx);
             }))
             .on_mouse_down(

@@ -22,10 +22,9 @@ use atelier_core::{
     BlockKind, CalendarDate, DataSourceState, DocumentId, EditKind, PropertyType, RowLimit,
     ViewLayout, ViewSource, ViewsOwner,
 };
-use gpui::{
-    AnyElement, Context, CursorStyle, MouseButton, ScrollEvent, canvas, div, prelude::*, px,
-};
+use gpui::{AnyElement, Context, CursorStyle, MouseButton, ScrollEvent, div, prelude::*, px};
 
+use super::gallery::load_more_button;
 use super::icon_picker::displayed_icon;
 use super::table::{self, ui_icon};
 use super::{Editor, displayed_title};
@@ -196,63 +195,43 @@ impl Editor {
             .into_any_element()
     }
 
-    /// How many rows a view block shows in this frame: its shown view's
-    /// row limit, once more for each time it loaded more.
-    pub(super) fn inline_row_limit(&self, owner: ViewsOwner) -> usize {
-        let step = self
-            .workspace
+    /// How many rows a view block shows at first, and adds at each "Load
+    /// more": its shown view's "Rows shown".
+    pub(super) fn view_block_rows_per_load(&self, owner: ViewsOwner) -> usize {
+        self.workspace
             .database(owner.database())
             .map_or(RowLimit::default(), |database| {
                 self.shown_view(owner, database).row_limit
             })
-            .rows();
-        let steps = self
-            .pane
-            .inline_row_steps
-            .borrow()
-            .get(&owner)
-            .copied()
-            .unwrap_or(0);
-        step * (steps + 1)
+            .rows()
     }
 
-    /// Scrolling down loads the next rows of the view blocks whose "more
-    /// rows" line is in view, in either pane. Not for a sideways gesture.
-    pub(super) fn load_more_rows_on_scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
-        let downwards = event.delta.pixel_delta(px(20.)).y < px(0.);
-        if !downwards || self.scroll_axis.holds_vertical() {
-            return;
-        }
-        let mut loaded = false;
-        for pane in std::iter::once(&self.pane).chain(self.parked_pane.as_ref()) {
-            let viewport = pane.page_viewport;
-            // A trackpad sends several events between two frames: a line
-            // loads one step, then is forgotten until it is drawn again.
-            pane.inline_more_lines
-                .borrow_mut()
-                .retain(|owner, line_bounds| {
-                    let in_view = line_bounds.top() < viewport.bottom()
-                        && line_bounds.bottom() > viewport.top();
-                    if in_view {
-                        *pane
-                            .inline_row_steps
-                            .borrow_mut()
-                            .entry(*owner)
-                            .or_insert(0) += 1;
-                        loaded = true;
-                    }
-                    !in_view
-                });
-        }
-        if loaded {
-            cx.notify();
-        }
+    /// How many rows a view block shows: its "Rows shown", once more for
+    /// each "Load more" clicked since the page opened or the setting
+    /// changed.
+    pub(super) fn inline_row_limit(&self, owner: ViewsOwner) -> usize {
+        let loads = self.pane.inline_row_loads.get(&owner).copied().unwrap_or(0);
+        self.view_block_rows_per_load(owner) * (loads + 1)
     }
 
-    /// Under a view block with rows left to show: how many, noting where
-    /// it is drawn (see [`Editor::load_more_rows_on_scroll`]). `None` when
-    /// every row is shown.
-    fn render_more_rows_line(
+    /// "Load more" under a view block: shows its "Rows shown" again.
+    fn load_more_view_block_rows(&mut self, owner: ViewsOwner, cx: &mut Context<Self>) {
+        *self.pane.inline_row_loads.entry(owner).or_insert(0) += 1;
+        cx.notify();
+    }
+
+    /// Forgets the rows and cards loaded in a view block, which shows its
+    /// "Rows shown" again: after the setting changes.
+    pub(super) fn forget_loaded_rows(&mut self, owner: ViewsOwner) {
+        self.pane.inline_row_loads.remove(&owner);
+        self.pane
+            .board_card_limits
+            .retain(|(card_owner, _), _| *card_owner != owner);
+    }
+
+    /// "Load more" under a view block's table or gallery with rows left
+    /// to show. `None` when every row is shown.
+    fn render_view_block_load_more(
         &self,
         block_index: usize,
         owner: ViewsOwner,
@@ -260,34 +239,18 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let hidden_row_count = row_count.saturating_sub(self.inline_row_limit(owner));
-        let more_lines = self.pane.inline_more_lines.clone();
         (hidden_row_count > 0).then(|| {
-            div()
-                .debug_selector(move || format!("inline-database-more-{block_index}"))
-                .relative()
-                .h(px(32.))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .px(px(8.))
-                .text_size(px(14.))
-                .text_color(theme::palette(cx).text_muted)
-                .child(ui_icon("icons/table.svg", 16.).text_color(theme::palette(cx).text_muted))
-                .child(match hidden_row_count {
-                    1 => "1 more row".to_string(),
-                    count => format!("{count} more rows"),
-                })
-                .child(
-                    canvas(
-                        move |line_bounds, _, _| {
-                            more_lines.borrow_mut().insert(owner, line_bounds);
-                        },
-                        |_, _, _, _| {},
-                    )
-                    .absolute()
-                    .size_full(),
-                )
-                .into_any_element()
+            load_more_button(
+                ("view-block-load-more", block_index),
+                hidden_row_count.min(self.view_block_rows_per_load(owner)),
+                cx,
+            )
+            .debug_selector(move || format!("view-block-load-more-{block_index}"))
+            .mt(px(4.))
+            .on_click(cx.listener(move |editor, _, _, cx| {
+                editor.load_more_view_block_rows(owner, cx);
+            }))
+            .into_any_element()
         })
     }
 
@@ -373,17 +336,20 @@ impl Editor {
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(self.render_view_tabs(owner, cx))
                         .child(self.render_inline_gallery(owner, cx))
-                        .children(self.render_more_rows_line(block_index, owner, rows.len(), cx)),
+                        .children(self.render_view_block_load_more(
+                            block_index,
+                            owner,
+                            rows.len(),
+                            cx,
+                        )),
                 )
                 .into_any_element();
         }
         // Under the tabs: the board's columns, or the table's header, rows
         // and "+ New page".
         let body: Vec<AnyElement> = if self.shows_board(owner) {
-            let mut board_parts =
-                vec![self.render_board(owner, Some(self.inline_row_limit(owner)), cx)];
-            board_parts.extend(self.render_more_rows_line(block_index, owner, rows.len(), cx));
-            board_parts
+            // Each column has its own "Load more".
+            vec![self.render_board(owner, cx)]
         } else {
             let mut table_parts = vec![self.render_table_header(owner, cx)];
             table_parts.extend(
@@ -395,7 +361,12 @@ impl Editor {
             if !self.is_read_only() {
                 table_parts.push(self.render_new_table_row(owner, cx));
             }
-            table_parts.extend(self.render_more_rows_line(block_index, owner, rows.len(), cx));
+            table_parts.extend(self.render_view_block_load_more(
+                block_index,
+                owner,
+                rows.len(),
+                cx,
+            ));
             table_parts
         };
         let table = div()
@@ -665,39 +636,6 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn a_view_block_shows_25_rows_then_25_more_when_scrolled_to_its_bottom(
-        cx: &mut TestAppContext,
-    ) {
-        let (workspace, notes, _) = notes_with_books(60);
-        let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
-        cx.simulate_resize(gpui::size(px(1200.), px(800.)));
-        cx.run_until_parked();
-        assert!(is_drawn("row-box-24", cx));
-        assert!(!is_drawn("row-box-25", cx));
-        assert!(is_drawn("inline-database-more-1", cx));
-
-        // Down to the block's bottom.
-        editor.update(cx, |editor, cx| {
-            editor.pane.block_list.scroll_to(gpui::ListOffset {
-                item_ix: 1,
-                offset_in_item: px(700.),
-            });
-            cx.notify();
-        });
-        cx.run_until_parked();
-        assert!(!is_drawn("row-box-25", cx), "in view, but not scrolled to");
-        cx.simulate_event(gpui::ScrollEvent {
-            position: gpui::point(px(600.), px(400.)),
-            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-30.))),
-            touch_phase: gpui::TouchPhase::Moved,
-            ..gpui::ScrollEvent::default()
-        });
-        cx.run_until_parked();
-        assert!(is_drawn("row-box-49", cx));
-        assert!(!is_drawn("row-box-50", cx), "one step at a time");
-    }
-
     /// "Notes" with two view blocks, one under the other: "Books" (block
     /// 1) and "Films" (block 2), a row each.
     fn notes_with_two_view_blocks() -> (Workspace, DocumentId, [ViewsOwner; 2]) {
@@ -780,71 +718,103 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn a_burst_of_scroll_events_loads_one_step(cx: &mut TestAppContext) {
-        // A trackpad sends several events between two frames: the "more
-        // rows" line, drawn once, loads one step, not one per event.
-        let (workspace, notes, _) = notes_with_books(200);
-        let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
-        cx.simulate_resize(gpui::size(px(1200.), px(800.)));
-        cx.run_until_parked();
-        editor.update(cx, |editor, cx| {
-            editor.pane.block_list.scroll_to(gpui::ListOffset {
-                item_ix: 1,
-                offset_in_item: px(700.),
-            });
-            cx.notify();
-        });
-        cx.run_until_parked();
-        let owner = editor.read_with(cx, |editor, _| {
-            *editor
-                .pane
-                .inline_more_lines
-                .borrow()
-                .keys()
-                .next()
-                .unwrap()
-        });
-        editor.update(cx, |editor, cx| {
-            for _ in 0..5 {
-                editor.load_more_rows_on_scroll(
-                    &gpui::ScrollEvent {
-                        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-10.))),
-                        touch_phase: gpui::TouchPhase::Moved,
-                        ..gpui::ScrollEvent::default()
-                    },
-                    cx,
-                );
-            }
-        });
-        editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.inline_row_limit(owner), 50);
-        });
-    }
-
-    #[gpui::test]
-    fn scrolling_down_keeps_loading_rows_step_after_step(cx: &mut TestAppContext) {
-        let (workspace, notes, _) = notes_with_books(100);
-        let (_, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
-        cx.simulate_resize(gpui::size(px(1200.), px(800.)));
-        cx.run_until_parked();
-        // Scrolls down the way a trackpad does, over the table, until the
-        // block's last row shows (or long after it should have).
-        for _ in 0..400 {
-            if is_drawn("row-box-99", cx) {
-                break;
-            }
+    /// Scrolls the open page down, the way a trackpad does, over the
+    /// first view block.
+    fn scroll_down(times: usize, cx: &mut VisualTestContext) {
+        for _ in 0..times {
             cx.simulate_event(gpui::ScrollEvent {
                 position: gpui::point(px(600.), px(400.)),
                 delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-40.))),
                 touch_phase: gpui::TouchPhase::Moved,
                 ..gpui::ScrollEvent::default()
             });
-            cx.update(|window, cx| window.simulate_next_frame(cx));
             cx.run_until_parked();
         }
-        assert!(is_drawn("row-box-99", cx), "every step loaded");
-        assert!(!is_drawn("inline-database-more-1", cx));
+    }
+
+    #[gpui::test]
+    fn load_more_under_a_view_block_shows_its_rows_shown_again(cx: &mut TestAppContext) {
+        let (workspace, notes, _) = notes_with_books(60);
+        let (_, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        cx.simulate_resize(gpui::size(px(1200.), px(8000.)));
+        cx.run_until_parked();
+        assert!(is_drawn("row-box-24", cx));
+        assert!(!is_drawn("row-box-25", cx));
+
+        click("view-block-load-more-1", cx);
+        assert!(is_drawn("row-box-49", cx));
+        assert!(!is_drawn("row-box-50", cx), "25 more, not every row");
+
+        click("view-block-load-more-1", cx);
+        assert!(is_drawn("row-box-59", cx));
+        assert!(
+            !is_drawn("view-block-load-more-1", cx),
+            "every row is shown"
+        );
+    }
+
+    #[gpui::test]
+    fn scrolling_to_a_view_block_bottom_loads_nothing(cx: &mut TestAppContext) {
+        let (workspace, notes, _) = notes_with_books(200);
+        let (_, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+        cx.run_until_parked();
+        scroll_down(60, cx);
+        assert!(
+            is_drawn("view-block-load-more-1", cx),
+            "the bottom is in view"
+        );
+        assert!(!is_drawn("row-box-25", cx));
+    }
+
+    #[gpui::test]
+    fn choosing_rows_shown_forgets_the_rows_loaded_before(cx: &mut TestAppContext) {
+        let (workspace, notes, books) = notes_with_books(120);
+        let block = workspace.page(notes).unwrap().blocks[1].id;
+        let owner = ViewsOwner::Block {
+            page: notes,
+            block,
+            database: books,
+        };
+        let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        cx.simulate_resize(gpui::size(px(1200.), px(8000.)));
+        click("view-block-load-more-1", cx);
+        click("view-block-load-more-1", cx);
+        assert!(is_drawn("row-box-74", cx));
+
+        editor.update(cx, |editor, cx| editor.toggle_view_menu(owner, cx));
+        click("view-row-limit", cx);
+        click("view-row-limit-10", cx);
+        editor.update(cx, |editor, cx| editor.close_view_menu(cx));
+        assert!(is_drawn("row-box-9", cx));
+        assert!(!is_drawn("row-box-10", cx), "10 rows, not 10 × 3");
+    }
+
+    #[gpui::test]
+    fn a_gallery_view_block_loads_more_cards_by_its_rows_shown(cx: &mut TestAppContext) {
+        let (mut workspace, notes, books) = notes_with_books(30);
+        let block = workspace.page(notes).unwrap().blocks[1].id;
+        let owner = ViewsOwner::Block {
+            page: notes,
+            block,
+            database: books,
+        };
+        let view = workspace.views(owner).unwrap()[0].id;
+        workspace
+            .edit_views(owner, |views| {
+                views.set_view_layout(view, atelier_core::ViewLayout::Gallery)?;
+                views.set_row_limit(view, RowLimit::Ten)
+            })
+            .unwrap();
+        let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        cx.simulate_resize(gpui::size(px(1200.), px(8000.)));
+        cx.run_until_parked();
+        let shown_cards = |cx: &mut VisualTestContext| {
+            editor.read_with(cx, |editor, _| editor.gallery_card_rows(owner).len())
+        };
+        assert_eq!(shown_cards(cx), 10);
+        click("view-block-load-more-1", cx);
+        assert_eq!(shown_cards(cx), 20);
     }
 
     #[gpui::test]
@@ -912,48 +882,6 @@ mod tests {
         cx.run_until_parked();
         assert!(is_drawn("view-menu", cx));
         assert!(!is_drawn("view-row-limit", cx));
-    }
-
-    #[gpui::test]
-    fn a_short_block_keeps_its_row_limit_until_the_page_is_scrolled_down(cx: &mut TestAppContext) {
-        // 10 rows at a time: the block's bottom is in view as soon as the
-        // page opens.
-        let (mut workspace, notes, books) = notes_with_books(30);
-        let block = workspace.page(notes).unwrap().blocks[1].id;
-        let owner = ViewsOwner::Block {
-            page: notes,
-            block,
-            database: books,
-        };
-        let view = workspace.views(owner).unwrap()[0].id;
-        workspace
-            .edit_views(owner, |views| views.set_row_limit(view, RowLimit::Ten))
-            .unwrap();
-        let (_, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
-        for _ in 0..3 {
-            cx.update(|window, cx| window.simulate_next_frame(cx));
-            cx.run_until_parked();
-        }
-        assert!(is_drawn("row-box-9", cx));
-        assert!(
-            !is_drawn("row-box-10", cx),
-            "no rows loaded without a scroll"
-        );
-
-        // Scrolling down with the bottom in view loads the next ones, one
-        // step at a time.
-        cx.simulate_event(gpui::ScrollEvent {
-            position: gpui::point(px(600.), px(400.)),
-            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-30.))),
-            touch_phase: gpui::TouchPhase::Moved,
-            ..gpui::ScrollEvent::default()
-        });
-        for _ in 0..3 {
-            cx.update(|window, cx| window.simulate_next_frame(cx));
-            cx.run_until_parked();
-        }
-        assert!(is_drawn("row-box-19", cx));
-        assert!(!is_drawn("row-box-20", cx));
     }
 
     #[gpui::test]

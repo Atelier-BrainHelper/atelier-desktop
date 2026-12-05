@@ -98,17 +98,28 @@ impl Editor {
         hasher.finish()
     }
 
+    /// How many cards a board's column shows at first, and adds at each
+    /// "Load more": [`BOARD_CARDS_PER_LOAD`] in full page, the view's
+    /// "Rows shown" in a view block.
+    fn board_cards_per_load(&self, owner: ViewsOwner) -> usize {
+        match owner {
+            ViewsOwner::Database(_) => BOARD_CARDS_PER_LOAD,
+            ViewsOwner::Block { .. } => self.view_block_rows_per_load(owner),
+        }
+    }
+
     /// How many cards a board's column shows, before its "Load more".
     fn board_column_limit(&self, owner: ViewsOwner, option: Option<SelectOptionId>) -> usize {
         self.pane
             .board_card_limits
             .get(&(owner, option))
             .copied()
-            .unwrap_or(BOARD_CARDS_PER_LOAD)
+            .unwrap_or_else(|| self.board_cards_per_load(owner))
     }
 
     /// "Load more" under a board's column: it shows
-    /// [`BOARD_CARDS_PER_LOAD`] more cards. Kept until the window closes.
+    /// [`Editor::board_cards_per_load`] more cards. Kept until the window
+    /// closes, or in a view block until its "Rows shown" changes.
     fn load_more_cards(
         &mut self,
         owner: ViewsOwner,
@@ -118,7 +129,7 @@ impl Editor {
         let limit = self.board_column_limit(owner, option);
         self.pane
             .board_card_limits
-            .insert((owner, option), limit + BOARD_CARDS_PER_LOAD);
+            .insert((owner, option), limit + self.board_cards_per_load(owner));
         cx.notify();
     }
 
@@ -172,15 +183,10 @@ impl Editor {
         self.open_row(row, cx);
     }
 
-    /// A database's board: its columns side by side, each showing its first
-    /// `limit` cards (all of them for `None`). When it groups by nothing, a
-    /// line saying so instead.
-    pub(super) fn render_board(
-        &self,
-        owner: ViewsOwner,
-        limit: Option<usize>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    /// A database's board: its columns side by side, each showing its
+    /// first cards, then "Load more". When it groups by nothing, a line
+    /// saying so instead.
+    pub(super) fn render_board(&self, owner: ViewsOwner, cx: &mut Context<Self>) -> AnyElement {
         let database_id = owner.database();
         let Some(database) = self.workspace.database(database_id) else {
             return div().into_any_element();
@@ -218,15 +224,8 @@ impl Editor {
                 // The cards, with the line showing where a dragged card
                 // would land above one of them.
                 let column_limit = self.board_column_limit(owner, option);
-                let shown_count = column
-                    .rows
-                    .len()
-                    .min(column_limit)
-                    .min(limit.unwrap_or(usize::MAX));
-                // Inside a page, the line under the database opens it in
-                // full page instead.
-                let loads_more = shown_count < column.rows.len()
-                    && limit.is_none_or(|limit| column_limit < limit);
+                let shown_count = column.rows.len().min(column_limit);
+                let loads_more = shown_count < column.rows.len();
                 let mut cards: Vec<AnyElement> = Vec::new();
                 for (card_index, &row) in column.rows.iter().take(shown_count).enumerate() {
                     let lands_above = drop_target.is_some_and(|target| {
@@ -286,7 +285,7 @@ impl Editor {
                     cards.push(
                         load_more_button(
                             ("board-load-more", column_index),
-                            hidden_count.min(BOARD_CARDS_PER_LOAD),
+                            hidden_count.min(self.board_cards_per_load(owner)),
                             cx,
                         )
                         .debug_selector(move || format!("board-load-more-{column_index}"))
@@ -698,5 +697,51 @@ mod tests {
         let (_, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
         assert!(is_drawn("inline-database-1", cx));
         assert!(is_drawn("board-card-0-0", cx), "Write has no status");
+    }
+
+    #[gpui::test]
+    fn a_board_view_block_shows_its_rows_shown_in_each_column(cx: &mut TestAppContext) {
+        let mut workspace = Workspace::new();
+        let notes = workspace.create_page("Notes");
+        let (tasks, block) = workspace
+            .create_database_view(
+                notes,
+                1,
+                atelier_core::ViewSource::New {
+                    title: "Tasks".into(),
+                },
+            )
+            .unwrap();
+        let owner = ViewsOwner::Block {
+            page: notes,
+            block,
+            database: tasks,
+        };
+        workspace
+            .add_property(tasks, "Status", PropertyType::status_with_default_options())
+            .unwrap();
+        for number in 0..30 {
+            workspace
+                .add_database_row(tasks, format!("Task {number}"))
+                .unwrap();
+        }
+        let view = workspace.views(owner).unwrap()[0].id;
+        workspace
+            .edit_views(owner, |views| {
+                views.set_view_layout(view, ViewLayout::Board { group_by: None })?;
+                views.set_row_limit(view, atelier_core::RowLimit::Ten)
+            })
+            .unwrap();
+        let (_, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        cx.simulate_resize(gpui::size(px(1200.), px(8000.)));
+        // Every task has no status: they are all in the first column.
+        assert!(is_drawn("board-card-0-9", cx));
+        assert!(!is_drawn("board-card-0-10", cx));
+        click("board-load-more-0", cx);
+        assert!(is_drawn("board-card-0-19", cx));
+        assert!(
+            !is_drawn("board-card-0-20", cx),
+            "10 more, as the view says"
+        );
     }
 }

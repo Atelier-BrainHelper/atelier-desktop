@@ -373,7 +373,7 @@ impl Editor {
     /// The rows whose cards a gallery shows: the first ones of its shown
     /// view, as many as "Load more" allows in full page, or as its row
     /// limit allows in a view block.
-    fn gallery_card_rows(&self, owner: ViewsOwner) -> Vec<DocumentId> {
+    pub(super) fn gallery_card_rows(&self, owner: ViewsOwner) -> Vec<DocumentId> {
         let database_id = owner.database();
         let mut rows = self.shown_rows(owner);
         let limit = if self.page().id == database_id {
