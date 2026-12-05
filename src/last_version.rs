@@ -52,6 +52,14 @@ impl LastVersionFile {
         Ok(Self::at(app_data_folder()?.join(LAST_VERSION_FILE_NAME)))
     }
 
+    /// The version that last ran on this device, without noting anything:
+    /// `None` if none was noted, or the file can't be read.
+    pub fn last_run(&self) -> Option<String> {
+        let text = fs::read_to_string(&self.path).ok()?;
+        let version = text.trim();
+        (!version.is_empty()).then(|| version.to_string())
+    }
+
     /// Notes that `running` runs now, and says which older version ran
     /// before it, if this is the first launch after an update.
     ///
@@ -171,6 +179,16 @@ fn compare_pre_releases(left: &[&str], right: &[&str]) -> Ordering {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_last_version_run_is_read_without_being_changed() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = LastVersionFile::at(folder.path().join(LAST_VERSION_FILE_NAME));
+        assert_eq!(file.last_run(), None, "nothing noted yet");
+        file.record_launch("0.0.4");
+        assert_eq!(file.last_run().as_deref(), Some("0.0.4"));
+        assert_eq!(file.last_run().as_deref(), Some("0.0.4"), "still the same");
+    }
 
     #[test]
     fn versions_are_ordered_like_releases() {

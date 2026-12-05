@@ -125,7 +125,7 @@ impl UpgradeScreen {
             // format, so trying again would change nothing.
             Ok(upgraded) => match upgraded
                 .open()
-                .map_err(|error| error.to_string())
+                .map_err(|error| crate::startup::OpenFailure::from(error.to_string()))
                 .and_then(ready_to_show)
             {
                 Ok((workspace, start_page)) => {
@@ -133,7 +133,7 @@ impl UpgradeScreen {
                     window.remove_window();
                     return;
                 }
-                Err(reason) => (Retry::Nothing, reason),
+                Err(failure) => (Retry::Nothing, failure.message),
             },
         };
         log::error!("the workspace could not be made ready: {failure}");
