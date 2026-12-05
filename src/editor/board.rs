@@ -12,7 +12,7 @@
 //! by" page.
 //!
 //! A card is dragged to another column, or another place, by its body (see
-//! `card_drag`); a press without a drag opens its page.
+//! `card_drag`); a press without a drag opens its page in the side panel.
 //!
 //! A board is drawn in one item of the page's list. It scrolls sideways
 //! when its columns are wider than the window, like a table. So that a big
@@ -169,7 +169,7 @@ impl Editor {
         if let Err(error) = result {
             self.show_notice(error.to_string());
         }
-        self.open_document(row, cx);
+        self.open_row(row, cx);
     }
 
     /// A database's board: its columns side by side, each showing its first
@@ -553,7 +553,7 @@ mod tests {
         cx.simulate_click(beside, gpui::Modifiers::none());
         cx.run_until_parked();
         editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.history.current_document(), write);
+            assert_eq!(editor.panel_page(), Some(write));
         });
     }
 
@@ -601,7 +601,7 @@ mod tests {
         editor.read_with(cx, |editor, _| {
             let database = editor.workspace.database(tasks).unwrap();
             let new_row = *database.source().rows().last().unwrap();
-            assert_eq!(editor.history.current_document(), new_row);
+            assert_eq!(editor.panel_page(), Some(new_row));
             let in_progress = database
                 .source()
                 .property(status)

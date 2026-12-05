@@ -92,6 +92,9 @@ const PAGE_PROPERTY_IDS: usize = usize::MAX / 2;
 
 /// Width of the property names at the top of a row's page.
 const PAGE_PROPERTY_NAME_WIDTH: f32 = 160.;
+/// Space above and below a value at the top of a row's page, between its
+/// lines of options when they wrap.
+const PAGE_PROPERTY_VALUE_PADDING_Y: f32 = 5.;
 
 /// The icon shown before a property's name, by type (a Lucide icon of
 /// `assets/icons/`). The `match` lists every type, with no `_`: a new type
@@ -285,13 +288,13 @@ impl Editor {
     }
 
     /// "New" right of the view tabs: adds an empty row at the end and opens
-    /// it, ready for its title.
+    /// it in the side panel, ready for its title.
     pub(super) fn add_table_row(&mut self, owner: ViewsOwner, cx: &mut Context<Self>) {
         let database_id = owner.database();
         self.start_undo_step(EditKind::Other);
         if let Ok(row_id) = self.workspace.add_database_row(database_id, "") {
             self.give_new_row_its_filter_values(owner, row_id);
-            self.open_document(row_id, cx);
+            self.open_row(row_id, cx);
         }
     }
 
@@ -914,7 +917,7 @@ impl Editor {
                         }
                         window.focus(&editor.focus_handle, cx);
                         editor.close_fields(cx);
-                        editor.open_document(row_id, cx);
+                        editor.open_row(row_id, cx);
                     }))
                     .into_any_element();
             }
@@ -1034,24 +1037,30 @@ impl Editor {
             .map(|(column_index, property)| {
                 let value = row_values
                     .and_then(|values| database.source().visible_value(values, property.id));
+                // Unlike a table's cell, a page's value grows: its options
+                // wrap onto more lines.
                 let value_area = div()
                     .flex_1()
                     .min_w_0()
-                    .h(px(ROW_HEIGHT))
+                    .min_h(px(ROW_HEIGHT))
                     .flex()
                     .flex_row()
+                    .flex_wrap()
                     .items_center()
                     .px(px(8.))
+                    .py(px(PAGE_PROPERTY_VALUE_PADDING_Y))
                     .rounded(px(4.))
                     .overflow_hidden();
                 div()
                     .flex()
                     .flex_row()
-                    .items_center()
+                    // The name stays on the value's first line.
+                    .items_start()
                     .text_size(px(14.))
                     .child(
                         div()
                             .w(px(PAGE_PROPERTY_NAME_WIDTH))
+                            .h(px(ROW_HEIGHT))
                             .flex_none()
                             .flex()
                             .items_center()
@@ -1457,7 +1466,7 @@ mod tests {
                 .rows()
                 .to_vec();
             assert_eq!(rows.len(), 2);
-            assert_eq!(editor.history.current_document(), rows[1]);
+            assert_eq!(editor.panel_page(), Some(rows[1]));
         });
     }
 
@@ -1478,6 +1487,49 @@ mod tests {
             let picker = editor.icon_picker.as_ref().expect("the picker opens");
             assert_eq!(picker.target, IconTarget::Page(first_row));
         });
+    }
+
+    #[gpui::test]
+    fn a_page_property_wraps_its_options(cx: &mut TestAppContext) {
+        let mut workspace = Workspace::new();
+        let films = workspace.create_database("Films");
+        let genre = workspace
+            .add_property(
+                films,
+                "Genre",
+                PropertyType::MultiSelect {
+                    options: Vec::new(),
+                },
+            )
+            .unwrap();
+        let options = [
+            "Science fiction",
+            "True story",
+            "Thriller",
+            "Drama",
+            "Adventure",
+            "Romance",
+            "Documentary",
+        ]
+        .map(|name| {
+            workspace
+                .add_option(films, genre, name, atelier_core::OptionColor::Default)
+                .unwrap()
+        });
+        let dune = workspace.add_database_row(films, "Dune").unwrap();
+        workspace
+            .set_property_value(dune, genre, PropertyValue::MultiSelect(options.to_vec()))
+            .unwrap();
+        let (_, cx) = open_editor_on(cx, workspace, dune, Caret::new(0, 0));
+        cx.simulate_resize(gpui::size(px(800.), px(900.)));
+        cx.run_until_parked();
+        let cell = cx
+            .debug_bounds(format!("cell-{}", PAGE_PROPERTY_IDS + 1).leak())
+            .unwrap();
+        assert!(
+            f32::from(cell.size.height) > ROW_HEIGHT,
+            "{cell:?} has two lines"
+        );
     }
 
     #[gpui::test]

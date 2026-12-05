@@ -29,6 +29,7 @@
 //! - `block_menu`: the menu of a ⋮⋮ click or a right-click on a block;
 //! - `notice`: the bar that shows errors (a page that can't be opened…);
 //! - `pane`: the state of the page on screen (ADR 0048);
+//! - `side_panel`: a row opened on the right, over the page (ADR 0048);
 //! - `read_only_banner`: the bar of a read-only workspace (a newer
 //!   Atelier's, ADR 0039), whose edits are all refused;
 //! - `notification_card`: a card in the corner that tells about something
@@ -122,6 +123,7 @@ mod read_only_banner;
 mod row_selection;
 mod settings;
 mod shortcuts_screen;
+mod side_panel;
 mod sidebar;
 mod sidebar_drag;
 mod sidebar_folds;
@@ -253,6 +255,7 @@ actions!(
         ToggleSettings,
         ToggleSidebar,
         ShowKeyboardShortcuts,
+        OpenInFullPage,
     ]
 );
 
@@ -456,6 +459,22 @@ pub struct Editor {
     /// The page on screen: the document shown, the caret and selections,
     /// the block list, the drags, the tables' and cards' state (see `pane`).
     pane: pane::Pane,
+    /// The pane not in place while the side panel is open: the panel's,
+    /// or the page's while the panel's is in place (see `side_panel`).
+    /// `None` when the panel is closed.
+    parked_pane: Option<pane::Pane>,
+    /// Whether `pane` is the side panel's right now.
+    panel_in_place: bool,
+    /// Whether the side panel has the keyboard (it was pressed last).
+    panel_has_focus: bool,
+    /// The gallery and board cards lifting, lifted or settling (see
+    /// `card_lift`).
+    card_lifts: HashMap<card_lift::CardKey, card_lift::CardLift>,
+    /// The row box under the pointer, and its table.
+    hovered_row_box: Option<(ViewsOwner, DocumentId)>,
+    /// The rows a Shift+click on the hovered box would select, shown
+    /// lightly while Shift is held.
+    row_range_preview: HashSet<DocumentId>,
     /// The block menu (⋮⋮ click or right-click), when open.
     block_menu: Option<BlockMenu>,
     /// The link field of Cmd+K, when open: it then receives the keyboard.
@@ -720,6 +739,12 @@ impl Editor {
             expanded_in_sidebar: HashSet::new(),
             focus_handle: cx.focus_handle(),
             pane: pane::Pane::new(start_page, caret),
+            parked_pane: None,
+            panel_in_place: false,
+            panel_has_focus: false,
+            card_lifts: HashMap::new(),
+            hovered_row_box: None,
+            row_range_preview: HashSet::new(),
             block_menu: None,
             link_editor: None,
             equation_editor: None,
@@ -1630,7 +1655,7 @@ impl Editor {
         {
         } else if !self.selected_range().is_empty() {
             self.pane.selection_anchor = self.pane.caret.offset;
-        } else {
+        } else if !self.close_panel(cx) {
             self.select_caret_block(cx);
         }
         cx.notify();
@@ -1908,6 +1933,8 @@ impl Editor {
     /// history. Does nothing for an unknown document; one that can't be
     /// read is reported.
     fn open_document(&mut self, document_id: DocumentId, cx: &mut Context<Self>) {
+        // Another page in full page: the side panel closes.
+        self.close_panel(cx);
         let readable = match self.workspace.info(document_id).map(|info| info.kind) {
             Some(DocumentKind::Whiteboard) => self.workspace.open_whiteboard(document_id).is_some(),
             _ => self.workspace.open_page(document_id).is_some(),
@@ -1960,6 +1987,7 @@ impl Editor {
 
     fn go_back(&mut self, _: &GoBack, _: &mut Window, cx: &mut Context<Self>) {
         self.close_fields(cx);
+        self.close_panel(cx);
         if self.history.go_back().is_some() {
             self.show_current_document(cx);
         }
@@ -1967,6 +1995,7 @@ impl Editor {
 
     fn go_forward(&mut self, _: &GoForward, _: &mut Window, cx: &mut Context<Self>) {
         self.close_fields(cx);
+        self.close_panel(cx);
         if self.history.go_forward().is_some() {
             self.show_current_document(cx);
         }
@@ -2053,6 +2082,13 @@ impl Editor {
             self.forget_deleted_pages();
             return cx.notify();
         };
+        // The change was in the side panel's page: the panel shows it.
+        if self.panel_page() == Some(restored_caret.page) {
+            self.focus_pane(true, cx);
+            self.forget_deleted_pages();
+            return self.set_caret(restored_caret.caret, cx);
+        }
+        self.focus_pane(false, cx);
         if restored_caret.page != self.history.current_document() {
             self.history.visit(restored_caret.page);
             self.show_current_document(cx);
@@ -2096,9 +2132,9 @@ impl Editor {
         self.pane.table_scroll_x.clear();
         self.pane.selected_rows.clear();
         self.pane.last_clicked_row = None;
-        self.pane.hovered_row_box = None;
-        self.pane.card_lifts.clear();
-        self.pane.row_range_preview.clear();
+        self.hovered_row_box = None;
+        self.card_lifts.clear();
+        self.row_range_preview.clear();
         self.pane.row_drag = None;
         self.pane.card_drag = None;
         let title_end = self.page().title().len();
@@ -2523,8 +2559,13 @@ impl Editor {
             .collect();
         // Before loading them: a page showing more databases than the
         // workspace keeps loaded pages must not push itself out of memory.
-        self.workspace
-            .set_pages_in_view(std::iter::once(page_id).chain(inline_databases.iter().copied()));
+        // The other pane's page too, while the side panel is open.
+        let other_pane_page = self.parked_pane.as_ref().map(|pane| pane.shown_page);
+        self.workspace.set_pages_in_view(
+            std::iter::once(page_id)
+                .chain(other_pane_page)
+                .chain(inline_databases.iter().copied()),
+        );
         for database_id in inline_databases {
             self.workspace.open_database(database_id);
         }
@@ -2753,7 +2794,8 @@ impl Editor {
         }
         self.keep_gallery_covers_decoded(item_index, cx);
         let item_content = if item_index < block_count {
-            let editor_focused = self.focus_handle.is_focused(window);
+            let editor_focused =
+                self.focus_handle.is_focused(window) && !self.draws_unfocused_pane();
             let depth = self.page().blocks[item_index].depth;
             let is_selected = self.pane.selected_blocks.contains(&item_index);
             // The highlight leaves out the space above the block, so that
@@ -2933,6 +2975,12 @@ impl Editor {
             .w_full()
             .flex()
             .justify_center()
+            // Room for the block handles, left of the page's column, inside
+            // the list (which clips at its edges): half of the window is
+            // often narrower than the column.
+            .when(self.panel_in_place, |row| {
+                row.px(px(theme::PANEL_PAGE_INSET))
+            })
             // A press in the margin, beside the text column, starts a
             // selection rectangle (the column handles presses inside it).
             .on_mouse_down(
@@ -4106,6 +4154,40 @@ impl Editor {
     /// A listener for a page's key (typing, arrows, Enter, styles…): it
     /// does nothing while a whiteboard is shown, unless a field or the
     /// sidebar's tree has the keyboard (see [`Editor::keys_go_to_page`]).
+    /// Gets the pane in place ready to be drawn: forgets where its rows,
+    /// cards and cover were, brings its block list up to date with its
+    /// page, moves its caret and flash, and resets what its blocks record
+    /// while they are drawn.
+    pub(super) fn prepare_pane_for_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.forget_last_frame_bounds();
+        self.pane.page_viewport = self.pane.block_list.viewport_bounds();
+        self.sync_block_list();
+        self.prepare_caret_reveal();
+        self.advance_block_flash(window);
+        self.reset_block_layouts();
+        self.pane.caret_look = self.advance_caret_motion(Instant::now(), window, cx);
+    }
+
+    /// Forgets where the pane in place drew its rows, board cards and
+    /// cover: drawing records them again.
+    fn forget_last_frame_bounds(&mut self) {
+        self.pane.table_row_bounds.borrow_mut().clear();
+        self.pane.board_bounds.borrow_mut().clear();
+        self.pane.cover_image_bounds.set(None);
+        self.pane.cover_frame_bounds.set(None);
+    }
+
+    /// Empties what the blocks of the pane in place record while they are
+    /// drawn (their text layouts, their page links' smudges), and works
+    /// out which blocks are hidden and which are selected.
+    fn reset_block_layouts(&mut self) {
+        let block_count = self.page().blocks.len();
+        *self.pane.block_layouts.borrow_mut() = vec![None; block_count];
+        self.pane.page_link_smudges.borrow_mut().clear();
+        self.pane.hidden_blocks = self.page().hidden_blocks();
+        self.pane.selected_blocks = self.selected_group().unwrap_or(0..0);
+    }
+
     fn page_action<A: Action>(
         cx: &mut Context<Self>,
         handler: impl Fn(&mut Self, &A, &mut Window, &mut Context<Self>) + 'static,
@@ -4127,11 +4209,10 @@ impl Render for Editor {
         self.frame_number += 1;
         self.refresh_icon_picker();
         self.sidebar_row_bounds.borrow_mut().clear();
-        self.pane.table_row_bounds.borrow_mut().clear();
-        self.pane.board_bounds.borrow_mut().clear();
-        // Set again if the cover is drawn in this frame.
-        self.pane.cover_image_bounds.set(None);
-        self.pane.cover_frame_bounds.set(None);
+        self.keep_panel_valid(cx);
+        // The page is drawn with its pane in place; the side panel then
+        // draws itself with its own (see `side_panel`).
+        self.put_in_place(false);
         self.keep_open_documents_valid(cx);
         let showing_whiteboard = self.shows_whiteboard();
         if let Some(view) = &self.pane.whiteboard {
@@ -4139,10 +4220,10 @@ impl Render for Editor {
             self.workspace
                 .set_pages_in_view([view.id, self.pane.shown_page]);
             self.advance_whiteboard_glide(window);
+            self.forget_last_frame_bounds();
+            self.reset_block_layouts();
         } else {
-            self.sync_block_list();
-            self.prepare_caret_reveal();
-            self.advance_block_flash(window);
+            self.prepare_pane_for_frame(window, cx);
             self.advance_card_lifts(window);
         }
         self.schedule_save(cx);
@@ -4158,11 +4239,6 @@ impl Render for Editor {
                     .push(typed_at.elapsed());
             });
         }
-        let block_count = self.page().blocks.len();
-        *self.pane.block_layouts.borrow_mut() = vec![None; block_count];
-        self.pane.page_link_smudges.borrow_mut().clear();
-        self.pane.hidden_blocks = self.page().hidden_blocks();
-        self.pane.selected_blocks = self.selected_group().unwrap_or(0..0);
         let window_corners = window_frame::corner_radii(window);
         let frame_time = Instant::now();
         let sidebar_is_in_use = self.settings_panel.is_some()
@@ -4178,9 +4254,6 @@ impl Render for Editor {
         let menu_buttons_are_fading = self.menu_hover_trail.advance(frame_time);
         if sidebar_is_fading || page_links_are_fading || menu_buttons_are_fading {
             window.request_animation_frame();
-        }
-        if !showing_whiteboard {
-            self.pane.caret_look = self.advance_caret_motion(frame_time, window, cx);
         }
         let sidebar_layout = self.sidebar_motion.layout();
         // Where the free part of a board starts, right of a pinned sidebar
@@ -4204,6 +4277,11 @@ impl Render for Editor {
         if self.sidebar_motion.is_animating() || self.sidebar_folds.is_animating() {
             window.request_animation_frame();
         }
+        let side_panel = if showing_whiteboard {
+            None
+        } else {
+            self.render_side_panel(window, cx)
+        };
 
         let content = div()
             .relative()
@@ -4390,6 +4468,9 @@ impl Render for Editor {
             ))
             .on_action(Self::page_action(cx, Self::show_character_palette))
             .on_action(cx.listener(Self::go_back))
+            .on_action(cx.listener(|editor, _: &OpenInFullPage, _, cx| {
+                editor.open_panel_in_full_page(cx);
+            }))
             .on_action(cx.listener(Self::go_forward))
             .on_action(Self::page_action(cx, |editor, _: &TurnIntoText, _, cx| {
                 editor.turn_into(BlockKind::Paragraph, cx)
@@ -4486,6 +4567,11 @@ impl Render for Editor {
                     .border_color(theme::palette(cx).stroke)
                     .flex()
                     .flex_col()
+                    // A press on the page gives it the keyboard back from
+                    // the side panel, before anything inside handles it.
+                    .capture_any_mouse_down(cx.listener(|editor, _, _, cx| {
+                        editor.focus_pane(false, cx);
+                    }))
                     .child(self.render_top_bar(window, cx))
                     .children(self.render_read_only_banner(cx))
                     .children(self.render_notice(cx))
@@ -4500,15 +4586,23 @@ impl Render for Editor {
                                 list(
                                     self.pane.block_list.clone(),
                                     cx.processor(|editor, item_index, window, cx| {
-                                        editor.render_list_item(item_index, window, cx)
+                                        editor.with_pane(false, |editor| {
+                                            editor.render_list_item(item_index, window, cx)
+                                        })
                                     }),
                                 )
                                 .size_full(),
                             )
-                            .child(self.render_input_fallback(cx)),
+                            .when(!self.draws_unfocused_pane(), |blocks| {
+                                blocks.child(self.render_input_fallback(cx))
+                            }),
                     )
                     .children(self.render_database_drop_outline(cx))
-            }))
+                    .children(side_panel)
+            }));
+        // The floating menus belong to the pane with the keyboard.
+        self.put_in_place(self.panel_has_focus);
+        let content = content
             .child(self.render_sidebar(window, cx))
             .children(self.render_swipe_arrow(window, cx))
             .children(self.render_marquee(cx))

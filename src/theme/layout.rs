@@ -12,6 +12,18 @@ pub const DATABASE_SIDE_PADDING: f32 = 96.;
 
 /// Width of the text column in pixels (the default page width).
 pub const PAGE_WIDTH: f32 = 708.;
+/// The share of the page the side panel covers when it opens.
+pub const PANEL_WIDTH_SHARE: f32 = 0.5;
+/// Height of the side panel's top bar, with its buttons.
+pub const PANEL_BAR_HEIGHT: f32 = 40.;
+/// Size of the side panel's buttons.
+pub const PANEL_BUTTON_SIZE: f32 = 28.;
+/// Size of the icons in the side panel's buttons.
+pub const PANEL_BUTTON_ICON_SIZE: f32 = 16.;
+/// Space left and right of the page's column in the side panel, two dots
+/// of the grid: it keeps the block handles inside the panel's list, which
+/// clips at its edges, when the panel is narrower than the column.
+pub const PANEL_PAGE_INSET: f32 = 24.;
 /// Width of the pinned sidebar. It sits [`PAGE_INSET`] from the window's
 /// edges, like the page, so both start on a line of the dot grid.
 pub const SIDEBAR_WIDTH: f32 = 208.;

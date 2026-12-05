@@ -217,9 +217,9 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         if hovered {
-            self.pane.hovered_row_box = Some((owner, row));
-        } else if self.pane.hovered_row_box == Some((owner, row)) {
-            self.pane.hovered_row_box = None;
+            self.hovered_row_box = Some((owner, row));
+        } else if self.hovered_row_box == Some((owner, row)) {
+            self.hovered_row_box = None;
         }
         self.refresh_row_range_preview(cx);
     }
@@ -227,7 +227,7 @@ impl Editor {
     /// Works out the rows a Shift+click on the hovered box would select:
     /// none unless Shift is held over a box of the table last clicked.
     fn refresh_row_range_preview(&mut self, cx: &mut Context<Self>) {
-        let preview: HashSet<DocumentId> = match self.pane.hovered_row_box {
+        let preview: HashSet<DocumentId> = match self.hovered_row_box {
             Some((owner, row)) if self.shift_held => self
                 .rows_since_last_click(owner, row)
                 .unwrap_or_default()
@@ -235,8 +235,8 @@ impl Editor {
                 .collect(),
             _ => HashSet::new(),
         };
-        if preview != self.pane.row_range_preview {
-            self.pane.row_range_preview = preview;
+        if preview != self.row_range_preview {
+            self.row_range_preview = preview;
             cx.notify();
         }
     }
@@ -244,7 +244,7 @@ impl Editor {
     /// Whether a Shift+click would select this row (see
     /// `refresh_row_range_preview`).
     pub(super) fn is_row_previewed(&self, row: DocumentId) -> bool {
-        self.pane.row_range_preview.contains(&row)
+        self.row_range_preview.contains(&row)
     }
 
     /// Selects a row, or unselects it.
@@ -741,7 +741,7 @@ mod tests {
         let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
         click("cell-0", cx);
         editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.history.current_document(), rows[0]);
+            assert_eq!(editor.panel_page(), Some(rows[0]));
             assert!(editor.pane.row_drag.is_none());
         });
     }
@@ -914,14 +914,11 @@ mod tests {
         let over_box = cx.debug_bounds("row-box-2").unwrap().center();
         cx.simulate_mouse_move(over_box, None, Modifiers::none());
         cx.run_until_parked();
-        editor.read_with(cx, |editor, _| {
-            assert!(editor.pane.row_range_preview.is_empty())
-        });
+        editor.read_with(cx, |editor, _| assert!(editor.row_range_preview.is_empty()));
         cx.simulate_modifiers_change(Modifiers::shift());
         cx.run_until_parked();
         editor.read_with(cx, |editor, _| {
-            let mut previewed: Vec<DocumentId> =
-                editor.pane.row_range_preview.iter().copied().collect();
+            let mut previewed: Vec<DocumentId> = editor.row_range_preview.iter().copied().collect();
             previewed.sort();
             let mut expected = rows[..3].to_vec();
             expected.sort();
@@ -930,9 +927,7 @@ mod tests {
         assert_eq!(selected(&editor, cx), [rows[0]], "nothing is selected yet");
         cx.simulate_modifiers_change(Modifiers::none());
         cx.run_until_parked();
-        editor.read_with(cx, |editor, _| {
-            assert!(editor.pane.row_range_preview.is_empty())
-        });
+        editor.read_with(cx, |editor, _| assert!(editor.row_range_preview.is_empty()));
     }
 
     /// `books` with a "Read" checkbox, its second column.

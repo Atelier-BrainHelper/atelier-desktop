@@ -388,9 +388,16 @@ impl Editor {
     /// must not copy it.
     fn cover_image(&mut self, cx: &mut Context<Self>) -> Option<CoverImage> {
         let image_id = self.page().cover.and_then(PageCover::image);
-        // Only the open page's cover stays decoded: images are large.
+        // Only the covers of the pages on screen stay decoded (the page's
+        // and the side panel's): images are large.
+        let other_image_id = self
+            .parked_pane
+            .as_ref()
+            .and_then(|parked_pane| self.workspace.page(parked_pane.shown_page))
+            .and_then(|page| page.cover)
+            .and_then(PageCover::image);
         self.cover_images
-            .retain(|kept_id, _| Some(*kept_id) == image_id);
+            .retain(|kept_id, _| Some(*kept_id) == image_id || Some(*kept_id) == other_image_id);
         let image_id = image_id?;
         if let Some(image) = self.cover_images.get(&image_id) {
             return Some(image.clone());
@@ -434,7 +441,7 @@ impl Editor {
             blurred_image,
             image_bounds: self.pane.cover_image_bounds.clone(),
             frame_bounds: self.pane.cover_frame_bounds.clone(),
-            page_viewport: self.pane.block_list.viewport_bounds(),
+            page_viewport: self.pane.page_viewport,
         })
     }
 
@@ -461,8 +468,10 @@ impl Editor {
                     .h(px(layout.height));
                 (placed, ObjectFit::Fill)
             }
-            // The first frame, before the frame's width is known.
-            _ => (placed.size_full(), ObjectFit::Cover),
+            // Before the frame's width is known (a pane's first frame), the
+            // image is not drawn: centred, then moved to its place at the
+            // next frame, it would be seen jumping.
+            _ => return Some(div().into_any_element()),
         };
         let image_bounds = self.pane.cover_image_bounds.clone();
         let image = placed
@@ -587,8 +596,13 @@ impl Editor {
                 // Measures the frame: the image's place depends on its width.
                 .child(
                     canvas(
-                        move |bounds, _, _| {
-                            frame_width_cell.set(bounds.size.width);
+                        move |bounds, window, _| {
+                            // A new width moves the image: one more frame
+                            // places it, without waiting for another
+                            // reason to draw.
+                            if frame_width_cell.replace(bounds.size.width) != bounds.size.width {
+                                window.request_animation_frame();
+                            }
                             frame_bounds.set(Some(bounds));
                         },
                         |_, _, _, _| {},
@@ -799,6 +813,89 @@ mod tests {
         );
         cx.simulate_keystrokes("secondary-z");
         assert_eq!(cover(&editor, cx), None);
+    }
+
+    #[gpui::test]
+    fn a_menu_over_a_row_page_with_a_cover_draws_its_blur(cx: &mut TestAppContext) {
+        let mut workspace = atelier_core::Workspace::new();
+        let books = workspace.create_database("Books");
+        let status = workspace
+            .add_property(
+                books,
+                "Status",
+                atelier_core::PropertyType::status_with_default_options(),
+            )
+            .unwrap();
+        let dune = workspace.add_database_row(books, "Dune").unwrap();
+        let (editor, cx) =
+            crate::editor::test_support::open_editor_on(cx, workspace, dune, Caret::new(0, 0));
+        set_cover(&editor, &square_png(), cx);
+        // The system makes the blurred copy in the app; the tests can't
+        // decode the image, so the cover stands in for it.
+        editor.update(cx, |editor, cx| {
+            for cover_image in editor.cover_images.values_mut() {
+                cover_image.blurred = Some(cover_image.image.clone());
+            }
+            cx.notify();
+        });
+        cx.run_until_parked();
+        // The status menu opens in the page's properties, inside the
+        // block list, over the cover's blur.
+        editor.update(cx, |editor, cx| editor.start_cell_edit(dune, status, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("options-menu").is_some());
+    }
+
+    #[gpui::test]
+    fn the_page_and_the_side_panel_keep_their_covers_decoded(cx: &mut TestAppContext) {
+        let mut workspace = atelier_core::Workspace::new();
+        let books = workspace.create_database("Books");
+        let dune = workspace.add_database_row(books, "Dune").unwrap();
+        let (editor, cx) =
+            crate::editor::test_support::open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        set_cover(&editor, &square_png(), cx);
+        let mut other_png = square_png();
+        other_png.push(0);
+        editor.update(cx, |editor, cx| {
+            editor.set_cover_image(dune, other_png, cx);
+            editor.open_row(dune, cx);
+        });
+        cx.run_until_parked();
+        // Drawn again, neither pane decodes its cover anew.
+        editor.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, _| assert_eq!(editor.cover_images.len(), 2));
+    }
+
+    #[gpui::test]
+    fn a_cover_opened_in_the_side_panel_is_placed_at_once(cx: &mut TestAppContext) {
+        let mut workspace = atelier_core::Workspace::new();
+        let books = workspace.create_database("Books");
+        let dune = workspace.add_database_row(books, "Dune").unwrap();
+        let (editor, cx) =
+            crate::editor::test_support::open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        editor.update(cx, |editor, cx| {
+            editor.set_cover_image(dune, square_png(), cx);
+            editor.open_row(dune, cx);
+        });
+        cx.run_until_parked();
+        // The panel's first frame measures the cover's frame and draws no
+        // image: a centred image would then jump to its place.
+        editor.read_with(cx, |editor, _| {
+            assert!(editor.panel_has_focus);
+            assert_eq!(editor.pane.cover_image_bounds.get(), None);
+        });
+        // The next frame places it: a square image is taller than its
+        // frame.
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, _| {
+            let image = editor.pane.cover_image_bounds.get().expect("drawn");
+            assert!(
+                f32::from(image.size.height) > theme::PAGE_COVER_HEIGHT,
+                "{image:?}"
+            );
+        });
     }
 
     #[gpui::test]

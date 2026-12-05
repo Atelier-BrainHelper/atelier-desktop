@@ -178,7 +178,7 @@ impl Editor {
         };
         cx.notify();
         if !drag.moved {
-            self.open_document(drag.row, cx);
+            self.open_row(drag.row, cx);
             return true;
         }
         let Some(target) = drag.target else {
@@ -441,8 +441,8 @@ mod tests {
         cx.simulate_click(card, Modifiers::none());
         cx.run_until_parked();
         assert_eq!(
-            editor.read_with(cx, |editor, _| editor.history.current_document()),
-            write
+            editor.read_with(cx, |editor, _| editor.panel_page()),
+            Some(write)
         );
     }
 

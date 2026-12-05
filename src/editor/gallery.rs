@@ -10,7 +10,7 @@
 //! it in place, as in the table; an empty value is filled in on the page. Covers come
 //! as a band at the top of every card once one of the gallery's cards has
 //! one (an empty band for the others), so the cards stay aligned. A click
-//! elsewhere on a card opens its page. A last card, "+ New page", adds a
+//! elsewhere on a card opens its page in the side panel. A last card, "+ New page", adds a
 //! row (with the values the view's filters ask for) and opens it.
 //!
 //! In full page, each line of cards is one item of the page's list, so
@@ -62,7 +62,8 @@ pub(super) const GALLERY_CARDS_PER_LOAD: usize = 100;
 
 /// Where a card is shown, which decides what it does and shows.
 pub(super) enum CardRole {
-    /// In a gallery: a click opens its page, and it may show a cover.
+    /// In a gallery: a click opens its page in the side panel, and it may
+    /// show a cover.
     Gallery(CardCover),
     /// In a board: its page opens after a press that didn't drag it (see
     /// `card_drag`), and it never shows a cover.
@@ -272,7 +273,7 @@ impl Editor {
                 card.on_click(cx.listener(move |editor, _, window, cx| {
                     window.focus(&editor.focus_handle, cx);
                     editor.close_fields(cx);
-                    editor.open_document(row, cx);
+                    editor.open_row(row, cx);
                 }))
             })
     }
@@ -814,7 +815,7 @@ mod tests {
         assert!(!is_drawn("header-cell-0", cx), "no table header");
         click("gallery-card-0", cx);
         editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.history.current_document(), dune);
+            assert_eq!(editor.panel_page(), Some(dune));
         });
     }
 
@@ -917,7 +918,7 @@ mod tests {
         cx.simulate_click(beside, gpui::Modifiers::none());
         cx.run_until_parked();
         editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.history.current_document(), dune);
+            assert_eq!(editor.panel_page(), Some(dune));
         });
     }
 
@@ -1038,7 +1039,7 @@ mod tests {
                 .rows()
                 .to_vec();
             assert_eq!(rows.len(), 3);
-            assert_eq!(editor.history.current_document(), rows[2]);
+            assert_eq!(editor.panel_page(), Some(rows[2]));
         });
     }
 

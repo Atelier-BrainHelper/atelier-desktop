@@ -34,6 +34,10 @@ pub(super) struct CellEditor {
     pub(super) row: DocumentId,
     /// The property (column) edited.
     pub(super) property: PropertyId,
+    /// Whether the cell is in the side panel: a row open in the panel can
+    /// also be shown by the page beside it, and only the cell clicked is
+    /// edited.
+    in_panel: bool,
     /// For a text cell, its text; for an options cell, the menu's filter.
     field: TextField,
     /// The highlighted choice of an options menu.
@@ -456,11 +460,13 @@ impl Editor {
 
     // --- Editing a cell -----------------------------------------------------------
 
-    /// Whether this cell is the one being edited.
+    /// Whether this cell, in the pane in place, is the one being edited.
     pub(super) fn is_editing(&self, row: DocumentId, property: PropertyId) -> bool {
-        self.cell_editor
-            .as_ref()
-            .is_some_and(|editor| editor.row == row && editor.property == property)
+        self.cell_editor.as_ref().is_some_and(|editor| {
+            editor.row == row
+                && editor.property == property
+                && editor.in_panel == self.panel_in_place
+        })
     }
 
     /// The database of a row and the definition of one of its properties.
@@ -520,6 +526,7 @@ impl Editor {
         self.cell_editor = Some(CellEditor {
             row,
             property,
+            in_panel: self.panel_in_place,
             field,
             highlighted_choice: 0,
         });

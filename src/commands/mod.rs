@@ -617,6 +617,13 @@ pub(crate) static COMMANDS: &[Command] = &[
         &[all("secondary-]")],
     )
     .in_palette(),
+    // A row opened in the side panel, in full page.
+    editor(
+        Navigation,
+        "Open the side panel's page in full page",
+        || Box::new(editor::OpenInFullPage),
+        &[all("secondary-o")],
+    ),
     // The window.
     editor(
         AppGroup,

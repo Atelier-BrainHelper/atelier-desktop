@@ -10,17 +10,17 @@
 //! `Pane`.
 
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
 use atelier_core::{Caret, DocumentId, PageCover, PageIcon, SelectOptionId, TextStyle, ViewsOwner};
-use gpui::{ListAlignment, ListState, Pixels, px};
+use gpui::{Bounds, ListAlignment, ListState, Pixels, px};
 
 use super::block_drag::BlockDrag;
 use super::block_selection::{BlockSelection, Marquee, PendingMarquee};
 use super::{
-    BLOCK_LIST_OVERDRAW, BlockLayouts, ListItem, block_flash, card_drag, card_lift, caret_motion,
+    BLOCK_LIST_OVERDRAW, BlockLayouts, ListItem, block_flash, card_drag, caret_motion,
     column_resize, material, page_cover, row_selection, whiteboard_view,
 };
 
@@ -80,6 +80,10 @@ pub(super) struct Pane {
     pub(super) cover_image_bounds: material::ScreenBounds,
     /// Where the open page's cover frame is on screen in this frame.
     pub(super) cover_frame_bounds: material::ScreenBounds,
+    /// Where the block list was on screen at the last frame, read at the
+    /// start of each frame: the menus' paper reads it while the list lays
+    /// out its blocks, when the list itself can't be read.
+    pub(super) page_viewport: Bounds<Pixels>,
     /// The selected blocks with their children, computed once per frame and
     /// read while drawing the list (empty when no block is selected).
     pub(super) selected_blocks: Range<usize>,
@@ -92,11 +96,6 @@ pub(super) struct Pane {
     /// The last row whose box or checkbox was clicked, and its table:
     /// where a Shift+click's range starts (see `row_selection`).
     pub(super) last_clicked_row: Option<(ViewsOwner, DocumentId)>,
-    /// The row box under the pointer, and its table.
-    pub(super) hovered_row_box: Option<(ViewsOwner, DocumentId)>,
-    /// The rows a Shift+click on the hovered box would select, shown
-    /// lightly while Shift is held.
-    pub(super) row_range_preview: HashSet<DocumentId>,
     /// Rows being dragged by their handle.
     pub(super) row_drag: Option<row_selection::RowDrag>,
     /// A board's card being dragged.
@@ -110,9 +109,6 @@ pub(super) struct Pane {
     /// How wide a full-page gallery was drawn in the last frame: its
     /// lines have as many columns as fit in it (see `gallery`).
     pub(super) gallery_width: Rc<Cell<Option<Pixels>>>,
-    /// The gallery and board cards lifting, lifted or settling (see
-    /// `card_lift`).
-    pub(super) card_lifts: HashMap<card_lift::CardKey, card_lift::CardLift>,
     /// For each block of the open page, whether it is hidden in a closed
     /// toggle: computed once per frame, read while drawing the list.
     pub(super) hidden_blocks: Vec<bool>,
@@ -170,19 +166,17 @@ impl Pane {
             cover_frame_width: Rc::default(),
             cover_image_bounds: Rc::default(),
             cover_frame_bounds: Rc::default(),
+            page_viewport: Bounds::default(),
             selected_blocks: 0..0,
             table_scroll_x: HashMap::new(),
             selected_rows: Vec::new(),
             last_clicked_row: None,
-            hovered_row_box: None,
-            row_range_preview: HashSet::new(),
             row_drag: None,
             card_drag: None,
             board_bounds: Rc::default(),
             column_resize: None,
             table_row_bounds: Rc::default(),
             gallery_width: Rc::default(),
-            card_lifts: HashMap::new(),
             hidden_blocks: Vec::new(),
             caret_motion: caret_motion::CaretMotion::default(),
             block_flash: None,
