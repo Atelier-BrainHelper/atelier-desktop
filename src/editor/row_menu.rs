@@ -16,11 +16,15 @@
 //!
 //! Each action is one undo step. The copies are made by the core
 //! (`Workspace::copy_rows`), with their values, content and sub-pages.
+//! When the databases under the rows hold more than `MANY_ROWS_TO_COPY`
+//! rows, "Paste" and "Duplicate" ask first whether to copy them, as the
+//! sidebar's "Duplicate" does (ADR 0023).
 
-use atelier_core::{DocumentId, EditKind, ViewsOwner};
+use atelier_core::{DocumentId, EditKind, MANY_ROWS_TO_COPY, ViewsOwner};
 use gpui::{AnyElement, ClipboardItem, Context, Pixels, Point, prelude::*};
 
 use super::menu::{self, Shortcut};
+use super::trash::Confirmation;
 use super::{Editor, displayed_title};
 
 /// Starts the clipboard metadata of copied rows: the rest is their ids.
@@ -46,6 +50,25 @@ pub(super) struct CopiedRows {
     /// Their database.
     database: DocumentId,
     rows: Vec<DocumentId>,
+}
+
+/// A copy of rows asked by "Paste" or "Duplicate", kept while the user
+/// answers whether to copy the rows of their databases too.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct RowCopy {
+    /// The view the copies are selected in.
+    owner: ViewsOwner,
+    /// The rows copied, in order.
+    rows: Vec<DocumentId>,
+    /// The copies go right after this row.
+    after: DocumentId,
+}
+
+impl RowCopy {
+    /// The rows copied, for the question asked.
+    pub(super) fn rows(&self) -> &[DocumentId] {
+        &self.rows
+    }
 }
 
 /// What a copy of `rows` leaves in the clipboard's metadata, to know a
@@ -134,7 +157,9 @@ impl Editor {
     }
 
     /// Copies `rows` right after `after`, as one undo step, and selects the
-    /// copies. "Paste" and "Duplicate".
+    /// copies. "Paste" and "Duplicate". When the databases under the rows
+    /// hold more than [`MANY_ROWS_TO_COPY`] rows, asks first whether to
+    /// copy them.
     fn copy_rows_after(
         &mut self,
         owner: ViewsOwner,
@@ -142,8 +167,41 @@ impl Editor {
         after: DocumentId,
         cx: &mut Context<Self>,
     ) {
+        let copy = RowCopy {
+            owner,
+            rows: rows.to_vec(),
+            after,
+        };
+        if self.inner_rows_copied_with(rows) > MANY_ROWS_TO_COPY {
+            self.asked_row_copy = Some(copy);
+            return self.ask_to_confirm(Confirmation::CopyRows, cx);
+        }
+        self.copy_rows_now(copy, true, cx);
+    }
+
+    /// How many rows of the databases under `rows` a copy would copy too.
+    pub(super) fn inner_rows_copied_with(&self, rows: &[DocumentId]) -> usize {
+        rows.iter()
+            .map(|&row| self.workspace.rows_copied_with(row))
+            .sum()
+    }
+
+    /// Makes `copy`, the rows of the databases under its rows copied too
+    /// or left out, and selects the copies.
+    pub(super) fn copy_rows_now(
+        &mut self,
+        copy: RowCopy,
+        with_inner_rows: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let RowCopy { owner, rows, after } = copy;
         self.start_undo_step(EditKind::Other);
-        match self.workspace.copy_rows(rows, after) {
+        let copies = if with_inner_rows {
+            self.workspace.copy_rows(&rows, after)
+        } else {
+            self.workspace.copy_rows_without_inner_rows(&rows, after)
+        };
+        match copies {
             Ok(copies) => {
                 self.pane.last_clicked_row = copies.last().map(|&copy| (owner, copy));
                 self.pane.selected_rows = copies;
@@ -607,6 +665,75 @@ mod tests {
                     .rows()
                     .len(),
                 2
+            );
+        });
+    }
+
+    /// Dune holds a "Characters" database with more rows than
+    /// `MANY_ROWS_TO_COPY`.
+    fn books_with_a_big_inner_database() -> (Workspace, DocumentId, DocumentId) {
+        let (mut workspace, books, [dune, ..]) = books();
+        let characters = workspace
+            .create_sub_database(dune, 1, "Characters")
+            .unwrap();
+        for number in 0..=atelier_core::MANY_ROWS_TO_COPY {
+            workspace
+                .add_database_row(characters, format!("Character {number}"))
+                .unwrap();
+        }
+        (workspace, books, dune)
+    }
+
+    #[gpui::test]
+    fn duplicating_a_row_with_many_inner_rows_asks_first(cx: &mut TestAppContext) {
+        let (workspace, books, _) = books_with_a_big_inner_database();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        right_click("cell-0", cx);
+        click("row-menu-duplicate", cx);
+        assert_eq!(
+            titles(&editor, books, cx),
+            ["Dune", "Emma", "Sapiens"],
+            "nothing is copied before the answer"
+        );
+        click("duplicate-without-rows", cx);
+        assert_eq!(
+            titles(&editor, books, cx),
+            ["Dune", "Dune (copy)", "Emma", "Sapiens"]
+        );
+        editor.update(cx, |editor, _| {
+            let copy = editor.workspace.database(books).unwrap().source().rows()[1];
+            let copied_database = editor.workspace.info(copy).unwrap().children[0];
+            editor.workspace.open_database(copied_database);
+            assert!(
+                editor
+                    .workspace
+                    .database(copied_database)
+                    .unwrap()
+                    .source()
+                    .rows()
+                    .is_empty()
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn pasting_rows_with_many_inner_rows_can_copy_everything(cx: &mut TestAppContext) {
+        let (workspace, books, _) = books_with_a_big_inner_database();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        right_click("cell-0", cx);
+        click("row-menu-copy", cx);
+        right_click("cell-0", cx);
+        click("row-menu-paste", cx);
+        click("duplicate-everything", cx);
+        assert_eq!(
+            titles(&editor, books, cx),
+            ["Dune", "Dune (copy)", "Emma", "Sapiens"]
+        );
+        editor.read_with(cx, |editor, _| {
+            let copy = editor.workspace.database(books).unwrap().source().rows()[1];
+            assert_eq!(
+                editor.workspace.rows_copied_with(copy),
+                atelier_core::MANY_ROWS_TO_COPY + 1
             );
         });
     }

@@ -32,6 +32,10 @@ pub(super) enum Confirmation {
         /// The copy goes right after this page.
         target: DocumentId,
     },
+    /// "Paste" or "Duplicate" on database rows whose own databases hold
+    /// many rows: the same question as `Duplicate`. The rows wait in
+    /// `Editor::asked_row_copy`.
+    CopyRows,
     /// The "×" of an import's progress: stopping it leaves it all out.
     CancelImport,
     /// "Restore" on a backup: the app restarts on it (see `backups`).
@@ -85,6 +89,11 @@ impl Editor {
             Confirmation::Duplicate { source, target } => {
                 self.copy_page_now(source, target, true, cx);
             }
+            Confirmation::CopyRows => {
+                if let Some(copy) = self.asked_row_copy.take() {
+                    self.copy_rows_now(copy, true, cx);
+                }
+            }
             Confirmation::CancelImport => self.cancel_import(cx),
             Confirmation::RestoreBackup => self.restore_confirmed(cx),
             Confirmation::EmptyTrash => {
@@ -100,21 +109,30 @@ impl Editor {
         }
     }
 
-    /// The confirmation's "Cancel" button, Escape, or a click outside it.
-    /// Returns `false` when nothing was waiting for a confirmation.
     /// The confirmation's second button, "Properties and views only":
-    /// duplicates the page with its databases empty.
+    /// copies the page or the rows with their databases empty.
     fn confirm_without_rows(&mut self, cx: &mut Context<Self>) {
-        if let Some(Confirmation::Duplicate { source, target }) = self.confirmation.take() {
-            self.copy_page_now(source, target, false, cx);
+        match self.confirmation.take() {
+            Some(Confirmation::Duplicate { source, target }) => {
+                self.copy_page_now(source, target, false, cx);
+            }
+            Some(Confirmation::CopyRows) => {
+                if let Some(copy) = self.asked_row_copy.take() {
+                    self.copy_rows_now(copy, false, cx);
+                }
+            }
+            _ => {}
         }
     }
 
+    /// The confirmation's "Cancel" button, Escape, or a click outside it.
+    /// Returns `false` when nothing was waiting for a confirmation.
     pub(super) fn cancel_confirmation(&mut self, cx: &mut Context<Self>) -> bool {
         if self.confirmation.take().is_none() {
             return false;
         }
         self.forget_asked_restore();
+        self.asked_row_copy = None;
         cx.notify();
         true
     }
@@ -487,8 +505,32 @@ impl Editor {
                     "Its databases can be copied with every row, or with their properties and views only.".to_string(),
                 )
             }
+            Confirmation::CopyRows => {
+                let rows = self
+                    .asked_row_copy
+                    .as_ref()
+                    .map_or(&[][..], |copy| copy.rows());
+                let row_count = self.inner_rows_copied_with(rows);
+                let question = match rows {
+                    [row] => {
+                        let title = self
+                            .workspace
+                            .info(*row)
+                            .map_or("", |info| info.title.as_str());
+                        format!("Copy “{}” with its {row_count} rows?", displayed_title(title))
+                    }
+                    _ => format!("Copy these {} rows with their {row_count} rows?", rows.len()),
+                };
+                (
+                    question,
+                    "Their databases can be copied with every row, or with their properties and views only.".to_string(),
+                )
+            }
         };
-        let is_duplicate = matches!(confirmation, Confirmation::Duplicate { .. });
+        let is_duplicate = matches!(
+            confirmation,
+            Confirmation::Duplicate { .. } | Confirmation::CopyRows
+        );
         let is_cancel_import = confirmation == Confirmation::CancelImport;
         let is_restore = confirmation == Confirmation::RestoreBackup;
         let button = |id: &'static str, label: &'static str| {
@@ -576,12 +618,21 @@ impl Editor {
                                     )
                                 })
                                 .child(if is_duplicate {
-                                    button("duplicate-everything", "Duplicate everything")
-                                        .bg(theme::palette(cx).cta)
-                                        .text_color(theme::palette(cx).cta_text)
-                                        .on_click(cx.listener(|editor, _, _, cx| {
+                                    button(
+                                        "duplicate-everything",
+                                        if confirmation == Confirmation::CopyRows {
+                                            "Copy everything"
+                                        } else {
+                                            "Duplicate everything"
+                                        },
+                                    )
+                                    .bg(theme::palette(cx).cta)
+                                    .text_color(theme::palette(cx).cta_text)
+                                    .on_click(cx.listener(
+                                        |editor, _, _, cx| {
                                             editor.confirm(cx);
-                                        }))
+                                        },
+                                    ))
                                 } else if is_restore {
                                     button("confirm-restore", "Restore and restart")
                                         .bg(theme::palette(cx).cta)

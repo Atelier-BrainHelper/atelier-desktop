@@ -192,7 +192,7 @@ use link_editor::LinkEditor;
 use mentions::MentionMenu;
 use page_menu::PageMenu;
 use page_palette::PagePalette;
-use row_menu::{CopiedRows, RowMenu};
+use row_menu::{CopiedRows, RowCopy, RowMenu};
 use settings::SettingsPanel;
 use sidebar_drag::{SidebarDrag, SidebarRowsBounds};
 use sidebar_folds::SidebarFolds;
@@ -621,6 +621,8 @@ pub struct Editor {
     row_menu: Option<RowMenu>,
     /// The rows last copied with the row menu, to paste them back.
     copied_rows: Option<CopiedRows>,
+    /// A copy of rows waiting for `Confirmation::CopyRows`'s answer.
+    asked_row_copy: Option<RowCopy>,
     /// The page palette (search, "Move to"), while it is open.
     page_palette: Option<PagePalette>,
     /// The field of the workspace's name, while it is being renamed.
@@ -832,6 +834,7 @@ impl Editor {
             page_menu: None,
             row_menu: None,
             copied_rows: None,
+            asked_row_copy: None,
             page_palette: None,
             workspace_name_field: None,
             text_menu_popup: None,
