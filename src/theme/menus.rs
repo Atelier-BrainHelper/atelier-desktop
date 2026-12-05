@@ -52,6 +52,9 @@ pub const MENU_SEARCH_RADIUS: f32 = 4.;
 pub const MENU_SEARCH_TEXT_SIZE: f32 = 14.;
 pub const MENU_SEARCH_LINE_HEIGHT: f32 = 16.;
 pub const MENU_SEARCH_GAP: f32 = 6.;
+/// Height of a name field in a menu (a property's, a view's, a filter's
+/// value), and of the icon square beside it: the app's standard field.
+pub const MENU_FIELD_HEIGHT: f32 = 28.;
 /// The block menu's padding, the same on every side (the page menu's is
 /// narrower left and right), and the left and right padding of its title.
 pub const BLOCK_MENU_PADDING: f32 = 8.;

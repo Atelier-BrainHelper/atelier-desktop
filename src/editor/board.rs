@@ -421,6 +421,7 @@ mod tests {
     use gpui::TestAppContext;
 
     use super::*;
+    use crate::editor::icon_picker::IconTarget;
     use crate::editor::test_support::{click, is_drawn, open_editor_on};
     use atelier_core::DocumentId;
 
@@ -500,6 +501,24 @@ mod tests {
         let card = cx.debug_bounds("board-card-1-0").unwrap();
         assert_eq!(card.left() - column.left(), px(COLUMN_PADDING));
         assert_eq!(column.right() - card.right(), px(COLUMN_PADDING));
+    }
+
+    #[gpui::test]
+    fn a_click_on_a_cards_icon_neither_opens_nor_drags_it(cx: &mut TestAppContext) {
+        let (workspace, tasks, _) = tasks(true);
+        let write = workspace.database(tasks).unwrap().source().rows()[0];
+        let (editor, cx) = open_editor_on(cx, workspace, tasks, Caret::new(0, 0));
+        click(format!("card-icon-{write:?}").leak(), cx);
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(
+                editor.history.current_document(),
+                tasks,
+                "still on the board"
+            );
+            assert!(!editor.is_card_dragged(write));
+            let picker = editor.icon_picker.as_ref().expect("the picker opens");
+            assert_eq!(picker.target, IconTarget::Page(write));
+        });
     }
 
     #[gpui::test]

@@ -289,7 +289,11 @@ impl Editor {
         if self.property_menu.is_some() {
             return self.close_property_menu(cx);
         }
-        if self.view_menu.is_some() {
+        if let Some(menu) = &self.view_menu {
+            // Enter in the menu that adds a view adds the highlighted layout.
+            if menu.page == super::view_menu::ViewMenuPage::NewView {
+                return self.add_highlighted_view(cx);
+            }
             return self.close_view_menu(cx);
         }
         let highlighted = self
@@ -321,6 +325,7 @@ impl Editor {
         if self.move_page_palette_highlight(down, cx)
             || self.move_icon_highlight(down, cx)
             || self.move_block_menu_highlight(down, cx)
+            || self.move_new_view_highlight(down, cx)
         {
             return;
         }

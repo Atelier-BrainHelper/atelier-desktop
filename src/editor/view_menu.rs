@@ -10,6 +10,13 @@
 //!   of properties; one opens its property menu), then "Lock Database"
 //!   (not yet).
 //!
+//! The "+" right of the view tabs opens the same menu on another page,
+//! [`ViewMenuPage::NewView`]: a name field (blank, the view takes its
+//! layout's name) then the layouts. Typing goes to the name; Up and Down
+//! highlight a layout (the first at opening); a click on one, or Enter
+//! for the highlighted one, adds the view and shows it. Closing it any
+//! other way adds nothing.
+//!
 //! At the bottom, "Delete view" removes the view, unless it is the
 //! database's last one. A right click on a view's tab opens a small menu
 //! with the same "Delete view" ([`ViewTabMenu`]); on a view block's tab it
@@ -43,6 +50,9 @@ pub(super) struct ViewMenu {
     /// On a filter's page, the text or number being typed for it, when its
     /// condition takes one. Saved when the page is left.
     pub(super) filter_field: Option<TextField>,
+    /// On the page that adds a view, the layout Enter adds: Up and Down
+    /// move it, the pointer moves it too.
+    highlighted_layout: usize,
 }
 
 /// The menu of a right click on a view's tab.
@@ -74,6 +84,9 @@ pub(super) enum ViewMenuPage {
     /// A board's select and status properties, one of which makes its
     /// columns.
     GroupBy,
+    /// A view to add: its name, then the layouts, one of which adds it.
+    /// Opened by "+", right of the tabs, under which it is drawn.
+    NewView,
 }
 
 impl ViewMenu {
@@ -81,7 +94,7 @@ impl ViewMenu {
     /// filter's text or number on a filter's page.
     pub(super) fn name_field(&self) -> Option<&TextField> {
         match self.page {
-            ViewMenuPage::Main => Some(&self.name),
+            ViewMenuPage::Main | ViewMenuPage::NewView => Some(&self.name),
             ViewMenuPage::FilterEdit(_) => self.filter_field.as_ref(),
             _ => None,
         }
@@ -89,7 +102,7 @@ impl ViewMenu {
 
     pub(super) fn name_field_mut(&mut self) -> Option<&mut TextField> {
         match self.page {
-            ViewMenuPage::Main => Some(&mut self.name),
+            ViewMenuPage::Main | ViewMenuPage::NewView => Some(&mut self.name),
             ViewMenuPage::FilterEdit(_) => self.filter_field.as_mut(),
             _ => None,
         }
@@ -110,6 +123,31 @@ const LAYOUTS: [(&str, &str, Option<ViewLayout>); 3] = [
         Some(ViewLayout::Board { group_by: None }),
     ),
 ];
+
+/// The layouts a new view can take, in the order of the menu that adds
+/// one: every layout of [`LAYOUTS`] that works.
+const OFFERED_LAYOUTS: [(&str, &str, ViewLayout); 3] = [
+    ("Table", "icons/table.svg", ViewLayout::Table),
+    ("Gallery", "icons/layout-grid.svg", ViewLayout::Gallery),
+    (
+        "Board",
+        "icons/square-kanban.svg",
+        ViewLayout::Board { group_by: None },
+    ),
+];
+
+/// The name of `layout` in the menus, which a new view takes when none is
+/// typed.
+fn layout_label(layout: ViewLayout) -> &'static str {
+    LAYOUTS
+        .iter()
+        .find(|(_, _, offered)| {
+            offered.is_some_and(|offered| {
+                std::mem::discriminant(&offered) == std::mem::discriminant(&layout)
+            })
+        })
+        .map_or("Table", |(label, _, _)| label)
+}
 
 impl Editor {
     // --- Opening and closing ----------------------------------------------------
@@ -136,8 +174,107 @@ impl Editor {
             name: TextField::new(view.name.clone()),
             page: ViewMenuPage::Main,
             filter_field: None,
+            highlighted_layout: 0,
         });
         cx.notify();
+    }
+
+    /// "+" right of the view tabs: opens the menu that adds a view, or
+    /// closes it if it is open.
+    pub(super) fn toggle_new_view_menu(&mut self, owner: ViewsOwner, cx: &mut Context<Self>) {
+        if self.view_menu.is_some() {
+            return self.close_view_menu(cx);
+        }
+        if self.is_read_only() {
+            return;
+        }
+        self.close_fields(cx);
+        let Some(database) = self.workspace.database(owner.database()) else {
+            return;
+        };
+        let shown_view = self.shown_view(owner, database).id;
+        self.view_menu = Some(ViewMenu {
+            owner,
+            view: shown_view,
+            name: TextField::new(""),
+            page: ViewMenuPage::NewView,
+            filter_field: None,
+            highlighted_layout: 0,
+        });
+        cx.notify();
+    }
+
+    /// Whether the menu that adds a view is open for `owner`.
+    pub(super) fn is_new_view_menu_open(&self, owner: ViewsOwner) -> bool {
+        self.view_menu
+            .as_ref()
+            .is_some_and(|menu| menu.owner == owner && menu.page == ViewMenuPage::NewView)
+    }
+
+    /// Up and Down in the menu that adds a view: highlight the next or
+    /// previous layout, round the list. Returns `false` when that menu
+    /// isn't open.
+    pub(super) fn move_new_view_highlight(&mut self, down: bool, cx: &mut Context<Self>) -> bool {
+        let Some(menu) = &mut self.view_menu else {
+            return false;
+        };
+        if menu.page != ViewMenuPage::NewView {
+            return false;
+        }
+        let count = OFFERED_LAYOUTS.len();
+        menu.highlighted_layout = if down {
+            (menu.highlighted_layout + 1) % count
+        } else {
+            (menu.highlighted_layout + count - 1) % count
+        };
+        cx.notify();
+        true
+    }
+
+    /// Enter in the menu that adds a view: adds the highlighted layout.
+    pub(super) fn add_highlighted_view(&mut self, cx: &mut Context<Self>) {
+        let Some(menu) = &self.view_menu else {
+            return;
+        };
+        let layout = OFFERED_LAYOUTS
+            .get(menu.highlighted_layout)
+            .map_or(ViewLayout::Table, |&(_, _, layout)| layout);
+        self.add_view_from_menu(layout, cx);
+    }
+
+    /// The pointer on a layout of the menu that adds a view: Enter would
+    /// now add that one.
+    fn hover_new_view_layout(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(menu) = &mut self.view_menu
+            && menu.highlighted_layout != index
+        {
+            menu.highlighted_layout = index;
+            cx.notify();
+        }
+    }
+
+    /// A layout chosen in the menu that adds a view (Enter chooses the
+    /// highlighted one): adds the view, named as typed or after its layout, as one
+    /// undo step, and shows it.
+    pub(super) fn add_view_from_menu(&mut self, layout: ViewLayout, cx: &mut Context<Self>) {
+        let Some(menu) = self.view_menu.take() else {
+            return;
+        };
+        cx.notify();
+        let typed_name = menu.name.text().trim().to_string();
+        let name = if typed_name.is_empty() {
+            layout_label(layout).to_string()
+        } else {
+            typed_name
+        };
+        self.start_undo_step(EditKind::Other);
+        match self
+            .workspace
+            .edit_views(menu.owner, |views| Ok(views.add_view(name, layout)))
+        {
+            Ok(view_id) => self.show_view(menu.owner, view_id, cx),
+            Err(error) => self.show_notice(error.to_string()),
+        }
     }
 
     /// A click on a sort chip: opens the menu of the shown view on its
@@ -218,6 +355,10 @@ impl Editor {
             return;
         };
         cx.notify();
+        // The menu that adds a view adds nothing unless a layout is chosen.
+        if menu.page == ViewMenuPage::NewView {
+            return;
+        }
         let new_name = menu.name.text().trim().to_string();
         let current_name = self
             .owner_view(menu.owner, menu.view)
@@ -515,6 +656,33 @@ impl Editor {
                             ))
                             .child(delete_view),
                     )
+            }
+            ViewMenuPage::NewView => {
+                let name_field = menu.name.render(menu::name_box(cx), "View name", cx);
+                let highlighted = menu.highlighted_layout;
+                let layouts = OFFERED_LAYOUTS
+                    .iter()
+                    .enumerate()
+                    .map(|(index, &(label, icon, layout))| {
+                        menu::button(("new-view", index), icon, label, Shortcut::None, cx)
+                            .debug_selector(move || format!("new-view-{}", label.to_lowercase()))
+                            .when(index == highlighted, |line| {
+                                line.bg(theme::palette(cx).hover)
+                            })
+                            .on_hover(cx.listener(move |editor, is_hovered: &bool, _, cx| {
+                                if *is_hovered {
+                                    editor.hover_new_view_layout(index, cx);
+                                }
+                            }))
+                            .on_click(cx.listener(move |editor, _, _, cx| {
+                                editor.add_view_from_menu(layout, cx)
+                            }))
+                    })
+                    .collect::<Vec<_>>();
+                panel
+                    .child(menu::group().p(px(4.)).child(name_field))
+                    .child(menu::separator(cx))
+                    .child(menu::group().children(layouts))
             }
             ViewMenuPage::LayoutType => {
                 let back_line = self.view_menu_back_line("Layout type", cx);
@@ -952,6 +1120,7 @@ mod tests {
         let (workspace, books, _) = books();
         let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
         click("add-view", cx);
+        click("new-view-table", cx);
         assert_eq!(view_count(&editor, books, cx), 2);
         right_click("view-tab-1", cx);
         click("view-tab-delete", cx);
@@ -980,6 +1149,7 @@ mod tests {
         assert!(is_drawn("delete-view-disabled", cx), "only one view");
         cx.simulate_keystrokes("escape");
         click("add-view", cx);
+        click("new-view-table", cx);
         click("view-settings", cx);
         click("delete-view", cx);
         assert_eq!(view_count(&editor, books, cx), 1);

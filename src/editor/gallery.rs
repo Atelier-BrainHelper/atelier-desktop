@@ -33,7 +33,7 @@ use super::decoded_images::ImageUse;
 use super::inline_database::INLINE_ROW_LIMIT;
 use super::material::{PaperCorners, paper_edge, paper_grain};
 use super::table::{checkbox, find_option, option_pill, ui_icon};
-use super::{Editor, ListItem, displayed_icon, displayed_title};
+use super::{Editor, ListItem, displayed_title};
 use crate::theme;
 
 /// The narrowest a gallery card gets. A gallery fits as many columns of
@@ -196,7 +196,10 @@ impl Editor {
                     .items_center()
                     .gap(px(6.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(div().flex_none().child(displayed_icon(info)))
+                    .child(
+                        self.render_row_icon(row, "card-icon", cx)
+                            .debug_selector(move || format!("card-icon-{row:?}")),
+                    )
                     .child(
                         div()
                             .min_w_0()
@@ -651,6 +654,7 @@ mod tests {
     use gpui::{Pixels, TestAppContext, VisualTestContext};
 
     use super::*;
+    use crate::editor::icon_picker::IconTarget;
     use crate::editor::test_support::{click, is_drawn, open_editor_on};
 
     /// A "Books" database with an "Author" column and rows Dune and Emma.
@@ -711,6 +715,28 @@ mod tests {
             })
             .unwrap();
         (workspace, books)
+    }
+
+    #[gpui::test]
+    fn a_click_on_a_cards_icon_changes_it_without_opening_the_page(cx: &mut TestAppContext) {
+        let (mut workspace, books, _, [dune, _]) = books();
+        let view = workspace.database(books).unwrap().views()[0].id;
+        workspace
+            .edit_views(ViewsOwner::Database(books), |views| {
+                views.set_view_layout(view, ViewLayout::Gallery)
+            })
+            .unwrap();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        click(format!("card-icon-{dune:?}").leak(), cx);
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(
+                editor.history.current_document(),
+                books,
+                "still on the gallery"
+            );
+            let picker = editor.icon_picker.as_ref().expect("the picker opens");
+            assert_eq!(picker.target, IconTarget::Page(dune));
+        });
     }
 
     #[gpui::test]

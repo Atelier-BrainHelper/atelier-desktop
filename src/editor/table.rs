@@ -4,7 +4,8 @@
 //!
 //! Each view shows the properties it doesn't hide. The editor remembers
 //! which view is shown for each database (`Editor::shown_views`); "+" after
-//! the tabs adds a view, "New" at the right adds a row.
+//! the tabs opens the menu that adds a view (see `view_menu`), "New" at the
+//! right adds a row.
 //!
 //! The view tabs, the header, each row and "+ New page" are items of the editor's
 //! scrolling list (see `ListItem`), right after the title block: only the
@@ -34,7 +35,7 @@ use gpui::{
 };
 
 use super::icon_picker::chosen_icon;
-use super::{Editor, displayed_icon, displayed_title};
+use super::{Editor, displayed_title};
 use crate::theme;
 
 /// Height of the header and of each row.
@@ -167,9 +168,6 @@ pub(super) fn layout_icon_path(layout: ViewLayout) -> &'static str {
 /// Height of the view tabs and of the buttons on their right.
 const VIEW_TAB_HEIGHT: f32 = 30.;
 
-/// Name of a view added with "+" after the tabs.
-const NEW_VIEW_NAME: &str = "Table";
-
 /// Width of the "+" column at the end of the header, which adds a property.
 const ADD_COLUMN_WIDTH: f32 = 40.;
 
@@ -259,18 +257,6 @@ impl Editor {
         self.shown_views.insert(owner, view_id);
         self.table_scroll_x.remove(&owner);
         cx.notify();
-    }
-
-    /// "+" after the tabs: adds a table view showing every property, and
-    /// shows it.
-    fn add_view(&mut self, owner: ViewsOwner, cx: &mut Context<Self>) {
-        self.start_undo_step(EditKind::Other);
-        match self.workspace.edit_views(owner, |views| {
-            Ok(views.add_view(NEW_VIEW_NAME, ViewLayout::Table))
-        }) {
-            Ok(view_id) => self.show_view(owner, view_id, cx),
-            Err(error) => self.show_notice(error.to_string()),
-        }
     }
 
     /// "+ New page" under the rows: adds an empty row at the end and edits
@@ -381,11 +367,31 @@ impl Editor {
                     .into_any_element()
             })
             .collect();
+        let new_view_menu = self
+            .is_new_view_menu_open(owner)
+            .then(|| self.render_view_menu(cx))
+            .flatten();
         let add_view_button = square_button("add-view", "icons/plus.svg", 16., cx)
             .debug_selector(|| "add-view".into())
+            .relative()
+            .when(new_view_menu.is_some(), |button| {
+                button.bg(theme::palette(cx).hover)
+            })
             .on_click(cx.listener(move |editor, _, window, cx| {
                 window.focus(&editor.focus_handle, cx);
-                editor.add_view(owner, cx);
+                editor.toggle_new_view_menu(owner, cx);
+            }))
+            .children(new_view_menu.map(|new_view_menu| {
+                // The menu opens under "+", its left edge on the button's.
+                div().absolute().top(px(VIEW_TAB_HEIGHT)).left_0().child(
+                    deferred(
+                        anchored()
+                            .anchor(Anchor::TopLeft)
+                            .snap_to_window_with_margin(px(8.))
+                            .child(new_view_menu),
+                    )
+                    .with_priority(1),
+                )
             }));
         // Opens the view menu. The property menu opened from its "Edit
         // properties" is drawn here too, in its place.
@@ -396,7 +402,8 @@ impl Editor {
         let view_menu_here = self
             .view_menu
             .as_ref()
-            .is_some_and(|menu| menu.owner == owner);
+            .is_some_and(|menu| menu.owner == owner)
+            && !self.is_new_view_menu_open(owner);
         let floating_menu = if property_menu_here {
             Some(self.render_property_menu(cx))
         } else if view_menu_here {
@@ -883,7 +890,10 @@ impl Editor {
                     .font_weight(FontWeight::SEMIBOLD)
                     .cursor(CursorStyle::PointingHand)
                     .hover(|style| style.bg(theme::palette(cx).hover))
-                    .child(div().flex_none().child(displayed_icon(row_info)))
+                    .child(
+                        self.render_row_icon(row_id, ("row-icon", cell_number), cx)
+                            .debug_selector(move || format!("row-icon-{cell_number}")),
+                    )
                     .child(
                         div()
                             .min_w_0()
@@ -1288,6 +1298,7 @@ mod tests {
     use gpui::TestAppContext;
 
     use super::*;
+    use crate::editor::icon_picker::IconTarget;
     use crate::editor::test_support::{click, is_drawn, open_editor_on};
 
     /// A "Books" database with an "Author" column and one row, and a second
@@ -1345,16 +1356,25 @@ mod tests {
     }
 
     #[gpui::test]
-    fn plus_after_the_tabs_adds_a_view_and_undo_removes_it(cx: &mut TestAppContext) {
+    fn plus_after_the_tabs_asks_the_layout_and_name_then_undo_removes_the_view(
+        cx: &mut TestAppContext,
+    ) {
         let (workspace, books, first_view, _) = books();
         let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
         click("add-view", cx);
+        assert!(is_drawn("new-view-gallery", cx), "the layouts are offered");
+        cx.simulate_input("Covers");
+        click("new-view-gallery", cx);
+        assert!(!is_drawn("view-menu", cx));
         editor.read_with(cx, |editor, _| {
             let database = editor.workspace.database(books).unwrap();
             assert_eq!(database.views().len(), 3);
+            let added = &database.views()[2];
+            assert_eq!(added.name, "Covers");
+            assert_eq!(added.layout, ViewLayout::Gallery);
             assert_eq!(
                 editor.shown_view(ViewsOwner::Database(books), database).id,
-                database.views()[2].id
+                added.id
             );
         });
         cx.simulate_keystrokes("secondary-z");
@@ -1366,6 +1386,54 @@ mod tests {
                 first_view,
                 "the removed view falls back to the first one"
             );
+        });
+    }
+
+    #[gpui::test]
+    fn enter_in_the_new_view_menu_adds_a_table_named_after_its_layout(cx: &mut TestAppContext) {
+        let (workspace, books, _, _) = books();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        click("add-view", cx);
+        cx.simulate_keystrokes("enter");
+        editor.read_with(cx, |editor, _| {
+            let database = editor.workspace.database(books).unwrap();
+            let added = &database.views()[2];
+            assert_eq!(added.name, "Table");
+            assert_eq!(added.layout, ViewLayout::Table);
+        });
+    }
+
+    #[gpui::test]
+    fn arrows_in_the_new_view_menu_pick_the_layout_while_typing_names_it(cx: &mut TestAppContext) {
+        let (workspace, books, _, _) = books();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        click("add-view", cx);
+        cx.simulate_input("Sprint");
+        // Table, Gallery, Board: down twice reaches Board, up comes back
+        // to Gallery, and down from Board would go round to Table.
+        cx.simulate_keystrokes("down down up");
+        cx.simulate_keystrokes("enter");
+        editor.read_with(cx, |editor, _| {
+            let database = editor.workspace.database(books).unwrap();
+            let added = &database.views()[2];
+            assert_eq!(added.name, "Sprint");
+            assert_eq!(added.layout, ViewLayout::Gallery);
+        });
+    }
+
+    #[gpui::test]
+    fn closing_the_new_view_menu_adds_nothing_and_renames_nothing(cx: &mut TestAppContext) {
+        let (workspace, books, first_view, _) = books();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        click("add-view", cx);
+        cx.simulate_input("Typed");
+        cx.simulate_keystrokes("escape");
+        assert!(!is_drawn("view-menu", cx));
+        editor.read_with(cx, |editor, _| {
+            let database = editor.workspace.database(books).unwrap();
+            assert_eq!(database.views().len(), 2);
+            let shown = database.views().iter().find(|view| view.id == first_view);
+            assert_ne!(shown.unwrap().name, "Typed");
         });
     }
 
@@ -1384,6 +1452,25 @@ mod tests {
                 .to_vec();
             assert_eq!(rows.len(), 2);
             assert_eq!(editor.history.current_document(), rows[1]);
+        });
+    }
+
+    #[gpui::test]
+    fn a_click_on_a_rows_icon_changes_it_without_opening_the_page(cx: &mut TestAppContext) {
+        let (workspace, books, _, _) = books();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        let first_row = editor.read_with(cx, |editor, _| {
+            editor.workspace.database(books).unwrap().source().rows()[0]
+        });
+        click("row-icon-0", cx);
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(
+                editor.history.current_document(),
+                books,
+                "still on the table"
+            );
+            let picker = editor.icon_picker.as_ref().expect("the picker opens");
+            assert_eq!(picker.target, IconTarget::Page(first_row));
         });
     }
 

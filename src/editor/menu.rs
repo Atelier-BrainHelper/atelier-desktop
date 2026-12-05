@@ -169,7 +169,7 @@ pub(super) fn icon_square(
 ) -> Stateful<Div> {
     div()
         .id(id)
-        .size(px(theme::MENU_SEARCH_HEIGHT))
+        .size(px(theme::MENU_FIELD_HEIGHT))
         .flex_none()
         .flex()
         .items_center()
@@ -187,6 +187,7 @@ pub(super) fn icon_square(
 /// The box of the name field of a [`name_header`].
 pub(super) fn name_box(cx: &gpui::App) -> Div {
     search_box(cx)
+        .h(px(theme::MENU_FIELD_HEIGHT))
         .w_auto()
         .flex_1()
         .min_w_0()
