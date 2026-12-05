@@ -31,7 +31,8 @@ use atelier_core::{
 };
 use gpui::{
     Anchor, AnyElement, ClickEvent, Context, CursorStyle, Div, FontWeight, MouseButton,
-    MouseDownEvent, Pixels, SharedString, anchored, canvas, deferred, div, prelude::*, px, svg,
+    MouseDownEvent, Pixels, SharedString, anchored, canvas, deferred, div, prelude::*, px,
+    relative, svg,
 };
 
 use super::icon_picker::chosen_icon;
@@ -48,14 +49,14 @@ pub(super) const GUTTER_WIDTH: f32 = 48.;
 /// Where a cell is drawn: what `render_cell` needs besides its property
 /// and value.
 #[derive(Clone, Copy)]
-struct CellPlace {
+pub(super) struct CellPlace {
     /// Its element id (`row × MAX_COLUMNS + column` in a table).
-    number: usize,
+    pub(super) number: usize,
     /// The table's views; `None` on the row's own page, where a cell has
     /// no table (no Shift ranges).
-    owner: Option<ViewsOwner>,
+    pub(super) owner: Option<ViewsOwner>,
     /// The row the cell belongs to.
-    row: DocumentId,
+    pub(super) row: DocumentId,
 }
 
 /// Side of the selection box left of a row, and of the header's.
@@ -855,11 +856,11 @@ impl Editor {
             .into_any_element()
     }
 
-    /// One cell of a row, drawn inside `cell` (a table cell, or the value
-    /// area of a row page's property) according to its property's type.
-    /// Clicking it starts editing it; the edited cell shows a text field or
-    /// its options menu.
-    fn render_cell(
+    /// One cell of a row, drawn inside `cell` (a table cell, the value
+    /// area of a row page's property, or a card's edited value) according
+    /// to its property's type. Clicking it starts editing it; the edited
+    /// cell shows a text field or its options menu.
+    pub(super) fn render_cell(
         &self,
         cell: Div,
         place: CellPlace,
@@ -997,7 +998,7 @@ impl Editor {
                 // box: the cell centers its content vertically, and the
                 // anchor would follow (see `render_menu_below`).
                 cell.relative().bg(theme::palette(cx).hover).child(
-                    div().absolute().top(px(ROW_HEIGHT)).left_0().child(
+                    div().absolute().top(relative(1.)).left_0().child(
                         deferred(
                             anchored()
                                 .snap_to_window_with_margin(px(8.))

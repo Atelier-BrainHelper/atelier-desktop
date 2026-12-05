@@ -522,6 +522,40 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_click_on_a_cards_status_opens_its_options_without_opening_the_page(
+        cx: &mut TestAppContext,
+    ) {
+        let (workspace, tasks, status) = tasks(true);
+        let write = workspace.database(tasks).unwrap().source().rows()[0];
+        let (editor, cx) = open_editor_on(cx, workspace, tasks, Caret::new(0, 0));
+        // The status is the second shown property, after the title.
+        click(format!("card-value-{write:?}-1").leak(), cx);
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(
+                editor.history.current_document(),
+                tasks,
+                "still on the board"
+            );
+            assert!(!editor.is_card_dragged(write));
+            assert!(editor.is_editing(write, status), "its options are open");
+        });
+    }
+
+    #[gpui::test]
+    fn a_click_beside_a_cards_values_still_opens_its_page(cx: &mut TestAppContext) {
+        let (workspace, tasks, _) = tasks(true);
+        let write = workspace.database(tasks).unwrap().source().rows()[0];
+        let (editor, cx) = open_editor_on(cx, workspace, tasks, Caret::new(0, 0));
+        let card = cx.debug_bounds("board-card-1-0").unwrap();
+        let beside = card.bottom_right() - gpui::point(px(6.), px(6.));
+        cx.simulate_click(beside, gpui::Modifiers::none());
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.history.current_document(), write);
+        });
+    }
+
+    #[gpui::test]
     fn a_dragged_card_stays_lifted(cx: &mut TestAppContext) {
         let (workspace, tasks, _) = tasks(true);
         let write = workspace.database(tasks).unwrap().source().rows()[0];

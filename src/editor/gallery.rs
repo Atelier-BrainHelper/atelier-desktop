@@ -6,10 +6,11 @@
 //! button above.
 //!
 //! A card shows the page's cover, its icon and title, then the values of
-//! the view's shown properties that aren't empty, read only. Covers come
+//! the view's shown properties that aren't empty. A click on a value edits
+//! it in place, as in the table; an empty value is filled in on the page. Covers come
 //! as a band at the top of every card once one of the gallery's cards has
-//! one (an empty band for the others), so the cards stay aligned. A click on a card opens
-//! its page, where its values are edited. A last card, "+ New page", adds a
+//! one (an empty band for the others), so the cards stay aligned. A click
+//! elsewhere on a card opens its page. A last card, "+ New page", adds a
 //! row (with the values the view's filters ask for) and opens it.
 //!
 //! In full page, each line of cards is one item of the page's list, so
@@ -25,14 +26,14 @@ use atelier_core::{
     ViewsOwner,
 };
 use gpui::{
-    AnyElement, Context, CursorStyle, Div, ElementId, FontWeight, ObjectFit, RenderImage, Stateful,
-    canvas, div, img, prelude::*, px,
+    AnyElement, Context, CursorStyle, Div, ElementId, FontWeight, MouseButton, ObjectFit,
+    RenderImage, Stateful, canvas, div, img, prelude::*, px,
 };
 
 use super::decoded_images::ImageUse;
 use super::inline_database::INLINE_ROW_LIMIT;
 use super::material::{PaperCorners, paper_edge, paper_grain};
-use super::table::{checkbox, find_option, option_pill, ui_icon};
+use super::table::{CellPlace, checkbox, find_option, option_pill, ui_icon};
 use super::{Editor, ListItem, displayed_title};
 use crate::theme;
 
@@ -78,6 +79,24 @@ pub(super) enum CardCover {
     /// Its page's cover, decoded at the card's size.
     Image(Arc<RenderImage>),
 }
+
+/// One value of a card, for [`Editor::render_card_value`].
+struct CardValue<'a> {
+    owner: ViewsOwner,
+    row: DocumentId,
+    property: &'a Property,
+    value: Option<&'a PropertyValue>,
+    /// Its place among the view's shown properties: names its element.
+    index: usize,
+}
+
+/// Height of a card's value line, and of its field while it is edited.
+const CARD_VALUE_HEIGHT: f32 = 24.;
+/// How far a card value's hover and field reach past its text.
+const CARD_VALUE_PADDING_X: f32 = 4.;
+/// Element ids of a card's edited values, apart from the table's cells
+/// and a row page's properties.
+const CARD_VALUE_IDS: usize = usize::MAX / 4;
 
 /// What a card shows for a value, read only: the same as a table cell. `None`
 /// for an empty cell, and for the title and the times (the title heads the
@@ -158,13 +177,24 @@ impl Editor {
         let title = displayed_title(info.map_or("", |info| info.title.as_str())).to_string();
         let values = self.workspace.property_values(row);
         let database = self.workspace.database(owner.database());
+        let card_key = (owner, row);
         let previews: Vec<AnyElement> = shown_properties
             .iter()
-            .filter_map(|property| {
+            .enumerate()
+            .filter_map(|(index, property)| {
                 let value = values.zip(database).and_then(|(values, database)| {
                     database.source().visible_value(values, property.id)
                 });
-                value_preview(property, value, cx)
+                self.render_card_value(
+                    CardValue {
+                        owner,
+                        row,
+                        property,
+                        value,
+                        index,
+                    },
+                    cx,
+                )
             })
             .collect();
         let (opens_on_click, cover) = match role {
@@ -209,16 +239,10 @@ impl Editor {
                             .child(title),
                     ),
             )
-            .children(previews.into_iter().map(|preview| {
-                div()
-                    .text_size(px(13.))
-                    .text_color(theme::palette(cx).text_muted)
-                    .child(preview)
-            }));
+            .children(previews);
         // Resting, the card lies flat in the menus' neutral colour; lifted,
         // it rises, casts a small shadow and takes a hint of the Paper's
         // tint (see `card_lift`).
-        let card_key = (owner, row);
         let lift = self.card_lift(card_key);
         let palette = theme::palette(cx);
         card(id)
@@ -251,6 +275,99 @@ impl Editor {
                     editor.open_document(row, cx);
                 }))
             })
+    }
+
+    /// One value of a card, which a click edits without opening the
+    /// page: a text field or an options menu, as in the table, or a
+    /// checkbox ticked at once. `None` for a property cards don't show
+    /// (the title, the computed dates) or an empty value: an empty value
+    /// is filled in on the page. In a read-only workspace the values are
+    /// only drawn, and a click opens the page.
+    fn render_card_value(
+        &self,
+        card_value: CardValue,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let CardValue {
+            owner,
+            row,
+            property,
+            value,
+            index,
+        } = card_value;
+        if matches!(
+            property.kind,
+            PropertyType::Title | PropertyType::CreatedTime | PropertyType::LastEditedTime
+        ) {
+            return None;
+        }
+        let property_id = property.id;
+        let value_line = || {
+            div()
+                .id(("card-value", index))
+                .debug_selector(move || format!("card-value-{row:?}-{index}"))
+                // The hover and the field reach a little past the text,
+                // which stays lined up with the title.
+                .mx(px(-CARD_VALUE_PADDING_X))
+                .px(px(CARD_VALUE_PADDING_X))
+                .min_h(px(CARD_VALUE_HEIGHT))
+                .flex()
+                .items_center()
+                .rounded(px(4.))
+                .text_size(px(13.))
+                .text_color(theme::palette(cx).text_muted)
+        };
+        if self.is_editing(row, property_id) {
+            // The press and the click stay in the edited value: the card
+            // neither starts a drag nor opens the page.
+            let place = CellPlace {
+                number: CARD_VALUE_IDS + index,
+                owner: Some(owner),
+                row,
+            };
+            let field_area = div()
+                .w_full()
+                .h(px(CARD_VALUE_HEIGHT))
+                .flex()
+                .items_center()
+                .px(px(CARD_VALUE_PADDING_X))
+                .rounded(px(4.))
+                .overflow_hidden();
+            return Some(
+                value_line()
+                    .px_0()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .text_color(theme::palette(cx).text)
+                    .child(self.render_cell(field_area, place, property, value, cx))
+                    .into_any_element(),
+            );
+        }
+        let preview = value_preview(property, value, cx)?;
+        if self.is_read_only() {
+            return Some(value_line().child(preview).into_any_element());
+        }
+        let is_checkbox = property.kind == PropertyType::Checkbox;
+        Some(
+            value_line()
+                .cursor(CursorStyle::PointingHand)
+                .hover(|style| style.bg(theme::palette(cx).hover))
+                .child(preview)
+                .on_click(cx.listener(move |editor, _, window, cx| {
+                    cx.stop_propagation();
+                    if !editor.take_card_press_for_value() {
+                        return;
+                    }
+                    window.focus(&editor.focus_handle, cx);
+                    if is_checkbox {
+                        editor.close_fields(cx);
+                        editor.click_checkbox_cell(Some(owner), row, property_id, false, cx);
+                    } else {
+                        editor.start_cell_edit(row, property_id, cx);
+                    }
+                }))
+                .into_any_element(),
+        )
     }
 
     /// The rows whose cards a gallery shows: the first ones of its shown
@@ -736,6 +853,69 @@ mod tests {
             );
             let picker = editor.icon_picker.as_ref().expect("the picker opens");
             assert_eq!(picker.target, IconTarget::Page(dune));
+        });
+    }
+
+    /// The books as a gallery, opened at 1200 × 800.
+    fn books_gallery(
+        workspace: Workspace,
+        books: DocumentId,
+        cx: &mut TestAppContext,
+    ) -> (gpui::Entity<Editor>, &mut VisualTestContext) {
+        let mut workspace = workspace;
+        let view = workspace.database(books).unwrap().views()[0].id;
+        workspace
+            .edit_views(ViewsOwner::Database(books), |views| {
+                views.set_view_layout(view, ViewLayout::Gallery)
+            })
+            .unwrap();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+        cx.run_until_parked();
+        (editor, cx)
+    }
+
+    #[gpui::test]
+    fn a_click_on_a_cards_value_edits_it_in_place(cx: &mut TestAppContext) {
+        let (workspace, books, author, [dune, _]) = books();
+        let (editor, cx) = books_gallery(workspace, books, cx);
+        // The author is the second shown property, after the title.
+        click(format!("card-value-{dune:?}-1").leak(), cx);
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(
+                editor.history.current_document(),
+                books,
+                "the page stays closed"
+            );
+            assert!(editor.is_editing(dune, author));
+        });
+        cx.simulate_keystrokes("secondary-a");
+        cx.simulate_input("F. Herbert");
+        cx.simulate_keystrokes("enter");
+        editor.read_with(cx, |editor, _| {
+            assert!(!editor.is_editing(dune, author));
+            let values = editor.workspace.property_values(dune).unwrap();
+            let database = editor.workspace.database(books).unwrap();
+            assert_eq!(
+                database.source().visible_value(values, author),
+                Some(&PropertyValue::Text("F. Herbert".to_string()))
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn a_click_beside_the_values_still_opens_the_page(cx: &mut TestAppContext) {
+        let (workspace, books, _, [dune, _]) = books();
+        let (editor, cx) = books_gallery(workspace, books, cx);
+        click(format!("card-icon-{dune:?}").leak(), cx);
+        cx.simulate_keystrokes("escape");
+        let card = cx.debug_bounds("gallery-card-0").unwrap();
+        // The bottom right corner: no value there.
+        let beside = card.bottom_right() - gpui::point(px(6.), px(6.));
+        cx.simulate_click(beside, gpui::Modifiers::none());
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.history.current_document(), dune);
         });
     }
 

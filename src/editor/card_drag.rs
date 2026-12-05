@@ -97,6 +97,17 @@ pub(super) struct CardDrag {
 }
 
 impl Editor {
+    /// A click on one of a card's values, which edits it: the press was
+    /// for the value, so releasing it won't open the card's page. Returns
+    /// `false` when the press became a drag (the card moves instead).
+    pub(super) fn take_card_press_for_value(&mut self) -> bool {
+        if self.card_drag.as_ref().is_some_and(|drag| drag.moved) {
+            return false;
+        }
+        self.card_drag = None;
+        true
+    }
+
     /// Mouse press on a card: gets ready to drag it.
     pub(super) fn start_card_drag(
         &mut self,
