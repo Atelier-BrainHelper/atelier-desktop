@@ -6,8 +6,10 @@
 //!   (which columns this view shows), "Filter" (see `view_filters`),
 //!   "Sort" (see `view_sorts`), then "Conditional Colour", which doesn't
 //!   work yet. A gallery also has "Card size" (small, medium or large,
-//!   ADR 0051), and a view block's view "Rows shown" (10, 25, 50 or 100
-//!   at a time).
+//!   ADR 0051), a board "Colour columns" (ticked: each column on its
+//!   option's colour), and a view block's view "Rows shown" (10, 25, 50
+//!   or 100 at a time) and "Show database name" (ticked: its name above
+//!   the tabs).
 //! - **Data source**: "Data Source" (a view block's only: it changes the
 //!   database the block shows, see `page_palette`), "Edit properties" (the
 //!   list of properties; one opens its property menu), then "Lock
@@ -527,6 +529,39 @@ impl Editor {
         self.show_view_menu_page(ViewMenuPage::Main, cx);
     }
 
+    /// "Show database name" and "Colour columns": turns the view's
+    /// setting on or off, as one undo step. The menu stays open.
+    fn toggle_view_setting(&mut self, setting: ViewToggle, cx: &mut Context<Self>) {
+        let Some(menu) = &self.view_menu else {
+            return;
+        };
+        let (owner, view_id) = (menu.owner, menu.view);
+        let Some((shows_database_name, colours_board_columns)) = self
+            .owner_view(owner, view_id)
+            .map(|view| (view.shows_database_name, view.colours_board_columns))
+        else {
+            return;
+        };
+        self.start_undo_step(EditKind::Other);
+        let result = match setting {
+            ViewToggle::DatabaseName => {
+                let shows = !shows_database_name;
+                self.workspace
+                    .edit_views(owner, |views| views.set_shows_database_name(view_id, shows))
+            }
+            ViewToggle::ColourColumns => {
+                let colours = !colours_board_columns;
+                self.workspace.edit_views(owner, |views| {
+                    views.set_colours_board_columns(view_id, colours)
+                })
+            }
+        };
+        if let Err(error) = result {
+            self.show_notice(error.to_string());
+        }
+        cx.notify();
+    }
+
     /// "Edit properties": closes the view menu and opens the property's
     /// menu in its place.
     fn edit_property_from_view_menu(&mut self, property: PropertyId, cx: &mut Context<Self>) {
@@ -605,6 +640,44 @@ impl Editor {
                         editor.show_view_menu_page(ViewMenuPage::CardSize, cx)
                     }));
                     self.with_menu_hover(line, hover_key(9), cx)
+                });
+                let tick = |is_on: bool| {
+                    if is_on {
+                        Shortcut::Hint("✓")
+                    } else {
+                        Shortcut::None
+                    }
+                };
+                // A board's columns take their option's colour, or not.
+                let colour_columns_line =
+                    matches!(view.layout, ViewLayout::Board { .. }).then(|| {
+                        let line = menu::button(
+                            "view-colour-columns",
+                            "icons/palette.svg",
+                            "Colour columns",
+                            tick(view.colours_board_columns),
+                            cx,
+                        )
+                        .debug_selector(|| "view-colour-columns".to_string())
+                        .on_click(cx.listener(|editor, _, _, cx| {
+                            editor.toggle_view_setting(ViewToggle::ColourColumns, cx)
+                        }));
+                        self.with_menu_hover(line, hover_key(40), cx)
+                    });
+                // A view block may hide its database's name.
+                let database_name_line = matches!(owner, ViewsOwner::Block { .. }).then(|| {
+                    let line = menu::button(
+                        "view-database-name",
+                        "icons/type.svg",
+                        "Show database name",
+                        tick(view.shows_database_name),
+                        cx,
+                    )
+                    .debug_selector(|| "view-database-name".to_string())
+                    .on_click(cx.listener(|editor, _, _, cx| {
+                        editor.toggle_view_setting(ViewToggle::DatabaseName, cx)
+                    }));
+                    self.with_menu_hover(line, hover_key(41), cx)
                 });
                 // In a page, a view shows its rows a few at a time.
                 let row_limit_line = matches!(owner, ViewsOwner::Block { .. }).then(|| {
@@ -747,7 +820,9 @@ impl Editor {
                             .child(self.with_menu_hover(layout_type, hover_key(0), cx))
                             .children(group_by_line)
                             .children(card_size_line)
+                            .children(colour_columns_line)
                             .children(row_limit_line)
+                            .children(database_name_line)
                             .child(self.with_menu_hover(property_visibility, hover_key(1), cx))
                             .child(self.with_menu_hover(filter, hover_key(5), cx))
                             .child(self.with_menu_hover(sort, hover_key(4), cx))
@@ -1159,6 +1234,15 @@ impl Editor {
 /// block's tab only.
 fn push_view_separator(owner: ViewsOwner, cx: &gpui::App) -> Option<gpui::Div> {
     matches!(owner, ViewsOwner::Block { .. }).then(|| menu::separator(cx))
+}
+
+/// A view setting the menu turns on or off with a click.
+#[derive(Clone, Copy)]
+enum ViewToggle {
+    /// "Show database name", in a view block.
+    DatabaseName,
+    /// "Colour columns", in a board.
+    ColourColumns,
 }
 
 /// The card sizes the menu offers, smallest first.

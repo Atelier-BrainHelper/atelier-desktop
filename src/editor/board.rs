@@ -20,8 +20,8 @@
 //! [`BOARD_CARDS_PER_LOAD`] cards, then "Load more" adds as many again.
 
 use atelier_core::{
-    BoardColumn, CalendarDate, DocumentId, EditKind, Property, PropertyType, SelectOptionId,
-    ViewLayout, ViewsOwner,
+    BoardColumn, CalendarDate, DocumentId, EditKind, OptionColor, Property, PropertyType,
+    SelectOptionId, ViewLayout, ViewsOwner,
 };
 use gpui::{
     AnyElement, Context, CursorStyle, MouseButton, MouseDownEvent, Pixels, canvas, div, prelude::*,
@@ -106,6 +106,21 @@ impl Editor {
             ViewsOwner::Database(_) => BOARD_CARDS_PER_LOAD,
             ViewsOwner::Block { .. } => self.view_block_rows_per_load(owner),
         }
+    }
+
+    /// The colour of a board column's background: its option's colour,
+    /// or `None` (the plain background of the rows without a value) when
+    /// the view's "Colour columns" is off.
+    pub(super) fn board_column_colour(
+        &self,
+        owner: ViewsOwner,
+        option_colour: Option<OptionColor>,
+    ) -> Option<OptionColor> {
+        let colours_columns = self
+            .workspace
+            .database(owner.database())
+            .is_none_or(|database| self.shown_view(owner, database).colours_board_columns);
+        option_colour.filter(|_| colours_columns)
     }
 
     /// How many cards a board's column shows, before its "Load more".
@@ -210,9 +225,12 @@ impl Editor {
             .enumerate()
             .map(|(column_index, column)| {
                 let option = column.option;
-                let option_color = option
-                    .and_then(|id| find_option(&group_by.kind, id))
-                    .map(|(_, color)| color);
+                let option_color = self.board_column_colour(
+                    owner,
+                    option
+                        .and_then(|id| find_option(&group_by.kind, id))
+                        .map(|(_, color)| color),
+                );
                 let header = match option.and_then(|id| find_option(&group_by.kind, id)) {
                     Some((name, color)) => {
                         let is_status = matches!(group_by.kind, PropertyType::Status { .. });
@@ -811,5 +829,26 @@ mod tests {
             "20 cards, then the new one"
         );
         assert!(!is_drawn("board-card-0-21", cx));
+    }
+
+    #[gpui::test]
+    fn colour_columns_can_be_turned_off_in_the_view_menu(cx: &mut TestAppContext) {
+        let (workspace, tasks, _) = tasks(true);
+        let owner = ViewsOwner::Database(tasks);
+        let (editor, cx) = open_editor_on(cx, workspace, tasks, Caret::new(0, 0));
+        let red = Some(atelier_core::OptionColor::Red);
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.board_column_colour(owner, red), red);
+        });
+        editor.update(cx, |editor, cx| editor.toggle_view_menu(owner, cx));
+        cx.run_until_parked();
+        click("view-colour-columns", cx);
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(
+                editor.board_column_colour(owner, red),
+                None,
+                "every column on the plain background"
+            );
+        });
     }
 }

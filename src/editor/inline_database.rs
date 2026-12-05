@@ -443,10 +443,16 @@ impl Editor {
             }
         }
         let title = self.render_view_block_title(block_index, database_id, cx);
-        if self.workspace.database(database_id).is_none() {
+        let Some(database) = self.workspace.database(database_id) else {
             // Not loaded yet (the next frame loads it): the title alone.
             return title;
-        }
+        };
+        // The view may hide the database's name: its tabs come first.
+        let title = if self.shown_view(owner, database).shows_database_name {
+            title
+        } else {
+            div().into_any_element()
+        };
         let rows = self.shown_rows(owner);
         if self.shows_gallery(owner) {
             return div()
@@ -1553,5 +1559,24 @@ mod tests {
         editor.read_with(cx, |editor, _| {
             assert_eq!(editor.history.current_document(), books);
         });
+    }
+
+    #[gpui::test]
+    fn a_view_block_can_hide_its_database_name(cx: &mut TestAppContext) {
+        let (workspace, notes, books) = notes_with_books(2);
+        let block = workspace.page(notes).unwrap().blocks[1].id;
+        let owner = ViewsOwner::Block {
+            page: notes,
+            block,
+            database: books,
+        };
+        let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        assert!(is_drawn("view-block-title-1", cx));
+        editor.update(cx, |editor, cx| editor.toggle_view_menu(owner, cx));
+        cx.run_until_parked();
+        click("view-database-name", cx);
+        assert!(!is_drawn("view-block-title-1", cx));
+        click("view-database-name", cx);
+        assert!(is_drawn("view-block-title-1", cx), "shown again");
     }
 }
