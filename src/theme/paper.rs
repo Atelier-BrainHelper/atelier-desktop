@@ -14,6 +14,19 @@ pub const PAPER_OPACITY_DARK: f32 = 0.78;
 /// How much a menu's tracing paper covers what is under it (light mode):
 /// nearly opaque, so what lies under it only shows as a pale shadow.
 pub const TRACING_PAPER_OPACITY: f32 = 0.92;
+/// How long a gallery or board card takes to lift under the pointer, or
+/// to settle back, in milliseconds.
+pub const CARD_LIFT_MS: u64 = 150;
+/// How far a lifted card rises.
+pub const CARD_LIFT_HEIGHT: f32 = 3.;
+/// How far a lifted card's colour moves from a menu's neutral surface
+/// toward the Paper's tint: a hint of colour under the pointer.
+pub const CARD_LIFTED_TINT: f32 = 0.45;
+/// A lifted card's shadow: how far it falls, and how soft it is. Smaller
+/// than the overlay shadow, so it stays inside the gap between cards
+/// (wider, the neighbouring cards would cut it off).
+pub const CARD_SHADOW_OFFSET: f32 = 2.;
+pub const CARD_SHADOW_BLUR: f32 = 8.;
 /// The one shadow of the app, under what floats: how far it falls, and
 /// how soft it is.
 pub const OVERLAY_SHADOW_OFFSET: f32 = 6.;

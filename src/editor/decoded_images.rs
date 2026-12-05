@@ -28,7 +28,7 @@ use gpui::{Context, RenderImage, Window};
 use image::{DynamicImage, Frame, ImageDecoder, ImageReader};
 
 use super::Editor;
-use super::gallery::CARD_WIDTH;
+use super::gallery::MAX_CARD_WIDTH;
 use crate::theme;
 
 /// Pixels of a Retina screen per point of the interface: copies are made
@@ -62,7 +62,7 @@ impl ImageUse {
             ImageUse::Block => (theme::PAGE_WIDTH * SCREEN_SCALE) / width,
             // Fills the band both ways; the extra is cropped when drawn.
             ImageUse::CardCover => f32::max(
-                CARD_WIDTH * SCREEN_SCALE / width,
+                MAX_CARD_WIDTH * SCREEN_SCALE / width,
                 theme::GALLERY_COVER_HEIGHT * SCREEN_SCALE / height,
             ),
         }
@@ -339,7 +339,7 @@ mod tests {
         // The card's band is wide and low: the copy fills its width, and
         // more than its height.
         let (card_width, card_height) = ImageUse::CardCover.copy_size(photo);
-        assert_eq!(card_width, (CARD_WIDTH * SCREEN_SCALE).round() as u32);
+        assert_eq!(card_width, (MAX_CARD_WIDTH * SCREEN_SCALE).round() as u32);
         assert!(card_height as f32 >= theme::GALLERY_COVER_HEIGHT * SCREEN_SCALE);
     }
 

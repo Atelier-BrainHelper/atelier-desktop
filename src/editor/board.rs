@@ -3,7 +3,9 @@
 //! the rows without a value. The core makes the columns
 //! (`Workspace::board_columns`); this module draws them.
 //!
-//! Each column shows its option's pill (or "No Status"), how many cards it
+//! Each column sits on its option's colour, much lighter than the pill
+//! (a grey for the rows without a value), and shows its option's pill (or
+//! "No Status"), how many cards it
 //! holds, its cards (the same as a gallery's, see `gallery`), then "+ New
 //! page", which adds a page already in that column and opens it. A board
 //! grouping by nothing says so, with a button to the view menu's "Group
@@ -36,6 +38,10 @@ use crate::theme;
 const COLUMN_WIDTH: f32 = 260.;
 /// The space between two columns.
 const COLUMN_GAP: f32 = 12.;
+/// The space between a column's coloured background and its cards.
+const COLUMN_PADDING: f32 = 8.;
+/// Rounding of a column's coloured background.
+const COLUMN_RADIUS: f32 = 12.;
 
 /// Cards a board's column shows at first, and adds at each "Load more".
 pub(super) const BOARD_CARDS_PER_LOAD: usize = 25;
@@ -194,6 +200,9 @@ impl Editor {
             .enumerate()
             .map(|(column_index, column)| {
                 let option = column.option;
+                let option_color = option
+                    .and_then(|id| find_option(&group_by.kind, id))
+                    .map(|(_, color)| color);
                 let header = match option.and_then(|id| find_option(&group_by.kind, id)) {
                     Some((name, color)) => {
                         let is_status = matches!(group_by.kind, PropertyType::Status { .. });
@@ -228,7 +237,7 @@ impl Editor {
                     let board_bounds = self.board_bounds.clone();
                     cards.push(
                         self.render_row_card(
-                            database,
+                            owner,
                             &shown_properties,
                             row,
                             ("board-card", card_number),
@@ -301,6 +310,11 @@ impl Editor {
                     .flex()
                     .flex_col()
                     .gap(px(8.))
+                    // Each group on its option's colour (a grey for the
+                    // rows without a value).
+                    .p(px(COLUMN_PADDING))
+                    .rounded(px(COLUMN_RADIUS))
+                    .bg(theme::palette(cx).option_group_background(option_color))
                     .child(
                         div()
                             .h(px(28.))
@@ -475,6 +489,37 @@ mod tests {
         let last_card = BOARD_CARDS_PER_LOAD + 5;
         assert!(is_drawn(format!("board-card-1-{last_card}").leak(), cx));
         assert!(!is_drawn("board-load-more-1", cx), "every card is shown");
+    }
+
+    #[gpui::test]
+    fn cards_sit_inside_their_coloured_column(cx: &mut TestAppContext) {
+        let (workspace, tasks, _) = tasks(true);
+        let (_, cx) = open_editor_on(cx, workspace, tasks, Caret::new(0, 0));
+        cx.run_until_parked();
+        let column = cx.debug_bounds("board-column-1").unwrap();
+        let card = cx.debug_bounds("board-card-1-0").unwrap();
+        assert_eq!(card.left() - column.left(), px(COLUMN_PADDING));
+        assert_eq!(column.right() - card.right(), px(COLUMN_PADDING));
+    }
+
+    #[gpui::test]
+    fn a_dragged_card_stays_lifted(cx: &mut TestAppContext) {
+        let (workspace, tasks, _) = tasks(true);
+        let write = workspace.database(tasks).unwrap().source().rows()[0];
+        let (editor, cx) = open_editor_on(cx, workspace, tasks, Caret::new(0, 0));
+        cx.run_until_parked();
+        let start = cx.debug_bounds("board-card-1-0").unwrap().center();
+        cx.simulate_mouse_down(start, gpui::MouseButton::Left, gpui::Modifiers::none());
+        cx.simulate_mouse_move(
+            gpui::point(start.x + px(40.), start.y + px(40.)),
+            gpui::MouseButton::Left,
+            gpui::Modifiers::none(),
+        );
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.card_lift((ViewsOwner::Database(tasks), write)), 1.);
+        });
+        cx.simulate_keystrokes("escape");
     }
 
     #[gpui::test]

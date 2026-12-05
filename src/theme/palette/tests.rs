@@ -251,3 +251,33 @@ fn option_chips_are_legible_in_both_modes() {
         }
     }
 }
+
+#[test]
+fn a_board_group_is_lighter_than_its_chips_and_its_text_stays_legible() {
+    for palette in every_palette() {
+        for color in [OptionColor::Blue, OptionColor::Green, OptionColor::Red] {
+            let group = palette.option_group_background(Some(color));
+            let (chip, chip_text) = palette.option_colors(color);
+            assert_ne!(hex(group), hex(chip), "{:?} {color:?}", palette.mode);
+            let group_lightness = Oklch::from_rgba(group.to_rgb()).lightness;
+            let chip_lightness = Oklch::from_rgba(chip.to_rgb()).lightness;
+            match palette.mode {
+                Mode::Light => assert!(group_lightness > chip_lightness),
+                Mode::Dark => assert!(group_lightness < chip_lightness),
+            }
+            assert!(contrast_ratio(chip_text, group) >= 4.5);
+            assert!(contrast_ratio(palette.text, group) >= 7.);
+        }
+    }
+}
+
+#[test]
+fn a_resting_card_has_the_menus_colour_and_a_lifted_one_a_hint_of_tint() {
+    for palette in every_palette() {
+        assert_eq!(palette.card_surface(0.).to_rgb(), palette.surface.to_rgb());
+        let lifted = palette.card_surface(1.);
+        assert_eq!(lifted.a, 1., "a lifted card stays opaque");
+        assert_ne!(lifted.to_rgb(), palette.surface.to_rgb());
+        assert_ne!(lifted.to_rgb(), palette.paper.to_rgb(), "only a hint");
+    }
+}

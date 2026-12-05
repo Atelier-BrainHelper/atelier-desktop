@@ -9,6 +9,10 @@ use super::Palette;
 use crate::theme::appearance::Mode;
 use crate::theme::colour::Oklch;
 
+/// How much of the field colour the group of the rows without a value
+/// (and of grey options) shows: a faint grey.
+const GREY_GROUP_OPACITY: f32 = 0.35;
+
 impl Palette {
     /// The background and text colours of an option's chip.
     pub fn option_colors(&self, color: OptionColor) -> (Hsla, Hsla) {
@@ -26,6 +30,20 @@ impl Palette {
             ),
         };
         (background.to_hsla(), text.to_hsla())
+    }
+
+    /// The background of a board's group (column) for an option: the
+    /// option's hue, much lighter than its chip, so the chips and cards on
+    /// it stay distinct. `None` (the rows without a value) gets a grey.
+    pub fn option_group_background(&self, color: Option<OptionColor>) -> Hsla {
+        let Some((hue, strength)) = color.and_then(option_hue) else {
+            return self.field.opacity(GREY_GROUP_OPACITY);
+        };
+        match self.mode {
+            Mode::Light => Oklch::new(0.97, 0.018 * strength, hue),
+            Mode::Dark => Oklch::new(0.24, 0.03 * strength, hue),
+        }
+        .to_hsla()
     }
 
     /// The two greys: "Default", lighter, and "Gray".

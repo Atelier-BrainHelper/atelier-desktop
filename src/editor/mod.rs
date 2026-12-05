@@ -78,6 +78,7 @@ mod block_menu;
 mod block_selection;
 mod board;
 mod card_drag;
+mod card_lift;
 mod caret_motion;
 mod cell_editing;
 mod code_edges;
@@ -393,12 +394,15 @@ enum ListItem {
     /// "+ New page" under a database's rows.
     NewTableRow(DocumentId),
     /// A line of a database's gallery: `card_count` cards from the
-    /// `first_card`-th one, with a fingerprint of what they show (so the
-    /// list measures the line again when a card could change height).
+    /// `first_card`-th one, in a grid of `columns` (the same for every
+    /// line, worked out from the list's width when the items are made),
+    /// with a fingerprint of what they show (so the list measures the line
+    /// again when a card could change height).
     GalleryLine {
         database: DocumentId,
         first_card: usize,
         card_count: usize,
+        columns: usize,
         content: u64,
     },
     /// "Load more" under a gallery showing only its first cards, with how
@@ -640,6 +644,12 @@ pub struct Editor {
     column_resize: Option<column_resize::ColumnResize>,
     /// Where the table's rows were drawn in the last frame, for the drag.
     table_row_bounds: row_selection::TableRowsBounds,
+    /// How wide a full-page gallery was drawn in the last frame: its
+    /// lines have as many columns as fit in it (see `gallery`).
+    gallery_width: Rc<Cell<Option<Pixels>>>,
+    /// The gallery and board cards lifting, lifted or settling (see
+    /// `card_lift`).
+    card_lifts: HashMap<card_lift::CardKey, card_lift::CardLift>,
     /// For each block of the open page, whether it is hidden in a closed
     /// toggle: computed once per frame, read while drawing the list.
     hidden_blocks: Vec<bool>,
@@ -898,6 +908,8 @@ impl Editor {
             board_bounds: Rc::default(),
             column_resize: None,
             table_row_bounds: Rc::default(),
+            gallery_width: Rc::default(),
+            card_lifts: HashMap::new(),
             hidden_blocks: Vec::new(),
             page_menu: None,
             page_palette: None,
@@ -2241,6 +2253,7 @@ impl Editor {
         self.selected_rows.clear();
         self.last_clicked_row = None;
         self.hovered_row_box = None;
+        self.card_lifts.clear();
         self.row_range_preview.clear();
         self.row_drag = None;
         self.card_drag = None;
@@ -2997,11 +3010,12 @@ impl Editor {
                     database,
                     first_card,
                     card_count,
+                    columns,
                     ..
                 }) => self.render_gallery_line(
                     ViewsOwner::Database(database),
-                    first_card,
-                    card_count,
+                    first_card..first_card + card_count,
+                    columns,
                     cx,
                 ),
                 Some(&ListItem::GalleryLoadMore {
@@ -3028,12 +3042,14 @@ impl Editor {
         // width, with a margin on each side.
         if self.page().is_database() {
             // The table (everything after the title and the view tabs)
-            // scrolls sideways as one.
-            let is_table_item = item_index > block_count;
+            // scrolls sideways as one, clipped at the margins. Clipping
+            // cuts every side, so only what scrolls is clipped: a lifted
+            // gallery card rises out of its line.
+            let is_table_item = self.item_scrolls_sideways(item_index);
             return div()
                 .w_full()
                 .px(px(theme::DATABASE_SIDE_PADDING))
-                .overflow_hidden()
+                .when(is_table_item, |item| item.overflow_hidden())
                 .child(
                     div()
                         .when(is_table_item, |table_item| {
@@ -3101,6 +3117,18 @@ impl Editor {
                     .children(drop_line),
             )
             .into_any_element()
+    }
+
+    /// Whether the list's item at `item_index`, in a database's full
+    /// page, belongs to the table that scrolls sideways: everything after
+    /// the title and the view tabs, except a gallery's lines and "Load
+    /// more", which fit the window.
+    fn item_scrolls_sideways(&self, item_index: usize) -> bool {
+        item_index > self.page().blocks.len()
+            && !matches!(
+                self.listed_items.get(item_index),
+                Some(ListItem::GalleryLine { .. } | ListItem::GalleryLoadMore { .. })
+            )
     }
 
     /// The ⋮⋮ handle in the margin left of a block: shown while the mouse is
@@ -4258,6 +4286,7 @@ impl Render for Editor {
             self.sync_block_list();
             self.prepare_caret_reveal();
             self.advance_block_flash(window);
+            self.advance_card_lifts(window);
         }
         self.schedule_save(cx);
         self.run_scroll_test(window);
