@@ -16,9 +16,10 @@
 //!
 //! Each action is one undo step. The copies are made by the core
 //! (`Workspace::copy_rows`), with their values, content and sub-pages.
-//! When the databases under the rows hold more than `MANY_ROWS_TO_COPY`
-//! rows, "Paste" and "Duplicate" ask first whether to copy them, as the
-//! sidebar's "Duplicate" does (ADR 0023).
+//! "Paste" and "Duplicate" ask first when they would copy more than
+//! `MANY_ROWS_TO_COPY` rows: the rows themselves, or the rows of the
+//! databases under them. For the latter, as the sidebar's "Duplicate"
+//! does, the answer can also copy those databases empty (ADR 0023).
 
 use atelier_core::{DocumentId, EditKind, MANY_ROWS_TO_COPY, ViewsOwner};
 use gpui::{AnyElement, ClipboardItem, Context, Pixels, Point, prelude::*};
@@ -157,9 +158,9 @@ impl Editor {
     }
 
     /// Copies `rows` right after `after`, as one undo step, and selects the
-    /// copies. "Paste" and "Duplicate". When the databases under the rows
-    /// hold more than [`MANY_ROWS_TO_COPY`] rows, asks first whether to
-    /// copy them.
+    /// copies. "Paste" and "Duplicate". Asks first when there are more
+    /// than [`MANY_ROWS_TO_COPY`] rows, or when the databases under them
+    /// hold more.
     fn copy_rows_after(
         &mut self,
         owner: ViewsOwner,
@@ -172,7 +173,7 @@ impl Editor {
             rows: rows.to_vec(),
             after,
         };
-        if self.inner_rows_copied_with(rows) > MANY_ROWS_TO_COPY {
+        if rows.len() > MANY_ROWS_TO_COPY || self.inner_rows_copied_with(rows) > MANY_ROWS_TO_COPY {
             self.asked_row_copy = Some(copy);
             return self.ask_to_confirm(Confirmation::CopyRows, cx);
         }
@@ -736,5 +737,44 @@ mod tests {
                 atelier_core::MANY_ROWS_TO_COPY + 1
             );
         });
+    }
+
+    #[gpui::test]
+    fn duplicating_many_selected_rows_asks_first(cx: &mut TestAppContext) {
+        let mut workspace = Workspace::new();
+        let books = workspace.create_database("Books");
+        for number in 0..=atelier_core::MANY_ROWS_TO_COPY {
+            workspace
+                .add_database_row(books, format!("Book {number}"))
+                .unwrap();
+        }
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        editor.update(cx, |editor, _| {
+            let rows = editor
+                .workspace
+                .database(books)
+                .unwrap()
+                .source()
+                .rows()
+                .to_vec();
+            editor.pane.last_clicked_row = Some((ViewsOwner::Database(books), rows[0]));
+            editor.pane.selected_rows = rows;
+        });
+        cx.simulate_keystrokes("secondary-d");
+        cx.run_until_parked();
+        assert_eq!(
+            order(&editor, books, cx).len(),
+            atelier_core::MANY_ROWS_TO_COPY + 1,
+            "nothing is copied before the answer"
+        );
+        assert!(
+            !is_drawn("duplicate-without-rows", cx),
+            "no database under the rows to leave empty"
+        );
+        click("duplicate-everything", cx);
+        assert_eq!(
+            order(&editor, books, cx).len(),
+            2 * (atelier_core::MANY_ROWS_TO_COPY + 1)
+        );
     }
 }
