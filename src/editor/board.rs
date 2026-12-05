@@ -196,7 +196,7 @@ impl Editor {
         if let Err(error) = result {
             self.show_notice(error.to_string());
         }
-        self.open_row(row, cx);
+        self.open_row_from(Some(owner), row, cx);
     }
 
     /// A database's board: its columns side by side, each showing its

@@ -354,7 +354,7 @@ impl Editor {
                 card.on_click(cx.listener(move |editor, _, window, cx| {
                     window.focus(&editor.focus_handle, cx);
                     editor.close_fields(cx);
-                    editor.open_row(row, cx);
+                    editor.open_row_from(Some(owner), row, cx);
                 }))
             })
     }
@@ -1670,5 +1670,27 @@ mod tests {
         });
         cx.run_until_parked();
         assert!(!is_drawn("view-card-size", cx));
+    }
+
+    #[gpui::test]
+    fn a_view_can_open_its_pages_in_full_page(cx: &mut TestAppContext) {
+        let (workspace, books, _, [dune, _]) = books();
+        let owner = ViewsOwner::Database(books);
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        editor.update(cx, |editor, cx| editor.toggle_view_menu(owner, cx));
+        cx.run_until_parked();
+        click("view-page-opening", cx);
+        click("view-page-opening-full-page", cx);
+        editor.update(cx, |editor, cx| editor.close_view_menu(cx));
+        cx.run_until_parked();
+        // Dune's title, in the table.
+        click("cell-0", cx);
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.panel_page(), None, "no side panel");
+            assert_eq!(editor.page().id, dune, "the row's page instead of the view");
+        });
+        cx.simulate_keystrokes("secondary-[");
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, _| assert_eq!(editor.page().id, books));
     }
 }

@@ -32,7 +32,7 @@
 
 use std::time::Instant;
 
-use atelier_core::{Caret, DocumentId};
+use atelier_core::{Caret, DocumentId, PageOpening, ViewsOwner};
 use gpui::{AnyElement, Context, CursorStyle, MouseButton, Window, div, list, prelude::*, px, svg};
 
 use super::Editor;
@@ -123,6 +123,30 @@ impl Editor {
     }
 
     // --- Opening and closing ------------------------------------------------------
+
+    /// Opens a row clicked in `owner`'s view where the view says
+    /// (ADR 0051): in the side panel, or in full page as a link would,
+    /// the history then leading back to the view. Without a view (a row's
+    /// own page), in the side panel.
+    ///
+    /// "Centre" opens in the side panel until the centred panel comes.
+    pub(super) fn open_row_from(
+        &mut self,
+        owner: Option<ViewsOwner>,
+        row: DocumentId,
+        cx: &mut Context<Self>,
+    ) {
+        let page_opening = owner
+            .and_then(|owner| {
+                let database = self.workspace.database(owner.database())?;
+                Some(self.shown_view(owner, database).page_opening)
+            })
+            .unwrap_or_default();
+        match page_opening {
+            PageOpening::FullPage => self.open_document(row, cx),
+            PageOpening::SidePanel | PageOpening::Centre => self.open_row(row, cx),
+        }
+    }
 
     /// Opens a database's row in the side panel, its caret at the end of
     /// its title, and gives the panel the keyboard. It replaces the

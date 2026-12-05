@@ -5,7 +5,8 @@
 //!   also chooses the property its columns follow), "Property visibility"
 //!   (which columns this view shows), "Filter" (see `view_filters`),
 //!   "Sort" (see `view_sorts`), then "Conditional Colour", which doesn't
-//!   work yet. A gallery also has "Card size" (small, medium or large,
+//!   work yet. Every view has "Open pages in" (the side panel or full
+//!   page, ADR 0051). A gallery also has "Card size" (small, medium or large,
 //!   ADR 0051), a board "Colour columns" (ticked: each column on its
 //!   option's colour), and a view block's view "Rows shown" (10, 25, 50
 //!   or 100 at a time) and "Show database name" (ticked: its name above
@@ -33,7 +34,8 @@
 //! outside), like the property menu's.
 
 use atelier_core::{
-    CardSize, EditKind, PropertyId, PropertyType, RowLimit, ViewId, ViewLayout, ViewsOwner,
+    CardSize, EditKind, PageOpening, PropertyId, PropertyType, RowLimit, ViewId, ViewLayout,
+    ViewsOwner,
 };
 use gpui::{AnyElement, Context, Pixels, Point, div, prelude::*, px, svg};
 
@@ -96,6 +98,8 @@ pub(super) enum ViewMenuPage {
     RowLimit,
     /// How big a gallery's cards are (ADR 0051).
     CardSize,
+    /// Where the view opens its rows' pages (ADR 0051).
+    PageOpening,
     /// A view to add: its name, then the layouts, one of which adds it.
     /// Opened by "+", right of the tabs, under which it is drawn.
     NewView,
@@ -509,6 +513,28 @@ impl Editor {
         self.show_view_menu_page(ViewMenuPage::Main, cx);
     }
 
+    /// Chooses where the view opens its rows' pages, as one undo step,
+    /// then goes back to the menu's first page.
+    fn set_view_page_opening(&mut self, page_opening: PageOpening, cx: &mut Context<Self>) {
+        let Some(menu) = &self.view_menu else {
+            return;
+        };
+        let (owner, view_id) = (menu.owner, menu.view);
+        let current = self
+            .owner_view(owner, view_id)
+            .map(|view| view.page_opening);
+        if current != Some(page_opening) {
+            self.start_undo_step(EditKind::Other);
+            if let Err(error) = self
+                .workspace
+                .edit_views(owner, |views| views.set_page_opening(view_id, page_opening))
+            {
+                self.show_notice(error.to_string());
+            }
+        }
+        self.show_view_menu_page(ViewMenuPage::Main, cx);
+    }
+
     /// Chooses how big the gallery's cards are, as one undo step, then
     /// goes back to the menu's first page.
     fn set_view_card_size(&mut self, card_size: CardSize, cx: &mut Context<Self>) {
@@ -626,6 +652,21 @@ impl Editor {
                     }));
                     self.with_menu_hover(line, hover_key(6), cx)
                 });
+                // Where a row's page opens, in every layout.
+                let page_opening_line = {
+                    let line = menu::button(
+                        "view-page-opening",
+                        "icons/app-window.svg",
+                        format!("Open pages in: {}", page_opening_name(view.page_opening)),
+                        Shortcut::Submenu,
+                        cx,
+                    )
+                    .debug_selector(|| "view-page-opening".to_string())
+                    .on_click(cx.listener(|editor, _, _, cx| {
+                        editor.show_view_menu_page(ViewMenuPage::PageOpening, cx)
+                    }));
+                    self.with_menu_hover(line, hover_key(42), cx)
+                };
                 // A gallery's cards come in three sizes.
                 let card_size_line = matches!(view.layout, ViewLayout::Gallery).then(|| {
                     let line = menu::button(
@@ -819,6 +860,7 @@ impl Editor {
                         menu::group()
                             .child(self.with_menu_hover(layout_type, hover_key(0), cx))
                             .children(group_by_line)
+                            .child(page_opening_line)
                             .children(card_size_line)
                             .children(colour_columns_line)
                             .children(row_limit_line)
@@ -903,6 +945,39 @@ impl Editor {
                     self.with_menu_hover(line, hover_key(20 + index), cx)
                         .into_any_element()
                 });
+                panel.child(back_line).child(menu::group().children(lines))
+            }
+            ViewMenuPage::PageOpening => {
+                let back_line = self.view_menu_back_line("Open pages in", cx);
+                let lines = PAGE_OPENINGS
+                    .iter()
+                    .enumerate()
+                    .map(|(index, &page_opening)| {
+                        let tick = if page_opening == view.page_opening {
+                            Shortcut::Hint("✓")
+                        } else {
+                            Shortcut::None
+                        };
+                        let name = page_opening_name(page_opening);
+                        let line = menu::button(
+                            ("view-page-opening-choice", index),
+                            "icons/app-window.svg",
+                            name,
+                            tick,
+                            cx,
+                        )
+                        .debug_selector(move || {
+                            format!(
+                                "view-page-opening-{}",
+                                name.to_lowercase().replace(' ', "-")
+                            )
+                        })
+                        .on_click(cx.listener(move |editor, _, _, cx| {
+                            editor.set_view_page_opening(page_opening, cx)
+                        }));
+                        self.with_menu_hover(line, hover_key(50 + index), cx)
+                            .into_any_element()
+                    });
                 panel.child(back_line).child(menu::group().children(lines))
             }
             ViewMenuPage::CardSize => {
@@ -1243,6 +1318,19 @@ enum ViewToggle {
     DatabaseName,
     /// "Colour columns", in a board.
     ColourColumns,
+}
+
+/// Where the menu offers to open a view's pages. "Centre" comes with the
+/// centred panel.
+const PAGE_OPENINGS: [PageOpening; 2] = [PageOpening::SidePanel, PageOpening::FullPage];
+
+/// A page opening's name in the menu.
+fn page_opening_name(page_opening: PageOpening) -> &'static str {
+    match page_opening {
+        PageOpening::SidePanel => "Side panel",
+        PageOpening::Centre => "Centre",
+        PageOpening::FullPage => "Full page",
+    }
 }
 
 /// The card sizes the menu offers, smallest first.

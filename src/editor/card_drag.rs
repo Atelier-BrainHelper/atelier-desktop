@@ -178,7 +178,7 @@ impl Editor {
         };
         cx.notify();
         if !drag.moved {
-            self.open_row(drag.row, cx);
+            self.open_row_from(Some(drag.owner), drag.row, cx);
             return true;
         }
         let Some(target) = drag.target else {

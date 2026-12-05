@@ -300,7 +300,7 @@ impl Editor {
         if let Ok(row_id) = self.workspace.add_database_row(database_id, "") {
             self.give_new_row_its_filter_values(owner, row_id);
             self.keep_new_row_in_view_block(owner, row_id);
-            self.open_row(row_id, cx);
+            self.open_row_from(Some(owner), row_id, cx);
         }
     }
 
@@ -947,7 +947,7 @@ impl Editor {
                         }
                         window.focus(&editor.focus_handle, cx);
                         editor.close_fields(cx);
-                        editor.open_row(row_id, cx);
+                        editor.open_row_from(owner, row_id, cx);
                     }))
                     .into_any_element();
             }
