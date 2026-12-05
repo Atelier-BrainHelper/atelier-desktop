@@ -94,6 +94,10 @@ pub(super) struct Pane {
     /// the page (see `inline_database`): each click shows its view's
     /// "Rows shown" again.
     pub(super) inline_row_loads: HashMap<ViewsOwner, usize>,
+    /// The rows added with "+ New page" under each view block since the
+    /// page opened: the block keeps showing them after its rows, even
+    /// past its "Rows shown" (see `inline_database`).
+    pub(super) kept_new_rows: HashMap<ViewsOwner, Vec<DocumentId>>,
     /// Where to show the page from once its list holds its items: the
     /// place a step of the history was left at (ADR 0049).
     pub(super) pending_scroll_place: Option<ScrollPlace>,
@@ -183,6 +187,7 @@ impl Pane {
             cover_frame_bounds: Rc::default(),
             page_viewport: Bounds::default(),
             inline_row_loads: HashMap::new(),
+            kept_new_rows: HashMap::new(),
             pending_scroll_place: None,
             selected_blocks: 0..0,
             table_scroll_x: HashMap::new(),

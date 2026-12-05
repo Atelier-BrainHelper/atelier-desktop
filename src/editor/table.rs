@@ -269,7 +269,7 @@ impl Editor {
 
     /// "+ New page" under the rows: adds an empty row at the end and edits
     /// its title right there, in the table (the page doesn't open).
-    fn add_table_row_in_place(&mut self, owner: ViewsOwner, cx: &mut Context<Self>) {
+    pub(super) fn add_table_row_in_place(&mut self, owner: ViewsOwner, cx: &mut Context<Self>) {
         let database_id = owner.database();
         self.close_fields(cx);
         self.start_undo_step(EditKind::Other);
@@ -277,6 +277,14 @@ impl Editor {
             return;
         };
         self.give_new_row_its_filter_values(owner, row_id);
+        // Under a view block, it would land past the rows shown.
+        if let ViewsOwner::Block { .. } = owner {
+            self.pane
+                .kept_new_rows
+                .entry(owner)
+                .or_default()
+                .push(row_id);
+        }
         let title = self
             .workspace
             .database(database_id)

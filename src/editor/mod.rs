@@ -2170,6 +2170,10 @@ impl Editor {
         self.mention_menu = None;
         self.pane.is_selecting = false;
         self.pane.table_scroll_x.clear();
+        // View blocks start again from their "Rows shown", their new rows
+        // in their place.
+        self.pane.inline_row_loads.clear();
+        self.pane.kept_new_rows.clear();
         self.pane.selected_rows.clear();
         self.pane.last_clicked_row = None;
         self.pane.row_drag = None;

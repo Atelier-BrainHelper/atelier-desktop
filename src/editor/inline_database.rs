@@ -45,14 +45,44 @@ impl Editor {
         let view = self
             .filter_draft_view(owner)
             .unwrap_or_else(|| self.shown_view(owner, database).clone());
-        self.shown_rows_cache
-            .get_or_compute(owner, self.workspace.revision(), today, &view, || {
+        let mut rows = self.shown_rows_cache.get_or_compute(
+            owner,
+            self.workspace.revision(),
+            today,
+            &view,
+            || {
                 self.view_work.measure(|| {
                     self.workspace
                         .rows_shown_by(database_id, &view, today)
                         .unwrap_or_else(|_| database.source().rows().to_vec())
                 })
-            })
+            },
+        );
+        // Rows just added under a view block come last, even when the
+        // view's sorts or filters would put them elsewhere or hide them.
+        let kept_rows = self.kept_new_rows(owner);
+        if !kept_rows.is_empty() {
+            rows.retain(|row| !kept_rows.contains(row));
+            rows.extend(kept_rows);
+        }
+        rows
+    }
+
+    /// The rows added with "+ New page" under a view block since its page
+    /// opened, that still exist: the block shows them after its other
+    /// rows, until the page opens again.
+    pub(super) fn kept_new_rows(&self, owner: ViewsOwner) -> Vec<DocumentId> {
+        let Some(database) = self.workspace.database(owner.database()) else {
+            return Vec::new();
+        };
+        self.pane
+            .kept_new_rows
+            .get(&owner)
+            .into_iter()
+            .flatten()
+            .filter(|row| database.source().rows().contains(row))
+            .copied()
+            .collect()
     }
 
     /// Puts a view block at `block_index` of the open page, showing data
@@ -351,11 +381,25 @@ impl Editor {
             // Each column has its own "Load more".
             vec![self.render_board(owner, cx)]
         } else {
+            // The rows up to the block's limit; then, after "…" when rows
+            // are hidden in between, the rows just added (last in `rows`).
+            let kept_count = self.kept_new_rows(owner).len();
+            let listed_count = rows.len() - kept_count;
+            let shown_count = listed_count.min(self.inline_row_limit(owner));
             let mut table_parts = vec![self.render_table_header(owner, cx)];
             table_parts.extend(
                 rows.iter()
-                    .take(self.inline_row_limit(owner))
+                    .take(shown_count)
                     .enumerate()
+                    .map(|(index, &row)| self.render_table_row(owner, index, row, cx)),
+            );
+            if kept_count > 0 && shown_count < listed_count {
+                table_parts.push(render_hidden_rows_gap(block_index, cx));
+            }
+            table_parts.extend(
+                rows.iter()
+                    .enumerate()
+                    .skip(listed_count)
                     .map(|(index, &row)| self.render_table_row(owner, index, row, cx)),
             );
             if !self.is_read_only() {
@@ -364,7 +408,7 @@ impl Editor {
             table_parts.extend(self.render_view_block_load_more(
                 block_index,
                 owner,
-                rows.len(),
+                listed_count,
                 cx,
             ));
             table_parts
@@ -412,6 +456,24 @@ impl Editor {
             )
             .into_any_element()
     }
+}
+
+/// "…" between a view block's last shown row and the rows just added
+/// after it: rows are hidden in between, and the new ones were added at
+/// the end.
+fn render_hidden_rows_gap(block_index: usize, cx: &gpui::App) -> AnyElement {
+    div()
+        .debug_selector(move || format!("view-block-gap-{block_index}"))
+        .h(px(28.))
+        .flex()
+        .items_center()
+        .px(px(8.))
+        .text_size(px(14.))
+        .text_color(theme::palette(cx).text_muted)
+        .border_b_1()
+        .border_color(theme::palette(cx).stroke)
+        .child("…")
+        .into_any_element()
 }
 
 #[cfg(test)]
@@ -567,7 +629,8 @@ mod tests {
         // "+ New page" adds a row to that database, without leaving the page.
         click("table-new-row", cx);
         cx.simulate_input("Emma");
-        cx.simulate_keystrokes("enter");
+        // Escape: Enter would add the next row.
+        cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         editor.read_with(cx, |editor, _| {
             assert_eq!(editor.history.current_document(), notes);
@@ -815,6 +878,101 @@ mod tests {
         assert_eq!(shown_cards(cx), 10);
         click("view-block-load-more-1", cx);
         assert_eq!(shown_cards(cx), 20);
+    }
+
+    /// The rows of the "Books" database, in their order.
+    fn books_rows(
+        editor: &gpui::Entity<Editor>,
+        books: DocumentId,
+        cx: &mut VisualTestContext,
+    ) -> Vec<DocumentId> {
+        editor.read_with(cx, |editor, _| {
+            editor
+                .workspace
+                .database(books)
+                .unwrap()
+                .source()
+                .rows()
+                .to_vec()
+        })
+    }
+
+    #[gpui::test]
+    fn a_row_added_under_a_view_block_shows_after_a_gap_line(cx: &mut TestAppContext) {
+        let (workspace, notes, books) = notes_with_books(60);
+        let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        cx.simulate_resize(gpui::size(px(1200.), px(8000.)));
+        click("table-new-row", cx);
+        let new_row = *books_rows(&editor, books, cx).last().unwrap();
+        // The 25 rows shown, then "…" for the 35 hidden, then the new one
+        // (the 61st).
+        assert!(is_drawn("view-block-gap-1", cx));
+        assert!(!is_drawn("row-box-25", cx));
+        assert!(is_drawn("row-box-60", cx));
+        editor.read_with(cx, |editor, _| {
+            let title = editor
+                .workspace
+                .database(books)
+                .unwrap()
+                .source()
+                .title_property()
+                .id;
+            assert!(
+                editor.is_editing(new_row, title),
+                "its title is ready to type"
+            );
+        });
+        // "Load more" counts the rows it hides, not the new one.
+        click("view-block-load-more-1", cx);
+        assert!(is_drawn("row-box-49", cx));
+        assert!(!is_drawn("row-box-50", cx), "50 rows, then the new one");
+        assert!(is_drawn("row-box-60", cx));
+    }
+
+    #[gpui::test]
+    fn a_row_added_when_every_row_shows_has_no_gap_line(cx: &mut TestAppContext) {
+        let (workspace, notes, _) = notes_with_books(3);
+        let (_, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        click("table-new-row", cx);
+        assert!(is_drawn("row-box-3", cx));
+        assert!(!is_drawn("view-block-gap-1", cx));
+    }
+
+    #[gpui::test]
+    fn rows_added_under_a_view_block_take_their_place_when_the_page_opens_again(
+        cx: &mut TestAppContext,
+    ) {
+        let (mut workspace, notes, _) = notes_with_books(60);
+        let elsewhere = workspace.create_page("Elsewhere");
+        let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        cx.simulate_resize(gpui::size(px(1200.), px(8000.)));
+        click("table-new-row", cx);
+        cx.simulate_keystrokes("escape");
+        editor.update(cx, |editor, cx| editor.open_document(elsewhere, cx));
+        editor.update(cx, |editor, cx| editor.open_document(notes, cx));
+        assert!(is_drawn("row-box-24", cx));
+        assert!(!is_drawn("row-box-25", cx), "the new row is the 61st");
+        assert!(!is_drawn("view-block-gap-1", cx));
+    }
+
+    #[gpui::test]
+    fn enter_on_a_new_rows_title_adds_another_row(cx: &mut TestAppContext) {
+        let (workspace, notes, books) = notes_with_books(60);
+        let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        cx.simulate_resize(gpui::size(px(1200.), px(8000.)));
+        click("table-new-row", cx);
+        cx.simulate_input("Dune");
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("Emma");
+        cx.simulate_keystrokes("enter");
+        cx.simulate_keystrokes("escape");
+        let rows = books_rows(&editor, books, cx);
+        assert_eq!(rows.len(), 63, "Dune, Emma, and an empty row");
+        editor.read_with(cx, |editor, _| {
+            let title = |row: DocumentId| editor.workspace.info(row).unwrap().title.clone();
+            assert_eq!([title(rows[60]), title(rows[61])], ["Dune", "Emma"]);
+        });
+        assert!(is_drawn("row-box-62", cx), "the three new rows show");
     }
 
     #[gpui::test]
