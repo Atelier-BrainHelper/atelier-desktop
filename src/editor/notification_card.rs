@@ -30,7 +30,7 @@ pub(super) struct NotificationCard {
 }
 
 /// The one button a card may have.
-struct CardButton {
+pub(super) struct CardButton {
     label: &'static str,
     action: CardAction,
 }
@@ -80,7 +80,7 @@ impl Editor {
     }
 
     /// Shows a card, replacing the one shown.
-    fn show_notification_card(
+    pub(super) fn show_notification_card(
         &mut self,
         title: impl Into<SharedString>,
         text: impl Into<SharedString>,

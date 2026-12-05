@@ -7,8 +7,18 @@
 //!   (one undo step). Escape clears the selection.
 //! - **Moving**: the ⋮⋮ handle left of the box drags the row, or every
 //!   selected row when it is one of them, to another place in the manual
-//!   order (`Database::move_rows`, one undo step). A line shows where they
-//!   would land; Escape cancels. Like the sidebar's drag, this uses plain
+//!   order (`Database::move_rows`, one undo step). A press on any of the
+//!   row's cells does too, once the mouse moves: a click without moving
+//!   keeps its own effect (editing the cell, opening the page), and a drag
+//!   is never taken for a click. The cell being edited keeps its presses,
+//!   for selecting its text. A line shows where the rows would land;
+//!   Escape cancels.
+//! - **In a sorted view**: the rows can be moved too. The sort gives way:
+//!   the manual order first takes the order the view showed (the rows
+//!   stay where the user saw them, `DataSource::take_shown_order`), the
+//!   view loses its sorts, then the rows move; a notification card says
+//!   so. It is all one undo step, which brings the sort back. A drop that
+//!   changes nothing keeps the sort. Like the sidebar's drag, this uses plain
 //!   mouse events: the drop place needs the rows' positions, recorded while
 //!   they are drawn, and the UI tests can drive it.
 //!
@@ -18,7 +28,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use atelier_core::{DocumentId, EditKind, ViewsOwner};
+use atelier_core::{DataSource, DatabaseError, DocumentId, EditKind, ViewsOwner};
 use gpui::{AnyElement, Bounds, Context, MouseDownEvent, Pixels, Point, px};
 
 use super::drag_label::drag_label;
@@ -30,20 +40,23 @@ const DRAG_START_DISTANCE: f32 = 4.;
 /// The table's rows drawn in the last frame, top to bottom, with where.
 pub(super) type TableRowsBounds = Rc<RefCell<Vec<(DocumentId, Bounds<Pixels>)>>>;
 
-/// Rows being dragged by their handle.
+/// Rows being dragged by their handle or one of their cells.
 pub(super) struct RowDrag {
     /// Where the rows are dragged: a database's own table, or a view
     /// block's. The rows are the database's.
     owner: ViewsOwner,
     /// The dragged rows, in their order in the database.
     rows: Vec<DocumentId>,
+    /// The rows the view showed when the press came, in the order shown
+    /// (filtered and sorted): the drop places are counted among them.
+    shown_rows: Vec<DocumentId>,
     start_position: Point<Pixels>,
     /// Where the mouse is now.
     position: Point<Pixels>,
     /// Whether the mouse moved far enough: a drag, not a click.
     moved: bool,
-    /// The gap the rows would land in if released now: before the row at
-    /// this index of the database's order (the row count: after the last).
+    /// The gap the rows would land in if released now: before the shown
+    /// row at this index (`shown_rows.len()`: after the last).
     gap: Option<usize>,
 }
 
@@ -164,9 +177,8 @@ impl Editor {
         event: &MouseDownEvent,
         cx: &mut Context<Self>,
     ) {
-        // A sorted view decides the order (its handles are hidden anyway),
-        // and a read-only workspace keeps it.
-        if self.view_is_sorted(owner) || self.is_read_only() {
+        // A read-only workspace keeps its order.
+        if self.is_read_only() {
             return;
         }
         self.close_fields(cx);
@@ -178,6 +190,7 @@ impl Editor {
         self.row_drag = Some(RowDrag {
             owner,
             rows,
+            shown_rows: self.shown_rows(owner),
             start_position: event.position,
             position: event.position,
             moved: false,
@@ -186,13 +199,33 @@ impl Editor {
         cx.notify();
     }
 
+    /// Mouse press on one of a row's cells: gets ready to drag the row, as
+    /// its handle does. The cell's click still comes if the mouse doesn't
+    /// move (see `press_became_row_drag`).
+    pub(super) fn press_row_cell(
+        &mut self,
+        owner: ViewsOwner,
+        row: DocumentId,
+        event: &MouseDownEvent,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_row_drag(owner, row, event, cx);
+    }
+
+    /// Whether the press that ends now dragged rows: the click it makes on
+    /// a cell then does nothing. Asked by the cells' clicks, which come
+    /// before the release ends the drag (`finish_row_drag`).
+    pub(super) fn press_became_row_drag(&self) -> bool {
+        self.row_drag.as_ref().is_some_and(|drag| drag.moved)
+    }
+
     /// The mouse moved with the button held: updates where the rows would
     /// land.
     pub(super) fn update_row_drag(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        let Some(database_id) = self.row_drag.as_ref().map(|drag| drag.owner.database()) else {
+        let Some(drag) = &self.row_drag else {
             return;
         };
-        let gap = self.row_gap_at(database_id, position.y);
+        let gap = self.row_gap_at(&drag.shown_rows, position.y);
         let Some(drag) = &mut self.row_drag else {
             return;
         };
@@ -210,7 +243,8 @@ impl Editor {
     }
 
     /// The button was released: moves the rows where the line was, as one
-    /// undo step. Returns `false` when no handle was pressed.
+    /// undo step. In a sorted view, the sort gives way first (see the
+    /// module's doc). Returns `false` when no row was pressed.
     pub(super) fn finish_row_drag(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(drag) = self.row_drag.take() else {
             return false;
@@ -223,20 +257,58 @@ impl Editor {
         let Some(database) = self.workspace.database(database_id) else {
             return true;
         };
-        // Dropped where they already are: no undo step for nothing.
-        let mut preview = database.clone();
-        if preview.source_mut().move_rows(&drag.rows, gap).is_err()
-            || preview.source().rows() == database.source().rows()
+        let sorted_view = {
+            let view = self.shown_view(drag.owner, database);
+            (!view.sorts.is_empty()).then_some(view.id)
+        };
+        let reorder = |source: &mut DataSource| -> Result<(), DatabaseError> {
+            if sorted_view.is_some() {
+                source.take_shown_order(&drag.shown_rows)?;
+            }
+            let manual_gap = manual_gap(source.rows(), &drag.shown_rows, gap);
+            source.move_rows(&drag.rows, manual_gap)
+        };
+        // Dropped where they already were among the shown rows: nothing
+        // to do, and a sorted view keeps its sort.
+        let mut preview = database.source().clone();
+        if reorder(&mut preview).is_err()
+            || shown_in_order(preview.rows(), &drag.shown_rows) == drag.shown_rows
         {
             return true;
         }
         self.start_undo_step(EditKind::Other);
-        if let Err(error) = self.workspace.edit_database(database_id, |database, _| {
-            database.source_mut().move_rows(&drag.rows, gap)
-        }) {
+        if let Some(view) = sorted_view
+            && let Err(error) = self
+                .workspace
+                .edit_views(drag.owner, |views| views.remove_all_sorts(view))
+        {
             self.show_notice(error.to_string());
+            return true;
+        }
+        if let Err(error) = self
+            .workspace
+            .edit_database(database_id, |database, _| reorder(database.source_mut()))
+        {
+            self.show_notice(error.to_string());
+            return true;
+        }
+        if sorted_view.is_some() {
+            self.announce_sort_removed(cx);
         }
         true
+    }
+
+    /// Says that moving rows by hand removed the view's sort, and how to
+    /// bring it back.
+    fn announce_sort_removed(&mut self, cx: &mut Context<Self>) {
+        let undo_keys = crate::commands::shortcut_label(&super::Undo, cx)
+            .map_or_else(|| "Undo".to_string(), |keys| keys.to_string());
+        self.show_notification_card(
+            "Sort removed",
+            format!("The view now shows your own order. {undo_keys} brings the sort back."),
+            None,
+            cx,
+        );
     }
 
     /// Escape during a drag: the rows stay where they are. Returns `false`
@@ -249,22 +321,15 @@ impl Editor {
         drag.moved
     }
 
-    /// The gap meant by the mouse at `mouse_y` in a database's table:
-    /// before the first of its drawn rows whose middle is below it, or after
-    /// its last drawn row.
-    fn row_gap_at(&self, database_id: DocumentId, mouse_y: Pixels) -> Option<usize> {
-        let database = self.workspace.database(database_id)?;
-        let index_of = |row: DocumentId| {
-            database
-                .source()
-                .rows()
-                .iter()
-                .position(|&each| each == row)
-        };
+    /// The gap meant by the mouse at `mouse_y` among `shown_rows` (a
+    /// table's rows, in the order shown): before the first of them drawn
+    /// whose middle is below it, or after the last one drawn.
+    fn row_gap_at(&self, shown_rows: &[DocumentId], mouse_y: Pixels) -> Option<usize> {
+        let index_of = |row: DocumentId| shown_rows.iter().position(|&each| each == row);
         let all_drawn_rows = self.table_row_bounds.borrow();
         let drawn_rows: Vec<&(DocumentId, Bounds<Pixels>)> = all_drawn_rows
             .iter()
-            .filter(|(row, _)| database.source().rows().contains(row))
+            .filter(|(row, _)| shown_rows.contains(row))
             .collect();
         match drawn_rows
             .iter()
@@ -287,13 +352,23 @@ impl Editor {
             .is_some_and(|drag| drag.moved && drag.rows.contains(&row))
     }
 
-    /// Where the dragged rows would land in a table, while rows are dragged
-    /// in that table (a database's own, or a view block's).
-    pub(super) fn row_drop_gap(&self, owner: ViewsOwner) -> Option<usize> {
-        self.row_drag
+    /// Whether the line showing where dragged rows would land is drawn
+    /// above the shown row at `row_index` of a table, and below it (only
+    /// for the last row), while rows are dragged in that table (a
+    /// database's own, or a view block's).
+    pub(super) fn row_drop_lines(&self, owner: ViewsOwner, row_index: usize) -> (bool, bool) {
+        let Some(drag) = self
+            .row_drag
             .as_ref()
-            .filter(|drag| drag.moved && drag.owner == owner)?
-            .gap
+            .filter(|drag| drag.moved && drag.owner == owner)
+        else {
+            return (false, false);
+        };
+        let shown_count = drag.shown_rows.len();
+        (
+            drag.gap == Some(row_index),
+            drag.gap == Some(shown_count) && row_index + 1 == shown_count,
+        )
     }
 
     /// The dragged row's title (or how many rows), following the pointer.
@@ -308,6 +383,28 @@ impl Editor {
         };
         Some(drag_label(None, label, drag.position, cx))
     }
+}
+
+/// The gap in the manual order `rows` meant by `shown_gap`, a gap among
+/// `shown_rows`: before the shown row at that index, or right after the
+/// last shown row (at the end when none is shown).
+fn manual_gap(rows: &[DocumentId], shown_rows: &[DocumentId], shown_gap: usize) -> usize {
+    let place_of = |row: &DocumentId| rows.iter().position(|each| each == row);
+    match shown_rows.get(shown_gap) {
+        Some(row) => place_of(row).unwrap_or(rows.len()),
+        None => shown_rows
+            .last()
+            .and_then(place_of)
+            .map_or(rows.len(), |place| place + 1),
+    }
+}
+
+/// The rows of `shown_rows`, in their order in `rows`.
+fn shown_in_order(rows: &[DocumentId], shown_rows: &[DocumentId]) -> Vec<DocumentId> {
+    rows.iter()
+        .copied()
+        .filter(|row| shown_rows.contains(row))
+        .collect()
 }
 
 #[cfg(test)]
@@ -436,6 +533,173 @@ mod tests {
             row_order(&editor, books, cx),
             [rows[1], rows[3], rows[0], rows[2]]
         );
+    }
+
+    #[gpui::test]
+    fn a_row_dragged_by_its_title_cell_moves(cx: &mut TestAppContext) {
+        let (workspace, books, rows) = books();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        let below_sapiens = cx.debug_bounds("row-box-2").unwrap().bottom() + px(2.);
+        drag_handle("cell-0", below_sapiens, cx);
+        assert_eq!(
+            row_order(&editor, books, cx),
+            [rows[1], rows[2], rows[0], rows[3]]
+        );
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(
+                editor.history.current_document(),
+                books,
+                "the drag doesn't open the page"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn a_row_dragged_back_to_its_place_opens_nothing(cx: &mut TestAppContext) {
+        let (workspace, books, rows) = books();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        cx.run_until_parked();
+        let start = cx.debug_bounds("cell-0").unwrap().center();
+        let below = cx.debug_bounds("row-box-2").unwrap().bottom() + px(2.);
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(point(start.x, below), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(start, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(start, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(row_order(&editor, books, cx), rows);
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.history.current_document(), books);
+        });
+    }
+
+    #[gpui::test]
+    fn a_click_on_a_title_cell_still_opens_its_page(cx: &mut TestAppContext) {
+        let (workspace, books, rows) = books();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        click("cell-0", cx);
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.history.current_document(), rows[0]);
+            assert!(editor.row_drag.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn a_press_in_the_edited_cell_selects_text_instead_of_dragging(cx: &mut TestAppContext) {
+        let (mut workspace, books, rows) = books();
+        workspace
+            .add_property(books, "Author", atelier_core::PropertyType::Text)
+            .unwrap();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        // Row 0, column 1: the author of "Dune". Once edited, the cell is a
+        // text field, drawn at the same place.
+        cx.run_until_parked();
+        let start = cx.debug_bounds("cell-1").unwrap().center();
+        click("cell-1", cx);
+        editor.read_with(cx, |editor, _| assert!(editor.cell_editor.is_some()));
+        let below_sapiens = cx.debug_bounds("row-box-2").unwrap().bottom() + px(2.);
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(
+            point(start.x, below_sapiens),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        cx.simulate_mouse_up(
+            point(start.x, below_sapiens),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        cx.run_until_parked();
+        assert_eq!(row_order(&editor, books, cx), rows);
+    }
+
+    /// Sorts the shown view of `books` by title, Z to A: Ubik, Sapiens,
+    /// Emma, Dune.
+    fn sort_by_title_descending(
+        editor: &gpui::Entity<Editor>,
+        books: DocumentId,
+        cx: &mut VisualTestContext,
+    ) {
+        editor.update(cx, |editor, cx| {
+            let database = editor.workspace.database(books).unwrap();
+            let view = database.views()[0].id;
+            let title = database.source().title_property().id;
+            editor
+                .workspace
+                .edit_views(ViewsOwner::Database(books), |views| {
+                    views.set_sort(view, title, atelier_core::SortDirection::Descending)
+                })
+                .unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+
+    fn sorts_of_first_view(
+        editor: &gpui::Entity<Editor>,
+        books: DocumentId,
+        cx: &mut VisualTestContext,
+    ) -> usize {
+        editor.read_with(cx, |editor, _| {
+            editor.workspace.database(books).unwrap().views()[0]
+                .sorts
+                .len()
+        })
+    }
+
+    #[gpui::test]
+    fn a_row_moved_in_a_sorted_view_keeps_the_shown_order_and_removes_the_sort(
+        cx: &mut TestAppContext,
+    ) {
+        let (workspace, books, rows) = books();
+        let [dune, emma, sapiens, ubik] = [rows[0], rows[1], rows[2], rows[3]];
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        sort_by_title_descending(&editor, books, cx);
+        // Dune, shown last, goes under Ubik, shown first.
+        let below_ubik = cx.debug_bounds("row-box-0").unwrap().bottom() + px(2.);
+        drag_handle("row-handle-3", below_ubik, cx);
+        assert_eq!(row_order(&editor, books, cx), [ubik, dune, sapiens, emma]);
+        assert_eq!(sorts_of_first_view(&editor, books, cx), 0);
+        assert!(is_drawn("notification-card", cx), "the user is told");
+        cx.simulate_keystrokes("secondary-z");
+        assert_eq!(row_order(&editor, books, cx), rows, "one undo step");
+        assert_eq!(sorts_of_first_view(&editor, books, cx), 1);
+    }
+
+    #[gpui::test]
+    fn a_row_dropped_in_its_place_in_a_sorted_view_keeps_the_sort(cx: &mut TestAppContext) {
+        let (workspace, books, rows) = books();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        sort_by_title_descending(&editor, books, cx);
+        // Ubik, shown first, dropped just under itself.
+        let below_ubik = cx.debug_bounds("row-box-0").unwrap().bottom() + px(2.);
+        drag_handle("row-handle-0", below_ubik, cx);
+        assert_eq!(row_order(&editor, books, cx), rows);
+        assert_eq!(sorts_of_first_view(&editor, books, cx), 1);
+        assert!(!is_drawn("notification-card", cx));
+    }
+
+    #[gpui::test]
+    fn the_drop_line_follows_the_shown_order_in_a_sorted_view(cx: &mut TestAppContext) {
+        let (workspace, books, _) = books();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        sort_by_title_descending(&editor, books, cx);
+        cx.run_until_parked();
+        let start = cx.debug_bounds("row-handle-3").unwrap().center();
+        let below_ubik = cx.debug_bounds("row-box-0").unwrap().bottom() + px(2.);
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(
+            point(start.x, below_ubik),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(
+                editor.row_drop_lines(ViewsOwner::Database(books), 1),
+                (true, false),
+                "the line is drawn above the second shown row"
+            );
+        });
     }
 
     #[gpui::test]

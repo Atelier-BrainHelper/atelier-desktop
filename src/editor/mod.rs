@@ -601,6 +601,9 @@ pub struct Editor {
     /// The menu of a database property, when open: it then receives the
     /// keyboard (see the `property_menu` module).
     property_menu: Option<property_menu::PropertyMenu>,
+    /// The press that last closed the property menu, so that a click on
+    /// its own header leaves it closed (see the `property_menu` module).
+    property_menu_closing_press: Option<property_menu::ClosingPress>,
     /// The menu of a database view, when open: it then receives the
     /// keyboard (see the `view_menu` module).
     view_menu: Option<view_menu::ViewMenu>,
@@ -869,6 +872,7 @@ impl Editor {
             mention_menu: None,
             cell_editor: None,
             property_menu: None,
+            property_menu_closing_press: None,
             view_menu: None,
             view_tab_menu: None,
             table_scroll_x: HashMap::new(),

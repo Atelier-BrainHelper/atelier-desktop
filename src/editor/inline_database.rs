@@ -388,6 +388,80 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_row_moved_in_a_sorted_block_is_one_undo_step(cx: &mut TestAppContext) {
+        let (workspace, notes, books) = notes_with_books(3);
+        let block = workspace.page(notes).unwrap().blocks[1].id;
+        let owner = ViewsOwner::Block {
+            page: notes,
+            block,
+            database: books,
+        };
+        let rows = workspace.database(books).unwrap().source().rows().to_vec();
+        let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        editor.update(cx, |editor, cx| {
+            let view = editor.workspace.views(owner).unwrap()[0].id;
+            let title = editor
+                .workspace
+                .database(books)
+                .unwrap()
+                .source()
+                .title_property()
+                .id;
+            editor.set_view_sort(
+                owner,
+                view,
+                title,
+                Some(atelier_core::SortDirection::Descending),
+                cx,
+            );
+        });
+        // Shown: Book 2, Book 1, Book 0. Book 0 goes to the top.
+        cx.run_until_parked();
+        let start = cx.debug_bounds("row-handle-2").unwrap().center();
+        let top = cx.debug_bounds("row-box-0").unwrap().top() + gpui::px(2.);
+        cx.simulate_mouse_down(start, gpui::MouseButton::Left, Modifiers::none());
+        for step in 1..=4 {
+            let y = start.y + (top - start.y) * (step as f32 / 4.);
+            cx.simulate_mouse_move(
+                gpui::point(start.x, y),
+                gpui::MouseButton::Left,
+                Modifiers::none(),
+            );
+        }
+        cx.simulate_mouse_up(
+            gpui::point(start.x, top),
+            gpui::MouseButton::Left,
+            Modifiers::none(),
+        );
+        cx.run_until_parked();
+        let order = |editor: &gpui::Entity<Editor>, cx: &mut gpui::VisualTestContext| {
+            editor.read_with(cx, |editor, _| {
+                editor
+                    .workspace
+                    .database(books)
+                    .unwrap()
+                    .source()
+                    .rows()
+                    .to_vec()
+            })
+        };
+        let sorts = |editor: &gpui::Entity<Editor>, cx: &mut gpui::VisualTestContext| {
+            editor.read_with(cx, |editor, _| {
+                editor.workspace.views(owner).unwrap()[0].sorts.len()
+            })
+        };
+        assert_eq!(order(&editor, cx), [rows[0], rows[2], rows[1]]);
+        assert_eq!(sorts(&editor, cx), 0);
+        cx.simulate_keystrokes("secondary-z");
+        assert_eq!(order(&editor, cx), rows);
+        assert_eq!(
+            sorts(&editor, cx),
+            1,
+            "the block's sort comes back in the same step"
+        );
+    }
+
+    #[gpui::test]
     fn an_inline_database_shows_its_table_in_the_page(cx: &mut TestAppContext) {
         let (workspace, notes, books) = notes_with_books(2);
         let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));

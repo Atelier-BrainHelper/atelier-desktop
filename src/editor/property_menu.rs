@@ -12,6 +12,11 @@
 //! the rows (a retyped property converts their values), and is one undo
 //! step. The name is saved when the menu closes (Enter, Escape, a click
 //! outside).
+//!
+//! A click on the header (or "+") whose menu is open closes it, as a
+//! second click on a button would. The press closes the menu before the
+//! header sees the click, so the menu remembers the press that closed it
+//! (`ClosingPress`), and the header doesn't open it again for that click.
 
 use std::mem::discriminant;
 
@@ -19,7 +24,10 @@ use atelier_core::{
     Currency, EditKind, NumberFormat, NumberStyle, PropertyId, PropertyType, SelectOption,
     SortDirection, StatusGroup, StatusOption, ViewsOwner,
 };
-use gpui::{AnyElement, ClipboardItem, Context, SharedString, div, prelude::*, px};
+use gpui::{
+    AnyElement, ClickEvent, ClipboardItem, Context, MouseDownEvent, Pixels, Point, SharedString,
+    div, prelude::*, px,
+};
 
 use super::Editor;
 use super::cell_editing::{OPTION_COLORS, has_options, menu_line, options_of};
@@ -47,6 +55,16 @@ pub(super) struct PropertyMenu {
     /// settings button instead of under the property's header (which the
     /// view may hide).
     pub(super) opened_from_view_menu: bool,
+}
+
+/// The press outside the property menu that closed it: which menu, and
+/// where the press was. A click whose press is this one closed the menu
+/// and doesn't open it again.
+pub(super) struct ClosingPress {
+    /// The closed menu's place and property (`None` for the "+" menu).
+    target: (ViewsOwner, Option<PropertyId>),
+    /// Where the button went down.
+    position: Point<Pixels>,
 }
 
 /// The pages of the property menu.
@@ -194,6 +212,34 @@ impl Editor {
             opened_from_view_menu: false,
         });
         cx.notify();
+    }
+
+    /// A press outside the property menu: closes it, remembering the press
+    /// (see `ClosingPress`).
+    fn close_property_menu_on_press(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
+        self.property_menu_closing_press = self.property_menu.as_ref().map(|menu| ClosingPress {
+            target: (menu.owner, menu.property),
+            position: event.position,
+        });
+        self.close_property_menu(cx);
+    }
+
+    /// Whether `click`, on the header of `property` (or on "+" for `None`),
+    /// is the one whose press just closed that header's menu: the click
+    /// then leaves it closed.
+    pub(super) fn click_closed_its_property_menu(
+        &mut self,
+        owner: ViewsOwner,
+        property: Option<PropertyId>,
+        click: &ClickEvent,
+    ) -> bool {
+        let Some(press) = self.property_menu_closing_press.take() else {
+            return false;
+        };
+        let ClickEvent::Mouse(mouse_click) = click else {
+            return false;
+        };
+        press.target == (owner, property) && press.position == mouse_click.down.position
     }
 
     /// Closes the property menu, saving its name if it changed (and isn't
@@ -549,7 +595,9 @@ impl Editor {
         menu::panel("property-menu", cx)
             .debug_selector(|| "property-menu".to_string())
             .child(self.popover_layers(cx))
-            .on_mouse_down_out(cx.listener(|editor, _, _, cx| editor.close_property_menu(cx)))
+            .on_mouse_down_out(cx.listener(|editor, event, _, cx| {
+                editor.close_property_menu_on_press(event, cx);
+            }))
     }
 
     /// The first page of the menu: the name, then the actions. The title

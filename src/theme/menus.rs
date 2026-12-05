@@ -22,6 +22,8 @@ pub const MENU_PADDING_Y: f32 = 8.;
 pub const MENU_SECTION_GAP: f32 = 2.;
 /// Space between two buttons of a group.
 pub const MENU_BUTTON_GAP: f32 = 1.;
+/// Space between a table's column header and its property menu, under it.
+pub const HEADER_MENU_GAP: f32 = 4.;
 /// Rounding of a menu's corners.
 pub const MENU_RADIUS: f32 = 12.;
 /// Height of a menu button.

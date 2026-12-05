@@ -47,6 +47,27 @@ pub(super) const GUTTER_WIDTH: f32 = 48.;
 /// Side of the selection box left of a row, and of the header's.
 const ROW_BOX_SIZE: f32 = 16.;
 
+// The sizes inside a table's cells. Fitting a column to its content
+// (`column_resize`) measures with them, so drawing and measuring agree.
+
+/// Size of a table's text.
+pub(super) const TABLE_TEXT_SIZE: f32 = 14.;
+/// Space between a cell's edges and its content, left and right.
+pub(super) const CELL_PADDING_X: f32 = 8.;
+/// Space between a header's property icon and its name.
+pub(super) const HEADER_ICON_GAP: f32 = 6.;
+/// Space between a row's icon and its title, in the title cell.
+pub(super) const TITLE_ICON_GAP: f32 = 6.;
+/// Space between an option pill's edges and its name, left and right.
+pub(super) const PILL_PADDING_X: f32 = 8.;
+/// Side of a status pill's dot, and the space after it.
+pub(super) const PILL_DOT_SIZE: f32 = 7.;
+pub(super) const PILL_DOT_GAP: f32 = 5.;
+/// Space between the pills of a multi-select cell.
+pub(super) const MULTI_SELECT_PILL_GAP: f32 = 4.;
+/// Side of a checkbox.
+pub(super) const CHECKBOX_SIZE: f32 = 16.;
+
 /// Used to give each cell its own element id (`row × MAX_COLUMNS + column`).
 const MAX_COLUMNS: usize = 1000;
 
@@ -114,7 +135,7 @@ pub(super) fn view_icon(view: &View, size: f32, cx: &gpui::App) -> AnyElement {
 }
 
 /// Size of a property's icon, in the header and at the top of a row's page.
-const PROPERTY_ICON_SIZE: f32 = 15.;
+pub(super) const PROPERTY_ICON_SIZE: f32 = 15.;
 
 /// An icon of `assets/icons/`, at `size`, colored by `text_color` later.
 pub(super) fn ui_icon(icon_path: &'static str, size: f32) -> gpui::Svg {
@@ -532,14 +553,25 @@ impl Editor {
                         cx.listener(move |editor, event: &MouseDownEvent, window, cx| {
                             cx.stop_propagation();
                             window.focus(&editor.focus_handle, cx);
-                            editor.start_column_resize(owner, view_id, property_id, event, cx);
+                            if event.click_count == 2 {
+                                editor.fit_column_to_content(
+                                    owner,
+                                    view_id,
+                                    property_id,
+                                    window,
+                                    cx,
+                                );
+                            } else {
+                                editor.start_column_resize(owner, view_id, property_id, event, cx);
+                            }
                         }),
                     );
-                table_cell(self.column_width_in(shown_view, property), cx)
+                let column_width = self.column_width_in(shown_view, property);
+                table_cell(column_width, cx)
                     .id(("header-cell", column_index))
                     .relative()
                     .debug_selector(move || format!("header-cell-{column_index}"))
-                    .gap(px(6.))
+                    .gap(px(HEADER_ICON_GAP))
                     .text_color(theme::palette(cx).text_muted)
                     .cursor(CursorStyle::PointingHand)
                     .hover(|style| style.bg(theme::palette(cx).hover))
@@ -553,11 +585,16 @@ impl Editor {
                             .text_ellipsis()
                             .child(property.name.clone()),
                     )
-                    .on_click(cx.listener(move |editor, _, window, cx| {
+                    .on_click(cx.listener(move |editor, click, window, cx| {
                         window.focus(&editor.focus_handle, cx);
+                        if editor.click_closed_its_property_menu(owner, Some(property_id), click) {
+                            return;
+                        }
                         editor.open_property_menu(owner, property_id, cx);
                     }))
-                    .when(has_menu, |cell| cell.child(self.render_menu_below(cx)))
+                    .when(has_menu, |cell| {
+                        cell.child(self.render_menu_below(column_width, cx))
+                    })
                     .when(!self.is_read_only(), |cell| cell.child(resize_edge))
                     .into_any_element()
             })
@@ -565,6 +602,7 @@ impl Editor {
         let has_new_property_menu = menu_on(None);
         let add_column = div()
             .id("add-property")
+            .debug_selector(|| "add-property".to_string())
             .relative()
             .w(px(ADD_COLUMN_WIDTH))
             .h(px(ROW_HEIGHT))
@@ -575,19 +613,22 @@ impl Editor {
             .cursor(CursorStyle::PointingHand)
             .hover(|style| style.bg(theme::palette(cx).hover))
             .child(ui_icon("icons/plus.svg", 18.).text_color(theme::palette(cx).text_muted))
-            .on_click(cx.listener(move |editor, _, window, cx| {
+            .on_click(cx.listener(move |editor, click, window, cx| {
                 window.focus(&editor.focus_handle, cx);
+                if editor.click_closed_its_property_menu(owner, None, click) {
+                    return;
+                }
                 editor.open_new_property_menu(owner, cx);
             }))
             .when(has_new_property_menu, |cell| {
-                cell.child(self.render_menu_below(cx))
+                cell.child(self.render_menu_below(px(ADD_COLUMN_WIDTH), cx))
             });
         div()
             .mt(px(8.))
             .ml(px(-GUTTER_WIDTH))
             .flex()
             .flex_row()
-            .text_size(px(14.))
+            .text_size(px(TABLE_TEXT_SIZE))
             .font_weight(theme::UI_MEDIUM_WEIGHT)
             .group("table-header")
             .child(
@@ -614,15 +655,18 @@ impl Editor {
             .into_any_element()
     }
 
-    /// The property menu, floating under the header cell it belongs to.
-    fn render_menu_below(&self, cx: &mut Context<Self>) -> AnyElement {
-        // An absolute box at the cell's bottom-left: the anchor then sits
-        // there, wherever the cell's own layout would have put it (its
-        // content is centered vertically).
+    /// The property menu, floating centred under the header cell it
+    /// belongs to (`cell_width` wide), a little below it. Near the window's edges it slides
+    /// back inside.
+    fn render_menu_below(&self, cell_width: Pixels, cx: &mut Context<Self>) -> AnyElement {
+        // An absolute box under the cell, shifted so that the menu's middle
+        // meets the cell's: the anchor then sits there, wherever the cell's
+        // own layout would have put it (its content is centered vertically).
+        let centring_shift = (cell_width - px(theme::MENU_WIDTH)) / 2.;
         div()
             .absolute()
-            .top(px(ROW_HEIGHT))
-            .left_0()
+            .top(px(ROW_HEIGHT + theme::HEADER_MENU_GAP))
+            .left(centring_shift)
             .child(
                 deferred(
                     anchored()
@@ -657,23 +701,30 @@ impl Editor {
                 let value = row_values
                     .and_then(|values| database.source().visible_value(values, property.id));
                 let cell_number = row_index * MAX_COLUMNS + column_index;
-                self.render_cell(
-                    table_cell(self.column_width_in(shown_view, property), cx),
-                    cell_number,
-                    row_id,
-                    property,
-                    value,
-                    cx,
-                )
+                let property_id = property.id;
+                // A press on a cell can start dragging its row, except in the
+                // edited cell, where it places the caret or selects text.
+                let cell = table_cell(self.column_width_in(shown_view, property), cx).when(
+                    !self.is_editing(row_id, property_id),
+                    |cell| {
+                        cell.on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |editor, event: &MouseDownEvent, _, cx| {
+                                editor.press_row_cell(owner, row_id, event, cx);
+                            }),
+                        )
+                    },
+                );
+                self.render_cell(cell, cell_number, row_id, property, value, cx)
             })
             .collect();
 
         let is_selected = self.is_row_selected(row_id);
         let any_selected = !self.selected_rows.is_empty();
-        // A sorted view decides the order: no handle to drag the rows. Nor
-        // does a read-only workspace have one.
+        // A read-only workspace keeps its order: no handle to drag the rows.
+        // A sorted view has one: moving a row removes the sort.
         let handle_slot = div().w(px(18.)).h(px(24.)).flex_none();
-        let handle = if !shown_view.sorts.is_empty() || self.is_read_only() {
+        let handle = if self.is_read_only() {
             handle_slot.into_any_element()
         } else {
             div()
@@ -728,10 +779,7 @@ impl Editor {
 
         // The line showing where dragged rows would land: above this row,
         // or below it when it is the last one.
-        let drop_gap = self.row_drop_gap(owner);
-        let row_count = database.source().rows().len();
-        let drop_line_above = drop_gap == Some(row_index);
-        let drop_line_below = drop_gap == Some(row_count) && row_index + 1 == row_count;
+        let (drop_line_above, drop_line_below) = self.row_drop_lines(owner, row_index);
         let drop_line = |at_top: bool| {
             div()
                 .absolute()
@@ -752,7 +800,7 @@ impl Editor {
             .ml(px(-GUTTER_WIDTH))
             .flex()
             .flex_row()
-            .text_size(px(14.))
+            .text_size(px(TABLE_TEXT_SIZE))
             .when(self.is_row_dragged(row_id), |row| row.opacity(0.4))
             .child(
                 div()
@@ -817,7 +865,7 @@ impl Editor {
                 let title =
                     displayed_title(row_info.map_or("", |info| info.title.as_str())).to_string();
                 return cell
-                    .gap(px(6.))
+                    .gap(px(TITLE_ICON_GAP))
                     .font_weight(FontWeight::SEMIBOLD)
                     .cursor(CursorStyle::PointingHand)
                     .hover(|style| style.bg(theme::palette(cx).hover))
@@ -831,6 +879,9 @@ impl Editor {
                             .child(title),
                     )
                     .on_click(cx.listener(move |editor, _, window, cx| {
+                        if editor.press_became_row_drag() {
+                            return;
+                        }
                         window.focus(&editor.focus_handle, cx);
                         editor.close_fields(cx);
                         editor.open_document(row_id, cx);
@@ -844,6 +895,9 @@ impl Editor {
                     .cursor(CursorStyle::PointingHand)
                     .child(checkbox(is_checked, cx))
                     .on_click(cx.listener(move |editor, _, window, cx| {
+                        if editor.press_became_row_drag() {
+                            return;
+                        }
                         window.focus(&editor.focus_handle, cx);
                         editor.close_fields(cx);
                         editor.toggle_checkbox_cell(row_id, &checkbox_property, cx);
@@ -864,13 +918,12 @@ impl Editor {
                         .map(|(name, color)| option_pill(name, color, is_status, cx)),
                 )
             }
-            (kind, Some(PropertyValue::MultiSelect(option_ids))) => {
-                cell.gap(px(4.))
-                    .children(option_ids.iter().filter_map(|&option_id| {
-                        find_option(kind, option_id)
-                            .map(|(name, color)| option_pill(name, color, false, cx))
-                    }))
-            }
+            (kind, Some(PropertyValue::MultiSelect(option_ids))) => cell
+                .gap(px(MULTI_SELECT_PILL_GAP))
+                .children(option_ids.iter().filter_map(|&option_id| {
+                    find_option(kind, option_id)
+                        .map(|(name, color)| option_pill(name, color, false, cx))
+                })),
             (_, Some(PropertyValue::Url(address))) => cell.child(
                 div()
                     .min_w_0()
@@ -909,6 +962,9 @@ impl Editor {
         cell.cursor(CursorStyle::PointingHand)
             .hover(|style| style.bg(theme::palette(cx).hover))
             .on_click(cx.listener(move |editor, _, window, cx| {
+                if editor.press_became_row_drag() {
+                    return;
+                }
                 window.focus(&editor.focus_handle, cx);
                 editor.start_cell_edit(row_id, property_id, cx);
             }))
@@ -1045,7 +1101,7 @@ fn table_cell(width: Pixels, cx: &gpui::App) -> gpui::Div {
         .flex()
         .flex_row()
         .items_center()
-        .px(px(8.))
+        .px(px(CELL_PADDING_X))
         .overflow_hidden()
         .border_r_1()
         .border_color(theme::palette(cx).stroke)
@@ -1064,18 +1120,18 @@ pub(super) fn option_pill(
         .flex_none()
         .flex()
         .items_center()
-        .gap(px(5.))
-        .px(px(8.))
+        .gap(px(PILL_DOT_GAP))
+        .px(px(PILL_PADDING_X))
         .rounded(px(6.))
         .bg(background)
         .text_color(text_color)
-        .text_size(px(14.))
+        .text_size(px(TABLE_TEXT_SIZE))
         .line_height(px(24.))
         .whitespace_nowrap()
         .when(is_status, |pill| {
             pill.child(
                 div()
-                    .size(px(7.))
+                    .size(px(PILL_DOT_SIZE))
                     .rounded_full()
                     .bg(text_color.opacity(0.7)),
             )
@@ -1087,7 +1143,7 @@ pub(super) fn option_pill(
 /// A checkbox cell's box, ticked or not.
 pub(super) fn checkbox(is_checked: bool, cx: &gpui::App) -> AnyElement {
     div()
-        .size(px(16.))
+        .size(px(CHECKBOX_SIZE))
         .flex()
         .items_center()
         .justify_center()
@@ -1330,6 +1386,53 @@ mod tests {
         let cell = cx.debug_bounds("cell-1").unwrap();
         let menu = cx.debug_bounds("options-menu").unwrap();
         assert!(menu.top() >= cell.bottom(), "{menu:?} is under {cell:?}");
+    }
+
+    #[gpui::test]
+    fn a_second_click_on_a_header_closes_its_menu(cx: &mut TestAppContext) {
+        let (workspace, books, _, _) = books();
+        let (_, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        click("header-cell-1", cx);
+        assert!(is_drawn("property-menu", cx));
+        click("header-cell-1", cx);
+        assert!(!is_drawn("property-menu", cx));
+        click("header-cell-1", cx);
+        assert!(
+            is_drawn("property-menu", cx),
+            "a third click opens it again"
+        );
+    }
+
+    #[gpui::test]
+    fn a_click_on_another_header_moves_the_menu_there(cx: &mut TestAppContext) {
+        let (workspace, books, _, _) = books();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        click("header-cell-1", cx);
+        click("header-cell-0", cx);
+        assert!(is_drawn("property-menu", cx));
+        editor.read_with(cx, |editor, _| {
+            let title = editor
+                .workspace
+                .database(books)
+                .unwrap()
+                .source()
+                .properties()[0]
+                .id;
+            assert_eq!(
+                editor.menu_target().map(|(_, property)| property),
+                Some(title)
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn a_second_click_on_plus_closes_the_new_property_menu(cx: &mut TestAppContext) {
+        let (workspace, books, _, _) = books();
+        let (_, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        click("add-property", cx);
+        assert!(is_drawn("property-menu", cx));
+        click("add-property", cx);
+        assert!(!is_drawn("property-menu", cx));
     }
 
     #[gpui::test]

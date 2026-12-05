@@ -3,6 +3,10 @@
 //! frame on Linux, and the full-window screens (Settings, shortcuts).
 //! Every size is in pixels (macOS points).
 
+/// Room left after the widest value when a table's column is fitted to
+/// its content (a double click on its edge).
+pub const COLUMN_FIT_ROOM: f32 = 12.;
+
 /// Space left and right of a database's table, which is wider than a page.
 pub const DATABASE_SIDE_PADDING: f32 = 96.;
 

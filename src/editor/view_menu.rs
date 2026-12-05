@@ -867,7 +867,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_property_menu_opens_under_its_header_cell(cx: &mut TestAppContext) {
+    fn the_property_menu_opens_centred_under_its_header_cell(cx: &mut TestAppContext) {
         let (workspace, books, _) = books();
         let (_, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
         cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(900.)));
@@ -875,8 +875,15 @@ mod tests {
         cx.run_until_parked();
         let cell = cx.debug_bounds("header-cell-1").unwrap();
         let menu = cx.debug_bounds("property-menu").unwrap();
-        assert!(menu.top() >= cell.bottom(), "{menu:?} is under {cell:?}");
-        assert!((menu.left() - cell.left()).abs() < gpui::px(1.));
+        assert_eq!(
+            menu.top() - cell.bottom(),
+            gpui::px(crate::theme::HEADER_MENU_GAP),
+            "a small gap between {cell:?} and {menu:?}"
+        );
+        assert!(
+            (menu.center().x - cell.center().x).abs() < gpui::px(1.),
+            "{menu:?} is centred under {cell:?}"
+        );
     }
 
     #[gpui::test]
