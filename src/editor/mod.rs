@@ -4232,6 +4232,7 @@ impl Editor {
     pub(super) fn prepare_pane_for_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.forget_last_frame_bounds();
         self.pane.page_viewport = self.pane.block_list.viewport_bounds();
+        self.pane.page_scroll_top = self.pane.block_list.logical_scroll_top();
         self.sync_block_list();
         self.prepare_caret_reveal();
         self.advance_block_flash(window);

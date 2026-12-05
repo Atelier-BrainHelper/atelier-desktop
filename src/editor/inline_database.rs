@@ -18,11 +18,16 @@
 //! view block's. The table scrolls sideways when it is wider than the page, each
 //! inline table on its own.
 
+use std::cmp::Ordering;
+use std::ops::Range;
+
 use atelier_core::{
     BlockKind, CalendarDate, DataSourceState, DocumentId, EditKind, PropertyType, RowLimit,
     ViewLayout, ViewSource, ViewsOwner,
 };
-use gpui::{AnyElement, Context, CursorStyle, MouseButton, ScrollEvent, div, prelude::*, px};
+use gpui::{
+    AnyElement, Context, CursorStyle, MouseButton, ScrollEvent, canvas, div, prelude::*, px,
+};
 
 use super::gallery::load_more_button;
 use super::icon_picker::displayed_icon;
@@ -244,6 +249,52 @@ impl Editor {
         self.view_block_rows_per_load(owner) * (loads + 1)
     }
 
+    /// Which of a view block's first `shown_count` rows to draw in this
+    /// frame: those on screen, and a few around them. Every row is
+    /// [`table::ROW_PITCH`] tall, so the list's scroll place tells which
+    /// rows are on screen without drawing them. Read while the list lays
+    /// out its items: it uses the place noted at the start of the frame.
+    fn view_block_drawn_rows(
+        &self,
+        block_index: usize,
+        owner: ViewsOwner,
+        shown_count: usize,
+    ) -> Range<usize> {
+        let viewport_height = self.pane.page_viewport.size.height;
+        if viewport_height <= px(0.) {
+            // Before the first frame: the window's first rows.
+            return 0..shown_count.min(ROWS_BEFORE_FIRST_FRAME);
+        }
+        let scroll_top = self.pane.page_scroll_top;
+        // How far the top of the screen is into the block.
+        let into_block = match scroll_top.item_ix.cmp(&block_index) {
+            // The block starts on screen or below it.
+            Ordering::Less => px(0.),
+            Ordering::Equal => scroll_top.offset_in_item,
+            // The block is above the screen.
+            Ordering::Greater => return 0..0,
+        };
+        // Where the rows start in the block, from the last frame (it
+        // changes only with the block's title and tabs). Unknown yet: from
+        // the first row, which draws a few rows too many for one frame.
+        let rows_start = self
+            .pane
+            .view_block_tops
+            .borrow()
+            .get(&owner)
+            .and_then(|tops| Some(tops.rows_top? - tops.block_top?));
+        let pitch = px(table::ROW_PITCH);
+        let rows_above = |height: gpui::Pixels| (height.max(px(0.)) / pitch) as usize;
+        let first_row = match rows_start {
+            Some(rows_start) => rows_above(into_block - rows_start).saturating_sub(ROWS_AROUND),
+            None => 0,
+        };
+        let last_row = rows_above(into_block - rows_start.unwrap_or(px(0.)) + viewport_height)
+            + 1
+            + ROWS_AROUND;
+        first_row.min(shown_count)..last_row.min(shown_count)
+    }
+
     /// "Load more" under a view block: shows its "Rows shown" again.
     fn load_more_view_block_rows(&mut self, owner: ViewsOwner, cx: &mut Context<Self>) {
         *self.pane.inline_row_loads.entry(owner).or_insert(0) += 1;
@@ -386,13 +437,31 @@ impl Editor {
             let kept_count = self.kept_new_rows(owner).len();
             let listed_count = rows.len() - kept_count;
             let shown_count = listed_count.min(self.inline_row_limit(owner));
+            // Only the rows near the screen are drawn; empty space of the
+            // same height stands for the others.
+            let drawn_rows = self.view_block_drawn_rows(block_index, owner, shown_count);
+            let rows_tops = self.pane.view_block_tops.clone();
             let mut table_parts = vec![self.render_table_header(owner, cx)];
-            table_parts.extend(
-                rows.iter()
-                    .take(shown_count)
-                    .enumerate()
-                    .map(|(index, &row)| self.render_table_row(owner, index, row, cx)),
+            table_parts.push(
+                canvas(
+                    move |rows_bounds, _, _| {
+                        rows_tops.borrow_mut().entry(owner).or_default().rows_top =
+                            Some(rows_bounds.top());
+                    },
+                    |_, _, _, _| {},
+                )
+                .w_full()
+                .h(px(0.))
+                .into_any_element(),
             );
+            table_parts.push(rows_space(drawn_rows.start));
+            table_parts.extend(
+                rows[drawn_rows.clone()]
+                    .iter()
+                    .zip(drawn_rows.clone())
+                    .map(|(&row, index)| self.render_table_row(owner, index, row, cx)),
+            );
+            table_parts.push(rows_space(shown_count - drawn_rows.end));
             if kept_count > 0 && shown_count < listed_count {
                 table_parts.push(render_hidden_rows_gap(block_index, cx));
             }
@@ -424,10 +493,23 @@ impl Editor {
             .children(body);
         // Every view block draws the same buttons ("New", the settings…):
         // its own id keeps one block's clicks apart from another's.
+        let block_tops = self.pane.view_block_tops.clone();
         div()
             .id(("view-block", block_index))
+            .relative()
             .flex()
             .flex_col()
+            .child(
+                canvas(
+                    move |block_bounds, _, _| {
+                        block_tops.borrow_mut().entry(owner).or_default().block_top =
+                            Some(block_bounds.top());
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
             .child(title)
             // The view tabs, the settings and "New" stay in place while the
             // table under them scrolls sideways.
@@ -456,6 +538,22 @@ impl Editor {
             )
             .into_any_element()
     }
+}
+
+/// Rows drawn above and below the screen in a view block, so a quick
+/// scroll doesn't show empty space before the next frame.
+const ROWS_AROUND: usize = 8;
+
+/// Rows a view block draws before the first frame tells where the screen
+/// is.
+const ROWS_BEFORE_FIRST_FRAME: usize = 40;
+
+/// Empty space standing for `row_count` table rows not drawn.
+fn rows_space(row_count: usize) -> AnyElement {
+    div()
+        .flex_none()
+        .h(px(row_count as f32 * table::ROW_PITCH))
+        .into_any_element()
 }
 
 /// "…" between a view block's last shown row and the rows just added
@@ -976,6 +1074,57 @@ mod tests {
     }
 
     #[gpui::test]
+    fn every_table_row_is_one_pitch_tall(cx: &mut TestAppContext) {
+        let (workspace, notes, _) = notes_with_books(3);
+        let (_, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        cx.run_until_parked();
+        let top = |selector: &'static str, cx: &mut VisualTestContext| {
+            cx.debug_bounds(selector).unwrap().top()
+        };
+        let first = top("row-box-0", cx);
+        assert_eq!(top("row-box-1", cx) - first, px(table::ROW_PITCH));
+        assert_eq!(top("row-box-2", cx) - first, px(2. * table::ROW_PITCH));
+    }
+
+    #[gpui::test]
+    fn a_long_view_block_draws_only_the_rows_on_screen(cx: &mut TestAppContext) {
+        let (workspace, notes, books) = notes_with_books(100);
+        let owner = ViewsOwner::Block {
+            page: notes,
+            block: workspace.page(notes).unwrap().blocks[1].id,
+            database: books,
+        };
+        let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        cx.run_until_parked();
+        editor.update(cx, |editor, cx| {
+            for _ in 0..3 {
+                editor.load_more_view_block_rows(owner, cx);
+            }
+        });
+        cx.run_until_parked();
+        // 100 rows shown, about 25 on screen.
+        assert!(is_drawn("row-box-0", cx));
+        assert!(!is_drawn("row-box-60", cx), "far below the window");
+
+        // Scrolled down into the block: its rows there are drawn, the
+        // first ones aren't.
+        editor.update(cx, |editor, cx| {
+            editor.pane.block_list.scroll_to(gpui::ListOffset {
+                item_ix: 1,
+                offset_in_item: px(60. * table::ROW_PITCH),
+            });
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        assert!(!is_drawn("row-box-0", cx));
+        assert!(is_drawn("row-box-60", cx));
+        assert!(is_drawn("row-box-70", cx));
+        assert!(!is_drawn("row-box-99", cx));
+    }
+
+    #[gpui::test]
     fn rows_shown_can_be_changed_again_and_again(cx: &mut TestAppContext) {
         let (workspace, notes, books) = notes_with_books(120);
         let block = workspace.page(notes).unwrap().blocks[1].id;
@@ -1055,10 +1204,20 @@ mod tests {
         workspace
             .edit_views(owner, |views| views.set_row_limit(view, RowLimit::Fifty))
             .unwrap();
-        let (_, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        cx.run_until_parked();
+        // Down to the block's last rows: only the rows on screen are drawn.
+        editor.update(cx, |editor, cx| {
+            editor.pane.block_list.scroll_to(gpui::ListOffset {
+                item_ix: 1,
+                offset_in_item: px(40. * table::ROW_PITCH),
+            });
+            cx.notify();
+        });
         cx.run_until_parked();
         assert!(is_drawn("row-box-49", cx));
         assert!(!is_drawn("row-box-50", cx));
+        assert!(is_drawn("view-block-load-more-1", cx));
     }
 
     #[gpui::test]

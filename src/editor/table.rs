@@ -41,6 +41,10 @@ use crate::theme;
 
 /// Height of the header and of each row.
 pub(super) const ROW_HEIGHT: f32 = 34.;
+/// From one table row's top to the next one's: its cells and the line
+/// under them. Every row is this tall, so a view block can tell which of
+/// its rows are on screen without measuring them.
+pub(super) const ROW_PITCH: f32 = ROW_HEIGHT + 1.;
 
 /// Width of the gutter left of each row, holding its drag handle and its
 /// selection box.
