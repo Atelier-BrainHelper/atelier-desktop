@@ -407,6 +407,9 @@ impl Editor {
         if self.shows_gallery(owner) {
             return div()
                 .id(("view-block", block_index))
+                // A right-click inside a view block acts on what it is on (a
+                // row, a column), never selects the whole block.
+                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                 .flex()
                 .flex_col()
                 .child(title)
@@ -496,6 +499,9 @@ impl Editor {
         let block_tops = self.pane.view_block_tops.clone();
         div()
             .id(("view-block", block_index))
+            // A right-click inside a view block acts on what it is on (a
+            // row, a column), never selects the whole block.
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .relative()
             .flex()
             .flex_col()

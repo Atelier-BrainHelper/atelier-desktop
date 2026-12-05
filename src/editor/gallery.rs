@@ -26,8 +26,8 @@ use atelier_core::{
     ViewsOwner,
 };
 use gpui::{
-    AnyElement, Context, CursorStyle, Div, ElementId, FontWeight, MouseButton, ObjectFit,
-    RenderImage, Stateful, canvas, div, img, prelude::*, px,
+    AnyElement, Context, CursorStyle, Div, ElementId, FontWeight, MouseButton, MouseDownEvent,
+    ObjectFit, RenderImage, Stateful, canvas, div, img, prelude::*, px,
 };
 
 use super::decoded_images::ImageUse;
@@ -255,6 +255,14 @@ impl Editor {
             .on_hover(cx.listener(move |editor, hovered: &bool, _, cx| {
                 editor.hover_card(card_key, *hovered, cx);
             }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |editor, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    window.focus(&editor.focus_handle, cx);
+                    editor.open_row_menu(owner, row, event.position, cx);
+                }),
+            )
             .child(paper_grain(
                 PaperCorners::Rounded(CARD_RADIUS),
                 theme::PAPER_GRAIN,

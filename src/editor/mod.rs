@@ -123,6 +123,7 @@ mod panel_motion;
 mod panel_resize;
 mod property_menu;
 mod read_only_banner;
+mod row_menu;
 mod row_selection;
 mod scroll_anchor;
 mod scroll_axis;
@@ -191,6 +192,7 @@ use link_editor::LinkEditor;
 use mentions::MentionMenu;
 use page_menu::PageMenu;
 use page_palette::PagePalette;
+use row_menu::{CopiedRows, RowMenu};
 use settings::SettingsPanel;
 use sidebar_drag::{SidebarDrag, SidebarRowsBounds};
 use sidebar_folds::SidebarFolds;
@@ -615,6 +617,10 @@ pub struct Editor {
     /// The page menu (right-click on a page in the sidebar, or its "…"
     /// button), when open.
     page_menu: Option<PageMenu>,
+    /// The row menu, while open (see `row_menu`).
+    row_menu: Option<RowMenu>,
+    /// The rows last copied with the row menu, to paste them back.
+    copied_rows: Option<CopiedRows>,
     /// The page palette (search, "Move to"), while it is open.
     page_palette: Option<PagePalette>,
     /// The field of the workspace's name, while it is being renamed.
@@ -824,6 +830,8 @@ impl Editor {
             shown_views: HashMap::new(),
             shift_held: false,
             page_menu: None,
+            row_menu: None,
+            copied_rows: None,
             page_palette: None,
             workspace_name_field: None,
             text_menu_popup: None,
@@ -1680,6 +1688,7 @@ impl Editor {
         // Escape undoes one thing at a time: a menu, then the selected
         // blocks or text; with nothing left, it selects the cursor's block.
         if self.page_menu.take().is_some()
+            || self.row_menu.take().is_some()
             || self.slash_menu.take().is_some()
             || self.mention_menu.take().is_some()
             || self.pane.block_selection.take().is_some()
@@ -4705,6 +4714,7 @@ impl Render for Editor {
             .children(self.render_marquee(cx))
             .children(self.render_block_menu(window, cx))
             .children(self.render_page_menu(cx))
+            .children(self.render_row_menu(cx))
             .children(self.render_card_menu(cx))
             .children(self.render_page_palette(window, cx))
             .children(self.render_text_menu(window, cx))

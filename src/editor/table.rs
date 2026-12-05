@@ -88,7 +88,7 @@ pub(super) const MULTI_SELECT_PILL_GAP: f32 = 4.;
 pub(super) const CHECKBOX_SIZE: f32 = 16.;
 
 /// Used to give each cell its own element id (`row × MAX_COLUMNS + column`).
-const MAX_COLUMNS: usize = 1000;
+pub(super) const MAX_COLUMNS: usize = 1000;
 
 /// Element ids of the properties at the top of a row's page start here, far
 /// from the table's cells.
@@ -610,6 +610,15 @@ impl Editor {
                         }
                         editor.open_property_menu(owner, property_id, cx);
                     }))
+                    // A right-click opens the property's menu too.
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |editor, _, window, cx| {
+                            cx.stop_propagation();
+                            window.focus(&editor.focus_handle, cx);
+                            editor.open_property_menu(owner, property_id, cx);
+                        }),
+                    )
                     .when(has_menu, |cell| {
                         cell.child(self.render_menu_below(column_width, cx))
                     })
@@ -780,6 +789,13 @@ impl Editor {
                         editor.start_row_drag(owner, row_id, event, cx);
                     }),
                 )
+                // A click without a drag opens the row menu.
+                .on_click(cx.listener(move |editor, click: &gpui::ClickEvent, _, cx| {
+                    if editor.press_became_row_drag() {
+                        return;
+                    }
+                    editor.open_row_menu(owner, row_id, click.position(), cx);
+                }))
                 .into_any_element()
         };
         let selection_box = div()
@@ -832,6 +848,14 @@ impl Editor {
             .id(("table-row", row_index))
             .group("table-row")
             .relative()
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |editor, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    window.focus(&editor.focus_handle, cx);
+                    editor.open_row_menu(owner, row_id, event.position, cx);
+                }),
+            )
             .ml(px(-GUTTER_WIDTH))
             .flex()
             .flex_row()
