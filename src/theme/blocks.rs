@@ -67,8 +67,22 @@ pub const ICON_PICKER_LIST_HEIGHT: f32 = 272.;
 /// Height of a page's cover image.
 pub const PAGE_COVER_HEIGHT: f32 = 220.;
 
-/// Height of the cover band at the top of a gallery's cards.
-pub const GALLERY_COVER_HEIGHT: f32 = 132.;
+/// The narrowest a gallery's small, medium (the default) and large cards
+/// get: the gallery fits as many as this allows, then stretches them.
+pub const GALLERY_SMALL_CARD_MIN_WIDTH: f32 = 160.;
+/// See [`GALLERY_SMALL_CARD_MIN_WIDTH`].
+pub const GALLERY_MEDIUM_CARD_MIN_WIDTH: f32 = 240.;
+/// See [`GALLERY_SMALL_CARD_MIN_WIDTH`]. One large card fills a page's
+/// width.
+pub const GALLERY_LARGE_CARD_MIN_WIDTH: f32 = 360.;
+
+/// Height of the cover band at the top of a gallery's small, medium and
+/// large cards.
+pub const GALLERY_SMALL_COVER_HEIGHT: f32 = 96.;
+/// See [`GALLERY_SMALL_COVER_HEIGHT`].
+pub const GALLERY_MEDIUM_COVER_HEIGHT: f32 = 132.;
+/// See [`GALLERY_SMALL_COVER_HEIGHT`].
+pub const GALLERY_LARGE_COVER_HEIGHT: f32 = 200.;
 
 /// Height of the "Drag files in" area.
 pub const COVER_DROP_AREA_HEIGHT: f32 = 90.;

@@ -5,8 +5,9 @@
 //!   also chooses the property its columns follow), "Property visibility"
 //!   (which columns this view shows), "Filter" (see `view_filters`),
 //!   "Sort" (see `view_sorts`), then "Conditional Colour", which doesn't
-//!   work yet. A view block's view also has "Rows shown" (10, 25, 50 or
-//!   100 at a time, ADR 0051).
+//!   work yet. A gallery also has "Card size" (small, medium or large,
+//!   ADR 0051), and a view block's view "Rows shown" (10, 25, 50 or 100
+//!   at a time).
 //! - **Data source**: "Data Source" (a view block's only: it changes the
 //!   database the block shows, see `page_palette`), "Edit properties" (the
 //!   list of properties; one opens its property menu), then "Lock
@@ -29,7 +30,9 @@
 //! step. The name is saved when the menu closes (Enter, Escape, a click
 //! outside), like the property menu's.
 
-use atelier_core::{EditKind, PropertyId, PropertyType, RowLimit, ViewId, ViewLayout, ViewsOwner};
+use atelier_core::{
+    CardSize, EditKind, PropertyId, PropertyType, RowLimit, ViewId, ViewLayout, ViewsOwner,
+};
 use gpui::{AnyElement, Context, Pixels, Point, div, prelude::*, px, svg};
 
 use super::Editor;
@@ -89,6 +92,8 @@ pub(super) enum ViewMenuPage {
     GroupBy,
     /// How many rows a view block shows at a time (ADR 0051).
     RowLimit,
+    /// How big a gallery's cards are (ADR 0051).
+    CardSize,
     /// A view to add: its name, then the layouts, one of which adds it.
     /// Opened by "+", right of the tabs, under which it is drawn.
     NewView,
@@ -502,6 +507,26 @@ impl Editor {
         self.show_view_menu_page(ViewMenuPage::Main, cx);
     }
 
+    /// Chooses how big the gallery's cards are, as one undo step, then
+    /// goes back to the menu's first page.
+    fn set_view_card_size(&mut self, card_size: CardSize, cx: &mut Context<Self>) {
+        let Some(menu) = &self.view_menu else {
+            return;
+        };
+        let (owner, view_id) = (menu.owner, menu.view);
+        let current = self.owner_view(owner, view_id).map(|view| view.card_size);
+        if current != Some(card_size) {
+            self.start_undo_step(EditKind::Other);
+            if let Err(error) = self
+                .workspace
+                .edit_views(owner, |views| views.set_card_size(view_id, card_size))
+            {
+                self.show_notice(error.to_string());
+            }
+        }
+        self.show_view_menu_page(ViewMenuPage::Main, cx);
+    }
+
     /// "Edit properties": closes the view menu and opens the property's
     /// menu in its place.
     fn edit_property_from_view_menu(&mut self, property: PropertyId, cx: &mut Context<Self>) {
@@ -565,6 +590,21 @@ impl Editor {
                         editor.show_view_menu_page(ViewMenuPage::GroupBy, cx)
                     }));
                     self.with_menu_hover(line, hover_key(6), cx)
+                });
+                // A gallery's cards come in three sizes.
+                let card_size_line = matches!(view.layout, ViewLayout::Gallery).then(|| {
+                    let line = menu::button(
+                        "view-card-size",
+                        "icons/layout-grid.svg",
+                        format!("Card size: {}", card_size_name(view.card_size)),
+                        Shortcut::Submenu,
+                        cx,
+                    )
+                    .debug_selector(|| "view-card-size".to_string())
+                    .on_click(cx.listener(|editor, _, _, cx| {
+                        editor.show_view_menu_page(ViewMenuPage::CardSize, cx)
+                    }));
+                    self.with_menu_hover(line, hover_key(9), cx)
                 });
                 // In a page, a view shows its rows a few at a time.
                 let row_limit_line = matches!(owner, ViewsOwner::Block { .. }).then(|| {
@@ -706,6 +746,7 @@ impl Editor {
                         menu::group()
                             .child(self.with_menu_hover(layout_type, hover_key(0), cx))
                             .children(group_by_line)
+                            .children(card_size_line)
                             .children(row_limit_line)
                             .child(self.with_menu_hover(property_visibility, hover_key(1), cx))
                             .child(self.with_menu_hover(filter, hover_key(5), cx))
@@ -785,6 +826,32 @@ impl Editor {
                             editor.set_view_row_limit(row_limit, cx)
                         }));
                     self.with_menu_hover(line, hover_key(20 + index), cx)
+                        .into_any_element()
+                });
+                panel.child(back_line).child(menu::group().children(lines))
+            }
+            ViewMenuPage::CardSize => {
+                let back_line = self.view_menu_back_line("Card size", cx);
+                let lines = CARD_SIZES.iter().enumerate().map(|(index, &card_size)| {
+                    let tick = if card_size == view.card_size {
+                        Shortcut::Hint("✓")
+                    } else {
+                        Shortcut::None
+                    };
+                    let name = card_size_name(card_size);
+                    let line =
+                        menu::button(
+                            ("view-card-size-choice", index),
+                            "icons/layout-grid.svg",
+                            name,
+                            tick,
+                            cx,
+                        )
+                        .debug_selector(move || format!("view-card-size-{}", name.to_lowercase()))
+                        .on_click(cx.listener(move |editor, _, _, cx| {
+                            editor.set_view_card_size(card_size, cx)
+                        }));
+                    self.with_menu_hover(line, hover_key(30 + index), cx)
                         .into_any_element()
                 });
                 panel.child(back_line).child(menu::group().children(lines))
@@ -1092,6 +1159,18 @@ impl Editor {
 /// block's tab only.
 fn push_view_separator(owner: ViewsOwner, cx: &gpui::App) -> Option<gpui::Div> {
     matches!(owner, ViewsOwner::Block { .. }).then(|| menu::separator(cx))
+}
+
+/// The card sizes the menu offers, smallest first.
+const CARD_SIZES: [CardSize; 3] = [CardSize::Small, CardSize::Medium, CardSize::Large];
+
+/// A card size's name in the menu.
+fn card_size_name(card_size: CardSize) -> &'static str {
+    match card_size {
+        CardSize::Small => "Small",
+        CardSize::Medium => "Medium",
+        CardSize::Large => "Large",
+    }
 }
 
 #[cfg(test)]

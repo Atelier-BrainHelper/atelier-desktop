@@ -40,14 +40,14 @@ pub(super) struct KeptCardHeight {
 impl Editor {
     /// How tall every card of `owner`'s gallery is: as tall as the
     /// tallest of `card_rows`, showing `shown_properties` at `card_width`
-    /// (and a cover band when `shows_covers`). At least
+    /// (and a cover band `cover_height` tall, 0 without covers). At least
     /// [`CARD_MIN_HEIGHT`].
     pub(super) fn gallery_card_height(
         &self,
         owner: ViewsOwner,
         card_rows: &[DocumentId],
         shown_properties: &[&Property],
-        shows_covers: bool,
+        cover_height: f32,
         card_width: f32,
     ) -> f32 {
         let today = CalendarDate::today();
@@ -57,7 +57,7 @@ impl Editor {
         for property in shown_properties {
             property.id.hash(&mut hasher);
         }
-        shows_covers.hash(&mut hasher);
+        cover_height.to_bits().hash(&mut hasher);
         card_width.to_bits().hash(&mut hasher);
         format!("{today:?}").hash(&mut hasher);
         let fingerprint = hasher.finish();
@@ -70,7 +70,7 @@ impl Editor {
             owner,
             card_rows,
             shown_properties,
-            shows_covers,
+            cover_height,
             card_width,
             today,
         );
@@ -90,7 +90,7 @@ impl Editor {
         owner: ViewsOwner,
         card_rows: &[DocumentId],
         shown_properties: &[&Property],
-        shows_covers: bool,
+        cover_height: f32,
         card_width: f32,
         today: CalendarDate,
     ) -> f32 {
@@ -116,13 +116,8 @@ impl Editor {
                     .sum::<f32>()
             })
             .fold(0., f32::max);
-        let cover = if shows_covers {
-            theme::GALLERY_COVER_HEIGHT
-        } else {
-            0.
-        };
         // The title takes one line, as tall as a value's.
-        (cover + 2. * CARD_PADDING + CARD_VALUE_HEIGHT + tallest_values).max(CARD_MIN_HEIGHT)
+        (cover_height + 2. * CARD_PADDING + CARD_VALUE_HEIGHT + tallest_values).max(CARD_MIN_HEIGHT)
     }
 }
 

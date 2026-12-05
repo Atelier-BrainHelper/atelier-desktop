@@ -28,7 +28,9 @@ use gpui::{Context, RenderImage, Window};
 use image::{DynamicImage, Frame, ImageDecoder, ImageReader};
 
 use super::Editor;
-use super::gallery::MAX_CARD_WIDTH;
+use atelier_core::CardSize;
+
+use super::gallery::{card_cover_height, max_card_width};
 use crate::theme;
 
 /// Pixels of a Retina screen per point of the interface: copies are made
@@ -45,8 +47,9 @@ const DECODES_AT_ONCE: usize = 4;
 pub(super) enum ImageUse {
     /// An image block: at most the page's width, the whole image.
     Block,
-    /// The cover band of a gallery card: the image fills the band, cropped.
-    CardCover,
+    /// The cover band of a gallery card of a size: the image fills the
+    /// band, cropped.
+    CardCover(CardSize),
 }
 
 impl ImageUse {
@@ -61,9 +64,9 @@ impl ImageUse {
         let scale = match self {
             ImageUse::Block => (theme::PAGE_WIDTH * SCREEN_SCALE) / width,
             // Fills the band both ways; the extra is cropped when drawn.
-            ImageUse::CardCover => f32::max(
-                MAX_CARD_WIDTH * SCREEN_SCALE / width,
-                theme::GALLERY_COVER_HEIGHT * SCREEN_SCALE / height,
+            ImageUse::CardCover(card_size) => f32::max(
+                max_card_width(card_size) * SCREEN_SCALE / width,
+                card_cover_height(card_size) * SCREEN_SCALE / height,
             ),
         }
         .min(1.);
@@ -78,7 +81,7 @@ impl ImageUse {
     fn kept_count(self) -> usize {
         match self {
             ImageUse::Block => 24,
-            ImageUse::CardCover => 200,
+            ImageUse::CardCover(_) => 200,
         }
     }
 }
@@ -338,15 +341,21 @@ mod tests {
         assert_eq!(block_height, (block_width as f32 * 0.75).round() as u32);
         // The card's band is wide and low: the copy fills its width, and
         // more than its height.
-        let (card_width, card_height) = ImageUse::CardCover.copy_size(photo);
-        assert_eq!(card_width, (MAX_CARD_WIDTH * SCREEN_SCALE).round() as u32);
-        assert!(card_height as f32 >= theme::GALLERY_COVER_HEIGHT * SCREEN_SCALE);
+        let (card_width, card_height) = ImageUse::CardCover(CardSize::Medium).copy_size(photo);
+        assert_eq!(
+            card_width,
+            (max_card_width(CardSize::Medium) * SCREEN_SCALE).round() as u32
+        );
+        assert!(card_height as f32 >= card_cover_height(CardSize::Medium) * SCREEN_SCALE);
     }
 
     #[test]
     fn a_small_image_is_never_enlarged() {
         assert_eq!(ImageUse::Block.copy_size((300, 200)), (300, 200));
-        assert_eq!(ImageUse::CardCover.copy_size((100, 50)), (100, 50));
+        assert_eq!(
+            ImageUse::CardCover(CardSize::Medium).copy_size((100, 50)),
+            (100, 50)
+        );
         assert_eq!(ImageUse::Block.copy_size((0, 0)), (0, 0));
     }
 
@@ -357,11 +366,11 @@ mod tests {
         DynamicImage::ImageRgb8(photo)
             .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
             .unwrap();
-        let copy = decode_copy(&png, ImageUse::CardCover).expect("a valid PNG");
+        let copy = decode_copy(&png, ImageUse::CardCover(CardSize::Medium)).expect("a valid PNG");
         let size = copy.size(0);
         assert_eq!(
             (u32::from(size.width), u32::from(size.height)),
-            ImageUse::CardCover.copy_size((1000, 750))
+            ImageUse::CardCover(CardSize::Medium).copy_size((1000, 750))
         );
         // Red comes last, as the window draws it.
         let first_pixel = &copy.as_bytes(0).unwrap()[..4];
@@ -372,7 +381,7 @@ mod tests {
     /// `decoded` asked for `image` in `frame`, as `keep_image_decoded` does.
     fn ask_for(decoded: &mut DecodedImages, image: AssetId, frame: u64) {
         decoded.images.insert(
-            (image, ImageUse::CardCover),
+            (image, ImageUse::CardCover(CardSize::Medium)),
             DecodedImage {
                 copy: None,
                 last_drawn: frame,
@@ -380,7 +389,7 @@ mod tests {
         );
         decoded.waiting.push(WaitingImage {
             image,
-            image_use: ImageUse::CardCover,
+            image_use: ImageUse::CardCover(CardSize::Medium),
             pending: atelier_core::Workspace::new().pending_asset(image),
         });
     }
@@ -415,7 +424,7 @@ mod tests {
         ask_for(&mut decoded, on_screen, 2);
         decoded
             .images
-            .get_mut(&(on_screen, ImageUse::CardCover))
+            .get_mut(&(on_screen, ImageUse::CardCover(CardSize::Medium)))
             .unwrap()
             .last_drawn = 3;
         assert_eq!(
@@ -424,7 +433,11 @@ mod tests {
         );
         assert!(decoded.next_to_decode(3).is_none());
         // Forgotten, so it is asked for again if it comes back.
-        assert!(decoded.get(scrolled_past, ImageUse::CardCover).is_none());
+        assert!(
+            decoded
+                .get(scrolled_past, ImageUse::CardCover(CardSize::Medium))
+                .is_none()
+        );
     }
 
     #[test]
