@@ -82,6 +82,7 @@ mod block_menu;
 mod block_selection;
 mod board;
 mod card_drag;
+mod card_heights;
 mod card_lift;
 mod caret_motion;
 mod cell_editing;
@@ -623,6 +624,9 @@ pub struct Editor {
     copied_rows: Option<CopiedRows>,
     /// A copy of rows waiting for `Confirmation::CopyRows`'s answer.
     asked_row_copy: Option<RowCopy>,
+    /// The app's text system, to measure text without drawing it (see
+    /// `card_heights`).
+    text_system: std::sync::Arc<gpui::TextSystem>,
     /// The page palette (search, "Move to"), while it is open.
     page_palette: Option<PagePalette>,
     /// The field of the workspace's name, while it is being renamed.
@@ -835,6 +839,7 @@ impl Editor {
             row_menu: None,
             copied_rows: None,
             asked_row_copy: None,
+            text_system: cx.text_system().clone(),
             page_palette: None,
             workspace_name_field: None,
             text_menu_popup: None,

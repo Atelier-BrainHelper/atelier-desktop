@@ -133,6 +133,10 @@ pub(super) struct Pane {
     /// How wide a full-page gallery was drawn in the last frame: its
     /// lines have as many columns as fit in it (see `gallery`).
     pub(super) gallery_width: Rc<Cell<Option<Pixels>>>,
+    /// The height of each gallery's cards, kept while nothing it depends
+    /// on changes (see `card_heights`).
+    pub(super) gallery_card_heights:
+        std::cell::RefCell<HashMap<ViewsOwner, super::card_heights::KeptCardHeight>>,
     /// For each block of the open page, whether it is hidden in a closed
     /// toggle: computed once per frame, read while drawing the list.
     pub(super) hidden_blocks: Vec<bool>,
@@ -216,6 +220,7 @@ impl Pane {
             column_resize: None,
             table_row_bounds: Rc::default(),
             gallery_width: Rc::default(),
+            gallery_card_heights: std::cell::RefCell::default(),
             hidden_blocks: Vec::new(),
             caret_motion: caret_motion::CaretMotion::default(),
             block_flash: None,

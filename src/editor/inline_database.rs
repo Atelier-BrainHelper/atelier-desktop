@@ -264,11 +264,14 @@ impl Editor {
     /// [`table::ROW_PITCH`] tall, so the list's scroll place tells which
     /// rows are on screen without drawing them. Read while the list lays
     /// out its items: it uses the place noted at the start of the frame.
-    fn view_block_drawn_rows(
+    ///
+    /// A gallery asks the same for its lines of cards, `pitch` apart.
+    pub(super) fn view_block_drawn_rows(
         &self,
         block_index: usize,
         owner: ViewsOwner,
         shown_count: usize,
+        pitch: f32,
     ) -> Range<usize> {
         let viewport_height = self.pane.page_viewport.size.height;
         if viewport_height <= px(0.) {
@@ -293,7 +296,7 @@ impl Editor {
             .borrow()
             .get(&owner)
             .and_then(|tops| Some(tops.rows_top? - tops.block_top?));
-        let pitch = px(table::ROW_PITCH);
+        let pitch = px(pitch);
         let rows_above = |height: gpui::Pixels| (height.max(px(0.)) / pitch) as usize;
         let first_row = match rows_start {
             Some(rows_start) => rows_above(into_block - rows_start).saturating_sub(ROWS_AROUND),
@@ -303,6 +306,37 @@ impl Editor {
             + 1
             + ROWS_AROUND;
         first_row.min(shown_count)..last_row.min(shown_count)
+    }
+
+    /// Notes where a view block's rows (or lines of cards) start, for
+    /// [`Editor::view_block_drawn_rows`] in the next frame.
+    pub(super) fn view_block_rows_top_probe(&self, owner: ViewsOwner) -> AnyElement {
+        let rows_tops = self.pane.view_block_tops.clone();
+        canvas(
+            move |rows_bounds, _, _| {
+                rows_tops.borrow_mut().entry(owner).or_default().rows_top = Some(rows_bounds.top());
+            },
+            |_, _, _, _| {},
+        )
+        .w_full()
+        .h(px(0.))
+        .into_any_element()
+    }
+
+    /// Notes where a view block starts, for
+    /// [`Editor::view_block_drawn_rows`] in the next frame.
+    fn view_block_top_probe(&self, owner: ViewsOwner) -> AnyElement {
+        let block_tops = self.pane.view_block_tops.clone();
+        canvas(
+            move |block_bounds, _, _| {
+                block_tops.borrow_mut().entry(owner).or_default().block_top =
+                    Some(block_bounds.top());
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full()
+        .into_any_element()
     }
 
     /// "Load more" under a view block: shows its "Rows shown" again.
@@ -417,6 +451,8 @@ impl Editor {
         if self.shows_gallery(owner) {
             return div()
                 .id(("view-block", block_index))
+                .relative()
+                .child(self.view_block_top_probe(owner))
                 // A right-click inside a view block acts on what it is on (a
                 // row, a column), never selects the whole block.
                 .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
@@ -453,21 +489,10 @@ impl Editor {
             let shown_count = listed_count.min(self.inline_row_limit(owner));
             // Only the rows near the screen are drawn; empty space of the
             // same height stands for the others.
-            let drawn_rows = self.view_block_drawn_rows(block_index, owner, shown_count);
-            let rows_tops = self.pane.view_block_tops.clone();
+            let drawn_rows =
+                self.view_block_drawn_rows(block_index, owner, shown_count, table::ROW_PITCH);
             let mut table_parts = vec![self.render_table_header(owner, cx)];
-            table_parts.push(
-                canvas(
-                    move |rows_bounds, _, _| {
-                        rows_tops.borrow_mut().entry(owner).or_default().rows_top =
-                            Some(rows_bounds.top());
-                    },
-                    |_, _, _, _| {},
-                )
-                .w_full()
-                .h(px(0.))
-                .into_any_element(),
-            );
+            table_parts.push(self.view_block_rows_top_probe(owner));
             table_parts.push(rows_space(drawn_rows.start));
             table_parts.extend(
                 rows[drawn_rows.clone()]
@@ -507,7 +532,6 @@ impl Editor {
             .children(body);
         // Every view block draws the same buttons ("New", the settings…):
         // its own id keeps one block's clicks apart from another's.
-        let block_tops = self.pane.view_block_tops.clone();
         div()
             .id(("view-block", block_index))
             // A right-click inside a view block acts on what it is on (a
@@ -516,17 +540,7 @@ impl Editor {
             .relative()
             .flex()
             .flex_col()
-            .child(
-                canvas(
-                    move |block_bounds, _, _| {
-                        block_tops.borrow_mut().entry(owner).or_default().block_top =
-                            Some(block_bounds.top());
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .size_full(),
-            )
+            .child(self.view_block_top_probe(owner))
             .child(title)
             // The view tabs, the settings and "New" stay in place while the
             // table under them scrolls sideways.

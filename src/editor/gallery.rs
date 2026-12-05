@@ -56,14 +56,21 @@ fn cards_per_line(gallery_width: f32) -> usize {
         .max(1.) as usize
 }
 
+/// How wide each card is in a gallery `gallery_width` wide with
+/// `columns` cards per line.
+fn gallery_card_width(gallery_width: f32, columns: usize) -> f32 {
+    (gallery_width - (columns - 1) as f32 * CARD_GAP) / columns as f32
+}
+
 /// Cards a full-page gallery shows at first, and adds at each "Load more".
 pub(super) const GALLERY_CARDS_PER_LOAD: usize = 100;
 
 /// Where a card is shown, which decides what it does and shows.
 pub(super) enum CardRole {
     /// In a gallery: a click opens its page in the side panel, and it may
-    /// show a cover.
-    Gallery(CardCover),
+    /// show a cover. Every card of a gallery is `height` tall (see
+    /// `Editor::gallery_card_height`).
+    Gallery { cover: CardCover, height: f32 },
     /// In a board: its page opens after a press that didn't drag it (see
     /// `card_drag`), and it never shows a cover.
     Board,
@@ -91,16 +98,43 @@ struct CardValue<'a> {
 }
 
 /// Height of a card's value line, and of its field while it is edited.
-const CARD_VALUE_HEIGHT: f32 = 24.;
+pub(super) const CARD_VALUE_HEIGHT: f32 = 24.;
 /// How far a card value's hover and field reach past its text.
 const CARD_VALUE_PADDING_X: f32 = 4.;
+/// Space between a card's title and values.
+pub(super) const CARD_LINE_GAP: f32 = 6.;
+/// Space around a card's title and values.
+pub(super) const CARD_PADDING: f32 = 12.;
+/// The shortest a card gets.
+pub(super) const CARD_MIN_HEIGHT: f32 = 72.;
+/// Text size of a card's values.
+pub(super) const CARD_VALUE_TEXT_SIZE: f32 = 13.;
+/// Height of each line of a card's text value, once wrapped.
+pub(super) const CARD_VALUE_LINE_HEIGHT: f32 = 18.;
+/// Space above and below a card's text value: one line of text is as
+/// tall as a line of pills ([`CARD_VALUE_HEIGHT`]).
+pub(super) const CARD_VALUE_PADDING_Y: f32 = 3.;
+/// Space between a card's option pills, across and down.
+pub(super) const CARD_PILL_GAP: f32 = 4.;
 /// Element ids of a card's edited values, apart from the table's cells
 /// and a row page's properties.
 const CARD_VALUE_IDS: usize = usize::MAX / 4;
 
+/// Whether cards show `property`'s values: not the title, which heads
+/// the card, nor the times, which have no value yet.
+pub(super) fn shows_on_cards(property: &Property) -> bool {
+    !matches!(
+        property.kind,
+        PropertyType::Title | PropertyType::CreatedTime | PropertyType::LastEditedTime
+    )
+}
+
 /// What a card shows for a value, read only: the same as a table cell. `None`
 /// for an empty cell, and for the title and the times (the title heads the
-/// card; the times have no value yet).
+/// card; the times have no value yet). Long values wrap.
+///
+/// `card_heights::CardValueMeasure` measures the same values without
+/// drawing them: a change here goes there too.
 fn value_preview(
     property: &Property,
     value: Option<&PropertyValue>,
@@ -108,18 +142,20 @@ fn value_preview(
 ) -> Option<AnyElement> {
     let text_line = |text: String| {
         div()
+            .flex_1()
             .min_w_0()
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .text_ellipsis()
+            .py(px(CARD_VALUE_PADDING_Y))
+            .line_height(px(CARD_VALUE_LINE_HEIGHT))
             .child(text)
             .into_any_element()
     };
     let pills = |kind: &PropertyType, option_ids: &[SelectOptionId], is_status: bool| {
         div()
+            .flex_1()
+            .min_w_0()
             .flex()
             .flex_wrap()
-            .gap(px(4.))
+            .gap(px(CARD_PILL_GAP))
             .children(option_ids.iter().filter_map(|&option_id| {
                 find_option(kind, option_id)
                     .map(|(name, color)| option_pill(name, color, is_status, cx))
@@ -134,7 +170,14 @@ fn value_preview(
                 .items_center()
                 .gap(px(6.))
                 .child(checkbox(*is_checked, cx))
-                .child(property.name.clone())
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(property.name.clone()),
+                )
                 .into_any_element(),
         ),
         (PropertyType::Number { format }, PropertyValue::Number(number)) => {
@@ -197,10 +240,11 @@ impl Editor {
                 )
             })
             .collect();
-        let (opens_on_click, cover) = match role {
-            CardRole::Gallery(cover) => (true, cover),
-            CardRole::Board => (false, CardCover::Hidden),
+        let (opens_on_click, cover, gallery_height) = match role {
+            CardRole::Gallery { cover, height } => (true, cover, Some(height)),
+            CardRole::Board => (false, CardCover::Hidden, None),
         };
+        let in_gallery = gallery_height.is_some();
         let cover_band = match cover {
             CardCover::Hidden => None,
             CardCover::Blank => Some(cover_band().bg(theme::palette(cx).hover)),
@@ -218,10 +262,13 @@ impl Editor {
         let content = div()
             .flex()
             .flex_col()
-            .gap(px(6.))
-            .p(px(12.))
+            .gap(px(CARD_LINE_GAP))
+            .p(px(CARD_PADDING))
             .child(
                 div()
+                    .when(in_gallery, |title| {
+                        title.h(px(CARD_VALUE_HEIGHT)).flex_none()
+                    })
                     .flex()
                     .items_center()
                     .gap(px(6.))
@@ -246,6 +293,7 @@ impl Editor {
         let lift = self.card_lift(card_key);
         let palette = theme::palette(cx);
         card(id)
+            .when_some(gallery_height, |card, height| card.h(px(height)))
             .relative()
             .top(px(-theme::CARD_LIFT_HEIGHT * lift))
             .bg(palette.card_surface(lift))
@@ -303,10 +351,7 @@ impl Editor {
             value,
             index,
         } = card_value;
-        if matches!(
-            property.kind,
-            PropertyType::Title | PropertyType::CreatedTime | PropertyType::LastEditedTime
-        ) {
+        if !shows_on_cards(property) {
             return None;
         }
         let property_id = property.id;
@@ -322,7 +367,7 @@ impl Editor {
                 .flex()
                 .items_center()
                 .rounded(px(4.))
-                .text_size(px(13.))
+                .text_size(px(CARD_VALUE_TEXT_SIZE))
                 .text_color(theme::palette(cx).text_muted)
         };
         if self.is_editing(row, property_id) {
@@ -496,14 +541,21 @@ impl Editor {
     /// width in the last frame (at least one). Before the first frame, the
     /// list's width without its side padding stands in.
     fn gallery_cards_per_line(&self) -> usize {
-        let gallery_width = self.pane.gallery_width.get().map_or_else(
+        cards_per_line(self.full_page_gallery_width())
+    }
+
+    /// A full-page gallery's width in the last frame. Before the first
+    /// frame, the list's width without its side padding stands in: as
+    /// noted at the start of the frame, since this is also read while the
+    /// list lays out its items.
+    fn full_page_gallery_width(&self) -> f32 {
+        self.pane.gallery_width.get().map_or_else(
             || {
-                let list_width = f32::from(self.pane.block_list.viewport_bounds().size.width);
+                let list_width = f32::from(self.pane.page_viewport.size.width);
                 list_width - 2. * theme::DATABASE_SIDE_PADDING
             },
             f32::from,
-        );
-        cards_per_line(gallery_width)
+        )
     }
 
     /// The items of the page's list for a full-page gallery: its shown
@@ -517,6 +569,9 @@ impl Editor {
         let ends_with_new_card = hidden_count == 0;
         let slot_count = shown_count + usize::from(ends_with_new_card);
         let cards_per_line = self.gallery_cards_per_line();
+        // Every line is as tall as the gallery's tallest card: a value
+        // changing anywhere can change every line's height.
+        let card_height = self.full_page_gallery_card_height(owner, cards_per_line);
         let mut items = Vec::with_capacity(slot_count.div_ceil(cards_per_line) + 1);
         let mut first_card = 0;
         while first_card < slot_count {
@@ -527,7 +582,7 @@ impl Editor {
                 first_card,
                 card_count,
                 columns: cards_per_line,
-                content: self.gallery_line_fingerprint(line_rows),
+                content: self.gallery_line_fingerprint(line_rows, card_height),
             });
             first_card += card_count;
         }
@@ -540,12 +595,31 @@ impl Editor {
         items
     }
 
+    /// How tall every card of a full-page gallery is, with `columns`
+    /// cards per line (see `Editor::gallery_card_height`).
+    fn full_page_gallery_card_height(&self, owner: ViewsOwner, columns: usize) -> f32 {
+        let Some(database) = self.workspace.database(owner.database()) else {
+            return CARD_MIN_HEIGHT;
+        };
+        let view = self.shown_view(owner, database);
+        let shown_properties: Vec<&Property> = database.source().shown_properties(view).collect();
+        let card_rows = self.gallery_card_rows(owner);
+        self.gallery_card_height(
+            owner,
+            &card_rows,
+            &shown_properties,
+            self.gallery_shows_covers(&card_rows),
+            gallery_card_width(self.full_page_gallery_width(), columns),
+        )
+    }
+
     /// A fingerprint of what a line of cards shows: its pages, their icons,
-    /// titles, covers and values. It changes when a card of the line could
-    /// change height, so the list measures the line again.
-    fn gallery_line_fingerprint(&self, line_rows: &[DocumentId]) -> u64 {
+    /// titles, covers and values, and the cards' height. It changes when
+    /// the line could change height, so the list measures it again.
+    fn gallery_line_fingerprint(&self, line_rows: &[DocumentId], card_height: f32) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        card_height.to_bits().hash(&mut hasher);
         for &row in line_rows {
             row.hash(&mut hasher);
             if let Some(info) = self.workspace.info(row) {
@@ -577,6 +651,7 @@ impl Editor {
         let shown_properties: Vec<&Property> = database.source().shown_properties(view).collect();
         let card_rows = self.gallery_card_rows(owner);
         let shows_covers = self.gallery_shows_covers(&card_rows);
+        let card_height = self.full_page_gallery_card_height(owner, columns);
         let editor_id = cx.entity_id();
         let cards = card_indexes.map(|index| match card_rows.get(index) {
             Some(&row) => self
@@ -585,7 +660,10 @@ impl Editor {
                     &shown_properties,
                     row,
                     ("gallery-card", index),
-                    CardRole::Gallery(self.card_cover(row, shows_covers)),
+                    CardRole::Gallery {
+                        cover: self.card_cover(row, shows_covers),
+                        height: card_height,
+                    },
                     cx,
                 )
                 .debug_selector(move || format!("gallery-card-{index}"))
@@ -665,8 +743,14 @@ impl Editor {
     }
 
     /// A gallery inside a page: the cards of the first rows its shown view
-    /// shows (its row limit), then, after "…" when cards are hidden in
-    /// between, the cards just added, then "+ New page", in one grid.
+    /// shows (its row limit), then the cards just added, then "+ New
+    /// page", in one grid.
+    ///
+    /// Every card has the same height (see `gallery_card_height`), so
+    /// only the lines of cards near the screen are drawn, as a view
+    /// block's table draws its rows: empty space of the same height
+    /// stands for the others. The last line is always drawn: "+ New page"
+    /// may make it shorter.
     pub(super) fn render_inline_gallery(
         &self,
         block_index: usize,
@@ -681,44 +765,93 @@ impl Editor {
         let shown_properties: Vec<&Property> = database.source().shown_properties(view).collect();
         let card_rows = self.gallery_card_rows(owner);
         let shows_covers = self.gallery_shows_covers(&card_rows);
-        let kept_count = self.kept_new_rows(owner).len();
-        let hides_cards = card_rows.len() < self.shown_rows(owner).len();
-        let mut cards: Vec<AnyElement> = card_rows
+        // In a page, the gallery is as wide as the page's text.
+        let columns = cards_per_line(theme::PAGE_WIDTH);
+        let card_height = self.gallery_card_height(
+            owner,
+            &card_rows,
+            &shown_properties,
+            shows_covers,
+            gallery_card_width(theme::PAGE_WIDTH, columns),
+        );
+        // The cards just added come last, with no "…" before them: they
+        // open in the side panel, where their title is typed.
+        let mut slots: Vec<GallerySlot> = card_rows
             .iter()
             .enumerate()
-            .map(|(index, &row)| {
-                self.render_row_card(
-                    owner,
-                    &shown_properties,
-                    row,
-                    ("gallery-card", index),
-                    CardRole::Gallery(self.card_cover(row, shows_covers)),
-                    cx,
-                )
-                .debug_selector(move || format!("gallery-card-{index}"))
-                .into_any_element()
-            })
+            .map(|(index, &row)| GallerySlot::Card(index, row))
             .collect();
-        if kept_count > 0 && hides_cards {
-            let gap = hidden_cards_gap(cx)
-                .debug_selector(move || format!("view-block-gap-{block_index}"))
-                .into_any_element();
-            cards.insert(card_rows.len() - kept_count, gap);
+        slots.push(GallerySlot::NewCard);
+        let line_count = slots.len().div_ceil(columns);
+        let line_pitch = card_height + CARD_GAP;
+        let drawn_lines = self.view_block_drawn_rows(block_index, owner, line_count, line_pitch);
+        let drawn_end = drawn_lines.end.min(line_count);
+        let drawn_start = drawn_lines.start.min(drawn_end);
+        let mut render_lines = |lines: std::ops::Range<usize>| -> AnyElement {
+            let first_slot = lines.start * columns;
+            let end_slot = (lines.end * columns).min(slots.len());
+            let slot_elements: Vec<AnyElement> = slots[first_slot..end_slot]
+                .iter()
+                .map(|slot| match *slot {
+                    GallerySlot::Card(index, row) => self
+                        .render_row_card(
+                            owner,
+                            &shown_properties,
+                            row,
+                            ("gallery-card", index),
+                            CardRole::Gallery {
+                                cover: self.card_cover(row, shows_covers),
+                                height: card_height,
+                            },
+                            cx,
+                        )
+                        .debug_selector(move || format!("gallery-card-{index}"))
+                        .into_any_element(),
+                    GallerySlot::NewCard => self.render_new_gallery_card(owner, cx),
+                })
+                .collect();
+            div()
+                .pb(px(CARD_GAP))
+                .grid()
+                .grid_cols(columns as u16)
+                .items_start()
+                .gap(px(CARD_GAP))
+                .children(slot_elements)
+                .into_any_element()
+        };
+        let lines_space = |line_count: usize| {
+            div()
+                .flex_none()
+                .h(px(line_count as f32 * line_pitch))
+                .into_any_element()
+        };
+        let mut parts = vec![
+            self.view_block_rows_top_probe(owner),
+            lines_space(drawn_start),
+        ];
+        if drawn_start < drawn_end {
+            parts.push(render_lines(drawn_start..drawn_end));
         }
-        let new_card = self.render_new_gallery_card(owner, cx);
-        // In a page, the gallery is as wide as the page's text.
+        if drawn_end < line_count {
+            parts.push(lines_space(line_count - 1 - drawn_end));
+            parts.push(render_lines(line_count - 1..line_count));
+        }
         div()
             .debug_selector(move || format!("gallery-{database_id:?}"))
             .pt(px(12.))
-            .pb(px(16.))
-            .grid()
-            .grid_cols(cards_per_line(theme::PAGE_WIDTH) as u16)
-            .items_start()
-            .gap(px(CARD_GAP))
-            .children(cards)
-            .child(new_card)
+            .flex()
+            .flex_col()
+            .children(parts)
             .into_any_element()
     }
+}
+
+/// A place in a view block's gallery grid.
+enum GallerySlot {
+    /// The card of a row: its index among the gallery's cards, and the row.
+    Card(usize, DocumentId),
+    /// "+ New page", last.
+    NewCard,
 }
 
 /// The band at the top of a card that holds its cover, its top corners
@@ -772,9 +905,9 @@ pub(super) fn load_more_button(
         .child(format!("Load {count} more"))
 }
 
-/// "…" before the cards just added at the end of a gallery or a board
-/// column in a view block, when cards are hidden in between: the new
-/// cards were added at the end.
+/// "…" before the cards just added at the end of a board column in a
+/// view block, when cards are hidden in between: the new cards were added
+/// at the end.
 pub(super) fn hidden_cards_gap(cx: &gpui::App) -> Div {
     div()
         .min_h(px(32.))
@@ -1256,7 +1389,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_card_added_in_a_gallery_view_block_shows_after_a_gap(cx: &mut TestAppContext) {
+    fn a_card_added_in_a_gallery_view_block_shows_last(cx: &mut TestAppContext) {
         let mut workspace = Workspace::new();
         let notes = workspace.create_page("Notes");
         let (books, block) = workspace
@@ -1288,8 +1421,9 @@ mod tests {
         let (_, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
         cx.simulate_resize(gpui::size(px(1200.), px(8000.)));
         click("new-row-button", cx);
-        // The 10 cards shown, "…" for the 20 hidden, then the new one.
-        assert!(is_drawn("view-block-gap-1", cx));
+        // The 10 cards shown, then the new one, with no "…": it opens in
+        // the side panel.
+        assert!(!is_drawn("view-block-gap-1", cx));
         assert!(is_drawn("gallery-card-10", cx));
         assert!(!is_drawn("gallery-card-11", cx));
         // "Load more" counts the hidden cards, not the new one.
@@ -1299,5 +1433,92 @@ mod tests {
             "20 cards, then the new one"
         );
         assert!(!is_drawn("gallery-card-21", cx));
+    }
+
+    #[gpui::test]
+    fn every_card_is_as_tall_as_the_tallest_one(cx: &mut TestAppContext) {
+        let (mut workspace, books) = big_gallery(2);
+        let summary = workspace
+            .add_property(books, "Summary", PropertyType::Text)
+            .unwrap();
+        let first_book = workspace.database(books).unwrap().source().rows()[0];
+        let long_text = "A desert planet, a noble family, a spice that everyone wants. ".repeat(4);
+        workspace
+            .set_property_value(first_book, summary, PropertyValue::Text(long_text))
+            .unwrap();
+        let (_, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+        cx.run_until_parked();
+        let first_card = cx.debug_bounds("gallery-card-0").unwrap();
+        let second_card = cx.debug_bounds("gallery-card-1").unwrap();
+        assert_eq!(second_card.size.height, first_card.size.height);
+        // The summary wraps on several lines, and the card was measured
+        // to hold them all, with its padding below.
+        let summary_index = 1;
+        let summary_line = cx
+            .debug_bounds(format!("card-value-{first_book:?}-{summary_index}").leak())
+            .unwrap();
+        assert!(
+            summary_line.size.height > px(3. * CARD_VALUE_LINE_HEIGHT),
+            "it wraps: {:?}",
+            summary_line.size.height
+        );
+        let room_below = first_card.bottom() - summary_line.bottom();
+        assert!(
+            (room_below - px(CARD_PADDING)).abs() < px(1.),
+            "the card ends right under its last value: {room_below:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn a_view_block_gallery_draws_only_the_cards_near_the_screen(cx: &mut TestAppContext) {
+        let mut workspace = Workspace::new();
+        let notes = workspace.create_page("Notes");
+        let (books, block) = workspace
+            .create_database_view(
+                notes,
+                1,
+                atelier_core::ViewSource::New {
+                    title: "Books".into(),
+                },
+            )
+            .unwrap();
+        let owner = ViewsOwner::Block {
+            page: notes,
+            block,
+            database: books,
+        };
+        for number in 0..100 {
+            workspace
+                .add_database_row(books, format!("Book {number}"))
+                .unwrap();
+        }
+        let view = workspace.views(owner).unwrap()[0].id;
+        workspace
+            .edit_views(owner, |views| {
+                views.set_view_layout(view, ViewLayout::Gallery)?;
+                views.set_row_limit(view, atelier_core::RowLimit::Hundred)
+            })
+            .unwrap();
+        let (_, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+        cx.run_until_parked();
+        // A second frame, once the block knows where its cards start.
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert!(is_drawn("gallery-card-0", cx));
+        assert!(!is_drawn("gallery-card-90", cx), "far below the screen");
+        // The empty space stands for exactly the lines not drawn: the
+        // last line, "+ New page" alone, is where the grid puts it.
+        let columns = cards_per_line(theme::PAGE_WIDTH);
+        let line_count = 101_usize.div_ceil(columns);
+        let first_card = cx.debug_bounds("gallery-card-0").unwrap();
+        let pitch = f32::from(first_card.size.height) + CARD_GAP;
+        let first_card_top = first_card.top();
+        let new_card_top = cx.debug_bounds("gallery-new-card").unwrap().top();
+        assert_eq!(
+            new_card_top - first_card_top,
+            px((line_count - 1) as f32 * pitch)
+        );
     }
 }
