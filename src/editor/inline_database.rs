@@ -489,6 +489,25 @@ mod tests {
     }
 
     #[gpui::test]
+    fn back_after_opening_a_row_from_a_view_block_returns_to_its_page(cx: &mut TestAppContext) {
+        let (workspace, notes, books) = notes_with_books(2);
+        let first_row = workspace.database(books).unwrap().source().rows()[0];
+        let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        click("cell-0", cx);
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.history.current_document(), first_row);
+        });
+        editor.update_in(cx, |editor, window, cx| {
+            editor.go_back(&crate::editor::GoBack, window, cx)
+        });
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.history.current_document(), notes);
+            assert_eq!(editor.page().id, notes);
+        });
+    }
+
+    #[gpui::test]
     fn a_saved_page_with_many_inline_databases_stays_open(cx: &mut TestAppContext) {
         // More databases than the workspace keeps loaded pages: loading them
         // all must not push the open page out of memory.
