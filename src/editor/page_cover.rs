@@ -1117,7 +1117,7 @@ mod tests {
         other_png.push(0);
         editor.update(cx, |editor, cx| {
             editor.set_cover_image(dune, other_png, cx);
-            editor.open_row(dune, cx);
+            editor.open_row_from(None, dune, cx);
         });
         cx.run_until_parked();
         // Drawn again, neither pane decodes its cover anew.
@@ -1135,7 +1135,7 @@ mod tests {
             crate::editor::test_support::open_editor_on(cx, workspace, books, Caret::new(0, 0));
         editor.update(cx, |editor, cx| {
             editor.set_cover_image(dune, square_png(), cx);
-            editor.open_row(dune, cx);
+            editor.open_row_from(None, dune, cx);
         });
         cx.run_until_parked();
         // The panel's first frame measures the cover's frame and draws no

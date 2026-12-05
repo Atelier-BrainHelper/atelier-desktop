@@ -12,6 +12,14 @@ pub const DATABASE_SIDE_PADDING: f32 = 96.;
 
 /// Width of the text column in pixels (the default page width).
 pub const PAGE_WIDTH: f32 = 708.;
+/// The widest the centred panel gets (a view's "Open pages in: Centre").
+pub const CENTRED_PANEL_MAX_WIDTH: f32 = 900.;
+/// Space around the centred panel, to the page area's edges.
+pub const CENTRED_PANEL_MARGIN: f32 = 48.;
+/// Rounding of the centred panel's corners.
+pub const CENTRED_PANEL_RADIUS: f32 = 12.;
+/// How far below its place the centred panel starts as it fades in.
+pub const CENTRED_PANEL_RISE: f32 = 16.;
 /// The share of the page the side panel covers until its edge is dragged.
 pub const PANEL_WIDTH_SHARE: f32 = 0.5;
 /// The narrowest the side panel gets: twenty steps of the dot grid.

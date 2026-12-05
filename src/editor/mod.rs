@@ -493,6 +493,9 @@ pub struct Editor {
     /// Whether `pane` is the side panel's right now.
     panel_in_place: bool,
     /// Whether the side panel has the keyboard (it was pressed last).
+    /// Whether the side panel is drawn in the centre of the page, over a
+    /// veil, instead of on its right (a view's "Open pages in: Centre").
+    panel_centred: bool,
     panel_has_focus: bool,
     /// The gallery and board cards lifting, lifted or settling (see
     /// `card_lift`).
@@ -785,6 +788,7 @@ impl Editor {
             scroll_axis: scroll_axis::ScrollAxisLock::default(),
             panel_in_place: false,
             panel_has_focus: false,
+            panel_centred: false,
             card_lifts: HashMap::new(),
             hovered_row_box: None,
             row_range_preview: HashSet::new(),

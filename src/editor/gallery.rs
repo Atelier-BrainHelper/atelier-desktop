@@ -1693,4 +1693,65 @@ mod tests {
         cx.run_until_parked();
         editor.read_with(cx, |editor, _| assert_eq!(editor.page().id, books));
     }
+
+    #[gpui::test]
+    fn a_view_can_open_its_pages_in_the_centre(cx: &mut TestAppContext) {
+        let (workspace, books, _, [dune, _]) = books();
+        let owner = ViewsOwner::Database(books);
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        cx.simulate_resize(gpui::size(px(1400.), px(900.)));
+        editor.update(cx, |editor, cx| editor.toggle_view_menu(owner, cx));
+        cx.run_until_parked();
+        click("view-page-opening", cx);
+        click("view-page-opening-centre", cx);
+        editor.update(cx, |editor, cx| editor.close_view_menu(cx));
+        cx.run_until_parked();
+        click("cell-0", cx);
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.panel_page(), Some(dune));
+            assert_eq!(
+                editor.history.current_document(),
+                books,
+                "the view stays under it"
+            );
+        });
+        assert!(is_drawn("centred-panel-veil", cx));
+        // Centred: as far from the window's left as from its right.
+        let panel = cx.debug_bounds("side-panel").unwrap();
+        let page_area = cx.debug_bounds("centred-panel-veil").unwrap();
+        let room_left = panel.left() - page_area.left();
+        let room_right = page_area.right() - panel.right();
+        assert!(
+            (room_left - room_right).abs() < px(1.),
+            "{room_left:?} {room_right:?}"
+        );
+        // A press on the veil closes it.
+        let veil_corner = page_area.origin + gpui::point(px(10.), px(10.));
+        cx.simulate_click(veil_corner, gpui::Modifiers::none());
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, _| assert_eq!(editor.panel_page(), None));
+    }
+
+    #[gpui::test]
+    fn command_o_opens_a_centred_page_in_full_page_at_once(cx: &mut TestAppContext) {
+        let (mut workspace, books, _, [dune, _]) = books();
+        let owner = ViewsOwner::Database(books);
+        let view = workspace.database(books).unwrap().views()[0].id;
+        workspace
+            .edit_views(owner, |views| {
+                views.set_page_opening(view, atelier_core::PageOpening::Centre)
+            })
+            .unwrap();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        click("cell-0", cx);
+        assert!(is_drawn("centred-panel-veil", cx));
+        cx.simulate_keystrokes("secondary-o");
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.history.current_document(), dune);
+            assert_eq!(editor.panel_page(), None);
+        });
+        assert!(!is_drawn("centred-panel-veil", cx));
+        assert!(!is_drawn("left-page", cx), "no growth from the right edge");
+    }
 }

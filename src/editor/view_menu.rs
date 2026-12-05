@@ -5,8 +5,8 @@
 //!   also chooses the property its columns follow), "Property visibility"
 //!   (which columns this view shows), "Filter" (see `view_filters`),
 //!   "Sort" (see `view_sorts`), then "Conditional Colour", which doesn't
-//!   work yet. Every view has "Open pages in" (the side panel or full
-//!   page, ADR 0051). A gallery also has "Card size" (small, medium or large,
+//!   work yet. Every view has "Open pages in" (the side panel, the centre
+//!   or full page, ADR 0051). A gallery also has "Card size" (small, medium or large,
 //!   ADR 0051), a board "Colour columns" (ticked: each column on its
 //!   option's colour), and a view block's view "Rows shown" (10, 25, 50
 //!   or 100 at a time) and "Show database name" (ticked: its name above
@@ -1320,9 +1320,12 @@ enum ViewToggle {
     ColourColumns,
 }
 
-/// Where the menu offers to open a view's pages. "Centre" comes with the
-/// centred panel.
-const PAGE_OPENINGS: [PageOpening; 2] = [PageOpening::SidePanel, PageOpening::FullPage];
+/// Where the menu offers to open a view's pages.
+const PAGE_OPENINGS: [PageOpening; 3] = [
+    PageOpening::SidePanel,
+    PageOpening::Centre,
+    PageOpening::FullPage,
+];
 
 /// A page opening's name in the menu.
 fn page_opening_name(page_opening: PageOpening) -> &'static str {

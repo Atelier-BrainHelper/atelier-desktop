@@ -25,6 +25,11 @@
 //! back and forward. Escape closes it when nothing else is left to close;
 //! ⌘O opens its page in full page.
 //!
+//! A view may open its rows "in the centre" instead (ADR 0051): the same
+//! panel, drawn in the middle of the page over a veil, fading in and
+//! rising a little. A press on the veil closes it; ⌘O opens its page in
+//! full page at once. It can't be resized.
+//!
 //! The panel slides in from the page's right edge and out again; on ⌘O
 //! it grows over the page until it becomes the page (see
 //! `panel_motion`). The state changes at once: a closing panel is closed,
@@ -128,8 +133,6 @@ impl Editor {
     /// (ADR 0051): in the side panel, or in full page as a link would,
     /// the history then leading back to the view. Without a view (a row's
     /// own page), in the side panel.
-    ///
-    /// "Centre" opens in the side panel until the centred panel comes.
     pub(super) fn open_row_from(
         &mut self,
         owner: Option<ViewsOwner>,
@@ -144,18 +147,21 @@ impl Editor {
             .unwrap_or_default();
         match page_opening {
             PageOpening::FullPage => self.open_document(row, cx),
-            PageOpening::SidePanel | PageOpening::Centre => self.open_row(row, cx),
+            PageOpening::SidePanel => self.open_row_in_panel(row, false, cx),
+            PageOpening::Centre => self.open_row_in_panel(row, true, cx),
         }
     }
 
-    /// Opens a database's row in the side panel, its caret at the end of
+    /// Opens a database's row in the side panel (on the right, or
+    /// `centred`), its caret at the end of
     /// its title, and gives the panel the keyboard. It replaces the
     /// panel's page if the panel is open. The history doesn't change. A row
     /// that can't be read is reported.
-    pub(super) fn open_row(&mut self, row: DocumentId, cx: &mut Context<Self>) {
+    fn open_row_in_panel(&mut self, row: DocumentId, centred: bool, cx: &mut Context<Self>) {
         if self.workspace.open_page(row).is_none() {
             return self.report_unreadable_page(row, cx);
         }
+        self.panel_centred = centred;
         self.close_fields(cx);
         // Leaving the panel's page saves it at once, as leaving a page does.
         self.save_now();
@@ -239,7 +245,9 @@ impl Editor {
         self.history.visit(page, place_left);
         self.show_page_kept_in_place(page);
         self.panel_motion.start_growth(Instant::now());
-        if cx.reduce_motion() {
+        // The growth starts from the panel on the right: a centred one
+        // becomes the page at once.
+        if cx.reduce_motion() || self.panel_centred {
             self.panel_motion.finish();
             self.drop_parked_pane();
         }
@@ -380,23 +388,14 @@ impl Editor {
                 blocks.child(self.render_input_fallback(cx))
             });
         let is_closing = self.parked_role == ParkedRole::ClosingPanel;
-        // Out of the page by the part of its width not slid in yet; the
-        // page's area clips it, so it comes from the page's own edge.
-        let panel_width = self.panel_width_now();
-        let slid_out_width = panel_width * (1. - self.panel_motion.slide_amount());
-        div()
+        let panel = div()
             .id("side-panel")
             .debug_selector(|| "side-panel".to_string())
             .absolute()
-            .top_0()
-            .right(-slid_out_width)
-            .bottom_0()
-            .w(panel_width)
             .occlude()
             .flex()
             .flex_col()
             .bg(page_colour)
-            .border_l_1()
             .border_color(edge_colour)
             .shadow(vec![shadow])
             .when(!is_closing, |panel| {
@@ -412,13 +411,87 @@ impl Editor {
                     .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             })
             .child(bar)
-            .child(blocks)
-            .when(!is_closing, |panel| panel.child(self.render_panel_edge(cx)))
-            // A closing panel is closed: nothing in it can be pressed
-            // while it slides out.
-            .when(is_closing, |panel| {
-                panel.child(div().absolute().size_full().occlude())
-            })
+            .child(blocks);
+        let panel = if self.panel_centred {
+            self.place_centred_panel(panel, is_closing, cx)
+        } else {
+            // Out of the page by the part of its width not slid in yet;
+            // the page's area clips it, so it comes from the page's own
+            // edge.
+            let panel_width = self.panel_width_now();
+            let slid_out_width = panel_width * (1. - self.panel_motion.slide_amount());
+            panel
+                .top_0()
+                .right(-slid_out_width)
+                .bottom_0()
+                .w(panel_width)
+                .border_l_1()
+                .when(!is_closing, |panel| panel.child(self.render_panel_edge(cx)))
+                .into_any_element()
+        };
+        // A closing panel is closed: nothing in it can be pressed while it
+        // leaves.
+        if is_closing {
+            div()
+                .absolute()
+                .size_full()
+                .child(panel)
+                .child(div().absolute().size_full().occlude())
+                .into_any_element()
+        } else {
+            panel
+        }
+    }
+
+    /// The panel in the centre of the page, over a veil: as wide as a page
+    /// (at most [`theme::CENTRED_PANEL_MAX_WIDTH`]), as tall as the page
+    /// area but its margins. It fades in as it slides in, rising a little;
+    /// a press on the veil closes it.
+    fn place_centred_panel(
+        &self,
+        panel: gpui::Stateful<gpui::Div>,
+        is_closing: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let appeared = self.panel_motion.slide_amount();
+        let area = self.page_area_bounds.get().size;
+        let width = (area.width - px(2. * theme::CENTRED_PANEL_MARGIN))
+            .min(px(theme::CENTRED_PANEL_MAX_WIDTH))
+            .max(px(0.));
+        let rise = px(theme::CENTRED_PANEL_RISE * (1. - appeared));
+        let veil = div()
+            .id("centred-panel-veil")
+            .debug_selector(|| "centred-panel-veil".to_string())
+            .absolute()
+            .size_full()
+            .occlude()
+            .bg(theme::palette(cx).backdrop)
+            .opacity(appeared)
+            .when(!is_closing, |veil| {
+                veil.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|editor, _, _, cx| {
+                        cx.stop_propagation();
+                        editor.close_panel(cx);
+                    }),
+                )
+            });
+        let panel = panel
+            .top(px(theme::CENTRED_PANEL_MARGIN) + rise)
+            .bottom(px(theme::CENTRED_PANEL_MARGIN) - rise)
+            .left((area.width - width) / 2.)
+            .w(width)
+            .rounded(px(theme::CENTRED_PANEL_RADIUS))
+            .overflow_hidden()
+            .border_1()
+            .opacity(appeared);
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .child(veil)
+            .child(panel)
             .into_any_element()
     }
 
@@ -785,11 +858,11 @@ mod tests {
         editor.update(cx, |editor, cx| {
             editor.set_cover_image(dune, png(1), cx);
             editor.set_cover_image(emma, png(2), cx);
-            editor.open_row(dune, cx);
+            editor.open_row_from(None, dune, cx);
             editor.panel_motion.finish();
         });
         cx.run_until_parked();
-        editor.update(cx, |editor, cx| editor.open_row(emma, cx));
+        editor.update(cx, |editor, cx| editor.open_row_from(None, emma, cx));
         cx.run_until_parked();
         assert!(
             cx.debug_bounds("previous-cover").is_some(),
