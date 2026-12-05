@@ -24,6 +24,13 @@
 //! here; any other page opens in full page and closes the panel, as do
 //! back and forward. Escape closes it when nothing else is left to close;
 //! ⌘O opens its page in full page.
+//!
+//! The panel slides in from the page's right edge and out again; on ⌘O
+//! it grows over the page until it becomes the page (see
+//! `panel_motion`). The state changes at once: a closing panel is closed,
+//! and only stays drawn while it leaves, out of reach of the pointer.
+
+use std::time::Instant;
 
 use atelier_core::{Caret, DocumentId};
 use gpui::{
@@ -32,19 +39,40 @@ use gpui::{
 
 use super::Editor;
 use super::pane::Pane;
+use super::panel_motion::PanelMotion;
 use crate::theme;
+
+/// What the parked pane is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ParkedRole {
+    /// The open side panel.
+    Panel,
+    /// A side panel just closed, sliding out of the page.
+    ClosingPanel,
+    /// The page a side panel is growing over, after ⌘O: the panel's pane
+    /// is already the page's.
+    LeftPage,
+}
 
 impl Editor {
     // --- The two panes ------------------------------------------------------------
 
     /// Whether the side panel is open.
     pub(super) fn is_panel_open(&self) -> bool {
-        self.parked_pane.is_some()
+        self.parked_pane.is_some() && self.parked_role == ParkedRole::Panel
+    }
+
+    /// Whether the pane in place is the side panel's (open or sliding
+    /// out), not the page's.
+    pub(super) fn draws_the_panel(&self) -> bool {
+        self.panel_in_place && self.parked_role != ParkedRole::LeftPage
     }
 
     /// The page the side panel shows, when it is open.
     pub(super) fn panel_page(&self) -> Option<DocumentId> {
-        if self.panel_in_place {
+        if !self.is_panel_open() {
+            None
+        } else if self.panel_in_place {
             Some(self.pane.shown_page)
         } else {
             self.parked_pane.as_ref().map(|pane| pane.shown_page)
@@ -113,16 +141,42 @@ impl Editor {
             .workspace
             .page(row)
             .map_or(0, |page| page.title().len());
-        let row_pane = Pane::new(row, Caret::new(0, title_end));
+        let mut row_pane = Pane::new(row, Caret::new(0, title_end));
         if self.is_panel_open() {
             self.put_in_place(true);
+            // The same frame shows another row: its cover fades in over
+            // the one left, already at the frame's width.
+            row_pane.last_cover = self.pane.last_cover.take();
+            row_pane
+                .cover_frame_width
+                .set(self.pane.cover_frame_width.get());
             self.pane = row_pane;
         } else {
+            // A panel sliding out turns back; one that grew into the page
+            // is gone, and the new one comes from the edge.
+            if self.parked_role != ParkedRole::ClosingPanel {
+                self.panel_motion = PanelMotion::new();
+            }
+            self.drop_parked_pane();
             self.parked_pane = Some(std::mem::replace(&mut self.pane, row_pane));
+            self.parked_role = ParkedRole::Panel;
             self.panel_in_place = true;
+            self.panel_motion.slide_in();
+            if cx.reduce_motion() {
+                self.panel_motion.finish();
+            }
         }
         self.panel_has_focus = true;
         cx.notify();
+    }
+
+    /// Forgets the parked pane: the panel's, or the page a panel grew
+    /// over. The page's pane stays in place.
+    fn drop_parked_pane(&mut self) {
+        self.put_in_place(false);
+        self.parked_pane = None;
+        self.parked_role = ParkedRole::Panel;
+        self.panel_has_focus = false;
     }
 
     /// Closes the side panel; the page takes the keyboard back. Returns
@@ -133,29 +187,77 @@ impl Editor {
         }
         self.close_fields(cx);
         self.put_in_place(false);
-        self.parked_pane = None;
         self.panel_has_focus = false;
+        // Closed now; drawn while it slides out.
+        self.parked_role = ParkedRole::ClosingPanel;
+        self.panel_motion.slide_out();
+        if cx.reduce_motion() {
+            self.drop_parked_pane();
+        }
         cx.notify();
         true
     }
 
     /// ⌘O, or the panel's button: opens the panel's page in full page (in
-    /// the history), closing the panel.
+    /// the history), closing the panel. The panel's pane becomes the
+    /// page's, with its caret, selection and scroll; it grows over the
+    /// page it leaves.
     pub(super) fn open_panel_in_full_page(&mut self, cx: &mut Context<Self>) {
-        if let Some(page) = self.panel_page() {
-            self.open_document(page, cx);
-        }
-    }
-
-    /// Before drawing: a panel whose page was deleted (or can't be read
-    /// any more) closes.
-    pub(super) fn keep_panel_valid(&mut self, cx: &mut Context<Self>) {
         let Some(page) = self.panel_page() else {
             return;
         };
-        if self.workspace.page(page).is_none() && self.workspace.open_page(page).is_none() {
-            self.close_panel(cx);
+        self.close_fields(cx);
+        self.put_in_place(false);
+        let place_left = self.scroll_place();
+        if let Some(parked) = &mut self.parked_pane {
+            std::mem::swap(&mut self.pane, parked);
         }
+        self.panel_has_focus = false;
+        self.parked_role = ParkedRole::LeftPage;
+        self.history.visit(page, place_left);
+        self.show_page_kept_in_place(page);
+        self.panel_motion.start_growth(Instant::now());
+        if cx.reduce_motion() {
+            self.panel_motion.finish();
+            self.drop_parked_pane();
+        }
+        cx.notify();
+    }
+
+    /// Before drawing: moves the panel to this frame, and forgets the
+    /// parked pane once a closing panel has left the page or a panel has
+    /// grown into it. Returns whether a frame must follow.
+    pub(super) fn advance_panel_motion(&mut self, now: Instant) -> bool {
+        self.panel_motion.advance(now);
+        let is_over = match self.parked_role {
+            ParkedRole::Panel => false,
+            ParkedRole::ClosingPanel => self.panel_motion.has_slid_out(),
+            ParkedRole::LeftPage => self.panel_motion.growth().is_none(),
+        };
+        if is_over && self.parked_pane.is_some() {
+            self.drop_parked_pane();
+        }
+        self.panel_motion.is_animating()
+    }
+
+    /// Before drawing: a panel whose page was deleted (or can't be read
+    /// any more) closes; a parked page that is gone is forgotten.
+    pub(super) fn keep_panel_valid(&mut self, cx: &mut Context<Self>) {
+        let parked_page = if self.panel_in_place {
+            Some(self.pane.shown_page)
+        } else {
+            self.parked_pane.as_ref().map(|pane| pane.shown_page)
+        };
+        let Some(page) = parked_page else {
+            return;
+        };
+        if self.workspace.page(page).is_some() || self.workspace.open_page(page).is_some() {
+            return;
+        }
+        // Gone at once, without sliding out: its page can't be drawn.
+        self.close_fields(cx);
+        self.drop_parked_pane();
+        cx.notify();
     }
 
     // --- Drawing ------------------------------------------------------------------
@@ -168,10 +270,15 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if !self.is_panel_open() {
-            return None;
-        }
-        Some(self.with_pane(true, |editor| editor.render_panel_pane(window, cx)))
+        self.parked_pane.as_ref()?;
+        Some(match self.parked_role {
+            ParkedRole::Panel | ParkedRole::ClosingPanel => {
+                self.with_pane(true, |editor| editor.render_panel_pane(window, cx))
+            }
+            ParkedRole::LeftPage => {
+                self.with_pane(true, |editor| editor.render_left_page(window, cx))
+            }
+        })
     }
 
     /// The panel itself, its pane in place.
@@ -250,12 +357,16 @@ impl Editor {
             .when(takes_typing, |blocks| {
                 blocks.child(self.render_input_fallback(cx))
             });
+        let is_closing = self.parked_role == ParkedRole::ClosingPanel;
+        // Out of the page by the part of its width not slid in yet; the
+        // page's area clips it, so it comes from the page's own edge.
+        let slid_out_share = (1. - self.panel_motion.slide_amount()) * theme::PANEL_WIDTH_SHARE;
         div()
             .id("side-panel")
             .debug_selector(|| "side-panel".to_string())
             .absolute()
             .top_0()
-            .right_0()
+            .right(relative(-slid_out_share))
             .bottom_0()
             .w(relative(theme::PANEL_WIDTH_SHARE))
             .occlude()
@@ -265,15 +376,73 @@ impl Editor {
             .border_l_1()
             .border_color(edge_colour)
             .shadow(vec![shadow])
-            // A press here gives the panel the keyboard before anything
-            // inside handles it.
-            .capture_any_mouse_down(cx.listener(|editor, _, _, cx| editor.focus_pane(true, cx)))
-            // The page under the panel can't hear the pointer: the
-            // editor's moves and releases are heard here too.
-            .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .when(!is_closing, |panel| {
+                panel
+                    // A press here gives the panel the keyboard before
+                    // anything inside handles it.
+                    .capture_any_mouse_down(
+                        cx.listener(|editor, _, _, cx| editor.focus_pane(true, cx)),
+                    )
+                    // The page under the panel can't hear the pointer: the
+                    // editor's moves and releases are heard here too.
+                    .on_mouse_move(cx.listener(Self::on_mouse_move))
+                    .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            })
             .child(bar)
             .child(blocks)
+            // A closing panel is closed: nothing in it can be pressed
+            // while it slides out.
+            .when(is_closing, |panel| {
+                panel.child(div().absolute().size_full().occlude())
+            })
+            .into_any_element()
+    }
+
+    /// After ⌘O, the page the side panel grows over (its pane in place):
+    /// still laid out for the whole page, covered from the right as the
+    /// panel's edge moves left, its content fading under it. Below the top
+    /// bar, which already shows the new page.
+    fn render_left_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.prepare_pane_for_frame(window, cx);
+        let (page_colour, edge_colour) = {
+            let palette = theme::palette(cx);
+            (palette.page, palette.stroke)
+        };
+        let growth = self.panel_motion.growth().unwrap_or(1.);
+        let uncovered_share = (1. - theme::PANEL_WIDTH_SHARE) * (1. - growth);
+        let page_width = self.page_area_width.get();
+        div()
+            .debug_selector(|| "left-page".to_string())
+            .absolute()
+            .top(px(theme::TOP_BAR_HEIGHT))
+            .left_0()
+            .bottom_0()
+            .w(relative(uncovered_share))
+            .overflow_hidden()
+            .occlude()
+            .bg(page_colour)
+            .border_r_1()
+            .border_color(edge_colour)
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .bottom_0()
+                    .w(page_width)
+                    .opacity(1. - growth)
+                    .child(
+                        list(
+                            self.pane.block_list.clone(),
+                            cx.processor(|editor, item_index, window, cx| {
+                                editor.with_pane(true, |editor| {
+                                    editor.render_list_item(item_index, window, cx)
+                                })
+                            }),
+                        )
+                        .size_full(),
+                    ),
+            )
             .into_any_element()
     }
 }
@@ -287,7 +456,8 @@ mod tests {
     use crate::editor::test_support::{click, is_drawn, open_editor_on};
 
     /// A "Books" database with Dune and Emma, open in full page as a
-    /// table, Dune open in the side panel.
+    /// table, Dune open in the side panel, without motion: the tests of
+    /// the panel's motion are at the end.
     fn dune_in_the_panel(
         cx: &mut TestAppContext,
     ) -> (
@@ -301,6 +471,7 @@ mod tests {
         let dune = workspace.add_database_row(books, "Dune").unwrap();
         workspace.add_database_row(books, "Emma").unwrap();
         let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        cx.update(|_, cx| cx.set_reduce_motion(true));
         click("cell-0", cx);
         (editor, cx, books, dune)
     }
@@ -467,5 +638,138 @@ mod tests {
             assert!(!editor.is_panel_open());
             assert_eq!(editor.pane.shown_page, books);
         });
+    }
+
+    // --- Motion ---------------------------------------------------------------------
+
+    /// Dune opened in the side panel with motion on, as in the app: the
+    /// panel starts sliding in.
+    fn dune_sliding_in(
+        cx: &mut TestAppContext,
+    ) -> (
+        Entity<Editor>,
+        &mut VisualTestContext,
+        DocumentId,
+        DocumentId,
+    ) {
+        let mut workspace = Workspace::new();
+        let books = workspace.create_database("Books");
+        let dune = workspace.add_database_row(books, "Dune").unwrap();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        cx.simulate_resize(gpui::size(px(1400.), px(900.)));
+        click("cell-0", cx);
+        (editor, cx, books, dune)
+    }
+
+    /// Ends the panel's motion, as the frames to come would.
+    fn finish_motion(editor: &Entity<Editor>, cx: &mut VisualTestContext) {
+        editor.update(cx, |editor, cx| {
+            editor.panel_motion.finish();
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn the_panel_slides_in_from_the_page_edge(cx: &mut TestAppContext) {
+        let (editor, cx, _, dune) = dune_sliding_in(cx);
+        // Open at once, with the keyboard, while it slides in.
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.panel_page(), Some(dune));
+            assert!(editor.panel_has_focus);
+            assert!(editor.panel_motion.is_animating());
+        });
+        let sliding = cx.debug_bounds("side-panel").unwrap();
+        finish_motion(&editor, cx);
+        let in_place = cx.debug_bounds("side-panel").unwrap();
+        assert!(
+            sliding.left() > in_place.left(),
+            "{sliding:?} comes from the right"
+        );
+    }
+
+    #[gpui::test]
+    fn a_closed_panel_slides_out_out_of_reach(cx: &mut TestAppContext) {
+        let (editor, cx, books, _) = dune_sliding_in(cx);
+        finish_motion(&editor, cx);
+        cx.simulate_keystrokes("escape");
+        assert!(is_drawn("side-panel", cx), "drawn while it slides out");
+        editor.read_with(cx, |editor, _| {
+            assert!(!editor.is_panel_open(), "closed at once");
+            assert_eq!(editor.pane.shown_page, books);
+        });
+        // A press on it while it leaves doesn't bring it back.
+        let on_panel = cx.debug_bounds("side-panel").unwrap().center();
+        cx.simulate_click(on_panel, gpui::Modifiers::none());
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, _| {
+            assert!(!editor.panel_has_focus);
+            assert_eq!(editor.pane.shown_page, books);
+        });
+        finish_motion(&editor, cx);
+        assert!(!is_drawn("side-panel", cx));
+        editor.read_with(cx, |editor, _| assert!(editor.parked_pane.is_none()));
+    }
+
+    #[gpui::test]
+    fn secondary_o_grows_the_panel_into_the_page_with_its_caret(cx: &mut TestAppContext) {
+        let (editor, cx, books, dune) = dune_sliding_in(cx);
+        finish_motion(&editor, cx);
+        cx.simulate_input(" Messiah");
+        cx.simulate_keystrokes("secondary-o");
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.history.current_document(), dune);
+            assert_eq!(
+                editor.pane.shown_page, dune,
+                "the panel's pane is the page's"
+            );
+            assert_eq!(editor.pane.caret, Caret::new(0, "Dune Messiah".len()));
+            assert!(!editor.is_panel_open());
+            assert!(editor.panel_motion.page_content_opacity() < 1.);
+        });
+        assert!(is_drawn("left-page", cx), "the table, being covered");
+        // The caret still types in the page.
+        cx.simulate_input("!");
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.workspace.info(dune).unwrap().title, "Dune Messiah!");
+        });
+        finish_motion(&editor, cx);
+        assert!(!is_drawn("left-page", cx));
+        editor.read_with(cx, |editor, _| assert!(editor.parked_pane.is_none()));
+        cx.simulate_keystrokes("secondary-[");
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.history.current_document(), books);
+        });
+    }
+
+    #[gpui::test]
+    fn another_row_in_the_panel_fades_its_cover_in(cx: &mut TestAppContext) {
+        let mut workspace = Workspace::new();
+        let books = workspace.create_database("Books");
+        let dune = workspace.add_database_row(books, "Dune").unwrap();
+        let emma = workspace.add_database_row(books, "Emma").unwrap();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        cx.simulate_resize(gpui::size(px(1400.), px(900.)));
+        // Two covers the core accepts (a PNG header of 1000 × 1000).
+        let png = |last_byte: u8| {
+            let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+            png.extend_from_slice(&1000u32.to_be_bytes());
+            png.extend_from_slice(&1000u32.to_be_bytes());
+            png.push(last_byte);
+            png
+        };
+        editor.update(cx, |editor, cx| {
+            editor.set_cover_image(dune, png(1), cx);
+            editor.set_cover_image(emma, png(2), cx);
+            editor.open_row(dune, cx);
+            editor.panel_motion.finish();
+        });
+        cx.run_until_parked();
+        editor.update(cx, |editor, cx| editor.open_row(emma, cx));
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("previous-cover").is_some(),
+            "Dune's cover, under Emma's"
+        );
     }
 }

@@ -17,17 +17,19 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use atelier_core::{COVER_POSITION_MAX, DocumentId, EditKind, ImageKind, PageCover};
+use atelier_core::{COVER_POSITION_MAX, CoverPattern, DocumentId, EditKind, ImageKind, PageCover};
 use gpui::{
-    AnyElement, Context, CursorStyle, ExternalPaths, Image, ImageFormat, MouseButton,
-    MouseDownEvent, ObjectFit, PathPromptOptions, Pixels, canvas, div, img, prelude::*, px,
+    AnyElement, Context, CursorStyle, Div, ExternalPaths, Image, ImageFormat, MouseButton,
+    MouseDownEvent, ObjectFit, PathPromptOptions, Pixels, Window, canvas, div, img, prelude::*, px,
 };
 
 use super::Editor;
 use super::cover_pattern::pattern_canvas;
 use super::icon_picker::PAGE_HEADER_GROUP;
 use super::material::CoverOnScreen;
+use super::motion::ease_in_out;
 use crate::theme;
 
 /// The hover group of the cover: hovering it shows its buttons.
@@ -41,6 +43,63 @@ pub(super) fn image_format(kind: ImageKind) -> ImageFormat {
         ImageKind::Gif => ImageFormat::Gif,
         ImageKind::Webp => ImageFormat::Webp,
     }
+}
+
+/// How long a page's cover takes to appear over the cover of the page
+/// left.
+const COVER_FADE_DURATION: Duration = Duration::from_millis(220);
+
+/// `cover_image` placed in a cover's frame `frame_width` wide, showing
+/// the band at `position` (0 the top, [`COVER_POSITION_MAX`] the bottom).
+/// `None` until the frame's width or the image's size is known.
+fn placed_cover_image(cover_image: &CoverImage, frame_width: f32, position: f32) -> Option<Div> {
+    let size = cover_image.size?;
+    if frame_width <= 0. {
+        return None;
+    }
+    let layout = cover_layout(size, frame_width, theme::PAGE_COVER_HEIGHT, position);
+    Some(
+        div()
+            .absolute()
+            .left(px(layout.left))
+            .top(px(layout.top))
+            .w(px(layout.width))
+            .h(px(layout.height))
+            .child(
+                img(cover_image.image.clone())
+                    .size_full()
+                    .object_fit(ObjectFit::Fill),
+            ),
+    )
+}
+
+/// A cover as a pane drew it, kept to fade from when the pane shows
+/// another page.
+#[derive(Clone)]
+pub(super) enum DrawnCover {
+    Image {
+        cover_image: CoverImage,
+        /// Its vertical position, as a float for `cover_layout`.
+        position: f32,
+    },
+    Pattern(CoverPattern),
+}
+
+/// The cover a pane drew last, and for which page.
+#[derive(Clone)]
+pub(super) struct LastCover {
+    page: DocumentId,
+    cover: Option<DrawnCover>,
+}
+
+/// A page's cover appearing over the cover of the page left.
+#[derive(Clone)]
+pub(super) struct CoverFade {
+    /// The page whose cover appears.
+    page: DocumentId,
+    /// The cover left, drawn under; `None` when the page left had none.
+    previous: Option<DrawnCover>,
+    start: Instant,
 }
 
 /// A cover image ready to draw.
@@ -445,6 +504,91 @@ impl Editor {
         })
     }
 
+    /// Notes the cover drawn for the page in place; when the pane has just
+    /// gone from another page to this one, and this one has a cover, it
+    /// starts fading in over the cover left (or over the page, when the
+    /// page left had none).
+    fn follow_cover_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let page = self.pane.shown_page;
+        let drawn = self.drawn_cover(cx);
+        if let Some(last_cover) = &self.pane.last_cover
+            && last_cover.page != page
+            && drawn.is_some()
+            && !cx.reduce_motion()
+        {
+            self.pane.cover_fade = Some(CoverFade {
+                page,
+                previous: last_cover.cover.clone(),
+                start: Instant::now(),
+            });
+        }
+        // A fade belongs to its page, and ends.
+        if self
+            .pane
+            .cover_fade
+            .as_ref()
+            .is_some_and(|fade| fade.page != page || fade.start.elapsed() >= COVER_FADE_DURATION)
+        {
+            self.pane.cover_fade = None;
+        }
+        if self.pane.cover_fade.is_some() {
+            window.request_animation_frame();
+        }
+        self.pane.last_cover = Some(LastCover { page, cover: drawn });
+    }
+
+    /// The cover of the page in place as it is drawn, to fade from later.
+    fn drawn_cover(&mut self, cx: &mut Context<Self>) -> Option<DrawnCover> {
+        match self.page().cover? {
+            PageCover::Image {
+                vertical_position, ..
+            } => self.cover_image(cx).map(|cover_image| DrawnCover::Image {
+                cover_image,
+                position: f32::from(vertical_position),
+            }),
+            PageCover::Pattern(pattern) => Some(DrawnCover::Pattern(pattern)),
+        }
+    }
+
+    /// The cover's `content`, fading in over the cover left while a fade
+    /// is on.
+    fn fade_cover_in(&self, content: AnyElement) -> AnyElement {
+        let Some(fade) = &self.pane.cover_fade else {
+            return content;
+        };
+        let progress = fade.start.elapsed().as_secs_f32() / COVER_FADE_DURATION.as_secs_f32();
+        let frame_width = f32::from(self.pane.cover_frame_width.get());
+        let previous = fade.previous.as_ref().map(|previous| {
+            let drawn = match previous {
+                DrawnCover::Image {
+                    cover_image,
+                    position,
+                } => placed_cover_image(cover_image, frame_width, *position)
+                    .map(IntoElement::into_any_element),
+                DrawnCover::Pattern(pattern) => {
+                    Some(pattern_canvas(*pattern, theme::COVER_PATTERN_PITCH).into_any_element())
+                }
+            };
+            div()
+                .debug_selector(|| "previous-cover".to_string())
+                .absolute()
+                .size_full()
+                .children(drawn)
+        });
+        div()
+            .absolute()
+            .size_full()
+            .children(previous)
+            .child(
+                div()
+                    .absolute()
+                    .size_full()
+                    .opacity(ease_in_out(progress))
+                    .child(content),
+            )
+            .into_any_element()
+    }
+
     /// The cover's image, framed at `saved_position` or where it is being
     /// dragged; `None` while it can't be read.
     fn render_cover_image(
@@ -457,25 +601,14 @@ impl Editor {
         let saved_position = f32::from(saved_position);
         let position = reposition.map_or(saved_position, |reposition| reposition.position);
         let frame_width = f32::from(self.pane.cover_frame_width.get());
-        let placed = div().absolute();
-        let (placed, fit) = match cover_image.size {
-            Some(size) if frame_width > 0. => {
-                let layout = cover_layout(size, frame_width, theme::PAGE_COVER_HEIGHT, position);
-                let placed = placed
-                    .left(px(layout.left))
-                    .top(px(layout.top))
-                    .w(px(layout.width))
-                    .h(px(layout.height));
-                (placed, ObjectFit::Fill)
-            }
-            // Before the frame's width is known (a pane's first frame), the
-            // image is not drawn: centred, then moved to its place at the
-            // next frame, it would be seen jumping.
-            _ => return Some(div().into_any_element()),
+        // Before the frame's width is known (a pane's first frame), the
+        // image is not drawn: centred, then moved to its place at the next
+        // frame, it would be seen jumping.
+        let Some(placed) = placed_cover_image(&cover_image, frame_width, position) else {
+            return Some(div().into_any_element());
         };
         let image_bounds = self.pane.cover_image_bounds.clone();
         let image = placed
-            .child(img(cover_image.image).size_full().object_fit(fit))
             // Where the image is on screen, for the paper over it.
             .child(
                 canvas(
@@ -490,8 +623,15 @@ impl Editor {
         Some(image.into_any_element())
     }
 
-    /// The cover across the top of the open page, with its buttons.
-    pub(super) fn render_page_cover(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The cover across the top of the open page, with its buttons. Just
+    /// after the pane shows another page, it fades in over the cover of
+    /// the page left.
+    pub(super) fn render_page_cover(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        self.follow_cover_changes(window, cx);
         let cover = self.page().cover?;
         let page = self.pane.shown_page;
         let reposition = self
@@ -506,6 +646,7 @@ impl Editor {
                 pattern_canvas(pattern, theme::COVER_PATTERN_PITCH).into_any_element()
             }
         };
+        let content = self.fade_cover_in(content);
         let can_reposition = cover.image().is_some();
         let frame_width_cell = self.pane.cover_frame_width.clone();
         let frame_bounds = self.pane.cover_frame_bounds.clone();
@@ -896,6 +1037,60 @@ mod tests {
                 "{image:?}"
             );
         });
+    }
+
+    /// A page with a cover, left for another page with its own cover.
+    fn cover_left_for_another(cx: &mut TestAppContext) -> (Entity<Editor>, &mut VisualTestContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
+        set_cover(&editor, &square_png(), cx);
+        let other = editor.update(cx, |editor, cx| {
+            let other = editor.workspace.create_page("Other");
+            let mut other_png = square_png();
+            other_png.push(1);
+            editor.set_cover_image(other, other_png, cx);
+            other
+        });
+        cx.run_until_parked();
+        editor.update(cx, |editor, cx| editor.open_document(other, cx));
+        cx.run_until_parked();
+        (editor, cx)
+    }
+
+    #[gpui::test]
+    fn a_new_page_fades_its_cover_in_over_the_one_left(cx: &mut TestAppContext) {
+        let (_, cx) = cover_left_for_another(cx);
+        assert!(
+            cx.debug_bounds("previous-cover").is_some(),
+            "the cover left, under the new one"
+        );
+    }
+
+    #[gpui::test]
+    fn the_cover_left_is_forgotten_once_the_fade_ends(cx: &mut TestAppContext) {
+        let (editor, cx) = cover_left_for_another(cx);
+        editor.update(cx, |editor, cx| {
+            let fade = editor.pane.cover_fade.as_mut().expect("fading");
+            fade.start -= COVER_FADE_DURATION;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("previous-cover").is_none());
+        editor.read_with(cx, |editor, _| assert!(editor.pane.cover_fade.is_none()));
+    }
+
+    #[gpui::test]
+    fn reduced_motion_shows_the_new_cover_at_once(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (editor, cx) = cover_left_for_another(cx);
+        assert!(cx.debug_bounds("previous-cover").is_none());
+        editor.read_with(cx, |editor, _| assert!(editor.pane.cover_fade.is_none()));
+    }
+
+    #[gpui::test]
+    fn a_page_shown_first_has_no_fade(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
+        set_cover(&editor, &square_png(), cx);
+        editor.read_with(cx, |editor, _| assert!(editor.pane.cover_fade.is_none()));
     }
 
     #[gpui::test]

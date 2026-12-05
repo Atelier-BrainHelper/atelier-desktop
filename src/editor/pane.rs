@@ -76,6 +76,11 @@ pub(super) struct Pane {
     pub(super) cover_reposition: Option<page_cover::CoverReposition>,
     /// The width of the cover's frame at the last frame.
     pub(super) cover_frame_width: Rc<Cell<Pixels>>,
+    /// The cover drawn at the last frame, and for which page: the cover a
+    /// new page's cover fades in over.
+    pub(super) last_cover: Option<page_cover::LastCover>,
+    /// A new page's cover fading in, if any.
+    pub(super) cover_fade: Option<page_cover::CoverFade>,
     /// Where the open page's cover image is on screen in this frame, for
     /// the paper over it.
     pub(super) cover_image_bounds: material::ScreenBounds,
@@ -168,6 +173,8 @@ impl Pane {
             gallery_card_limits: HashMap::new(),
             cover_reposition: None,
             cover_frame_width: Rc::default(),
+            last_cover: None,
+            cover_fade: None,
             cover_image_bounds: Rc::default(),
             cover_frame_bounds: Rc::default(),
             page_viewport: Bounds::default(),

@@ -8,6 +8,7 @@
 
 use std::time::{Duration, Instant};
 
+use super::motion::Spring;
 use crate::theme;
 
 /// The zone at the left of the window that reveals the hidden sidebar.
@@ -53,39 +54,6 @@ enum WindowButtonsOwner {
     Sidebar,
     /// Left behind when unpinning: the growing page pushes them away.
     Background,
-}
-
-/// A value moving toward its target.
-#[derive(Clone, Copy, Debug)]
-struct Spring {
-    value: f32,
-    velocity: f32,
-    target: f32,
-}
-
-impl Spring {
-    fn at(value: f32) -> Self {
-        Self {
-            value,
-            velocity: 0.,
-            target: value,
-        }
-    }
-
-    fn step(&mut self, seconds: f32, stiffness: f32, damping: f32) {
-        let acceleration = -stiffness * (self.value - self.target) - damping * self.velocity;
-        self.velocity += acceleration * seconds;
-        self.value += self.velocity * seconds;
-    }
-
-    fn is_at_rest(&self) -> bool {
-        (self.value - self.target).abs() < 0.0005 && self.velocity.abs() < 0.005
-    }
-
-    fn settle(&mut self) {
-        self.value = self.target;
-        self.velocity = 0.;
-    }
 }
 
 /// Where everything goes in this frame, in window pixels.

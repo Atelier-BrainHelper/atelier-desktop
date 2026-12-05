@@ -110,6 +110,7 @@ mod link_editor;
 mod material;
 mod mentions;
 mod menu;
+mod motion;
 mod navigation_gestures;
 mod notice;
 mod notification_card;
@@ -118,6 +119,7 @@ mod page_cover;
 mod page_menu;
 mod page_palette;
 mod pane;
+mod panel_motion;
 mod property_menu;
 mod read_only_banner;
 mod row_selection;
@@ -462,8 +464,17 @@ pub struct Editor {
     pane: pane::Pane,
     /// The pane not in place while the side panel is open: the panel's,
     /// or the page's while the panel's is in place (see `side_panel`).
-    /// `None` when the panel is closed.
+    /// It stays a moment after the panel closes, while it slides out or
+    /// grows into the page (see `parked_role`). `None` otherwise.
     parked_pane: Option<pane::Pane>,
+    /// What the parked pane is: the open panel, a panel sliding out, or
+    /// the page a panel is growing over.
+    parked_role: side_panel::ParkedRole,
+    /// How the side panel moves (see `panel_motion`).
+    panel_motion: panel_motion::PanelMotion,
+    /// The width of the page's area at the last frame: the page a panel
+    /// grows over keeps its layout while it is covered.
+    page_area_width: Rc<Cell<Pixels>>,
     /// Whether `pane` is the side panel's right now.
     panel_in_place: bool,
     /// Whether the side panel has the keyboard (it was pressed last).
@@ -741,6 +752,9 @@ impl Editor {
             focus_handle: cx.focus_handle(),
             pane: pane::Pane::new(start_page, caret),
             parked_pane: None,
+            parked_role: side_panel::ParkedRole::Panel,
+            panel_motion: panel_motion::PanelMotion::new(),
+            page_area_width: Rc::default(),
             panel_in_place: false,
             panel_has_focus: false,
             card_lifts: HashMap::new(),
@@ -2135,19 +2149,39 @@ impl Editor {
         let page_id = document_id;
         self.pane.shown_page = page_id;
         self.workspace.open_page(page_id);
+        self.forget_window_hover_state();
         self.slash_menu = None;
         self.mention_menu = None;
         self.pane.is_selecting = false;
         self.pane.table_scroll_x.clear();
         self.pane.selected_rows.clear();
         self.pane.last_clicked_row = None;
-        self.hovered_row_box = None;
-        self.card_lifts.clear();
-        self.row_range_preview.clear();
         self.pane.row_drag = None;
         self.pane.card_drag = None;
         let title_end = self.page().title().len();
         self.set_caret(Caret::new(0, title_end), cx);
+    }
+
+    /// The pointer's marks on the page left (the row box under it, the
+    /// lifted cards, a Shift range's preview): the window has one pointer,
+    /// and they belonged to the page it was over.
+    fn forget_window_hover_state(&mut self) {
+        self.hovered_row_box = None;
+        self.card_lifts.clear();
+        self.row_range_preview.clear();
+    }
+
+    /// ⌘O: `page`, now the history's current document, is already in
+    /// place with its caret and scroll (the side panel's pane became the
+    /// page's). Does what showing a document does around it: saving, the
+    /// sidebar, the notice.
+    fn show_page_kept_in_place(&mut self, page: DocumentId) {
+        self.pending_timing = Some(("page opened", Instant::now()));
+        self.notice = None;
+        self.save_now();
+        self.expanded_in_sidebar
+            .extend(self.workspace.ancestors(page));
+        self.forget_window_hover_state();
     }
 
     /// `/page`: creates an empty sub-page at `block_index` of the open page
@@ -2775,7 +2809,7 @@ impl Editor {
             .w_full()
             .flex()
             .flex_col()
-            .children(self.render_page_cover(cx))
+            .children(self.render_page_cover(window, cx))
             .child(content)
             .into_any_element()
     }
@@ -2990,7 +3024,7 @@ impl Editor {
             // Room for the block handles, left of the page's column, inside
             // the list (which clips at its edges): half of the window is
             // often narrower than the column.
-            .when(self.panel_in_place, |row| {
+            .when(self.draws_the_panel(), |row| {
                 row.px(px(theme::PANEL_PAGE_INSET))
             })
             // A press in the margin, beside the text column, starts a
@@ -4221,6 +4255,10 @@ impl Render for Editor {
         self.frame_number += 1;
         self.refresh_icon_picker();
         self.sidebar_row_bounds.borrow_mut().clear();
+        // First: the side panel's pane may leave once its motion ends.
+        if self.advance_panel_motion(Instant::now()) {
+            window.request_animation_frame();
+        }
         self.keep_panel_valid(cx);
         // The page is drawn with its pane in place; the side panel then
         // draws itself with its own (see `side_panel`).
@@ -4593,6 +4631,9 @@ impl Render for Editor {
                             .flex_1()
                             .min_h_0()
                             .relative()
+                            // After ⌘O, the page's content appears while
+                            // the side panel grows into the page.
+                            .opacity(self.panel_motion.page_content_opacity())
                             .on_scroll(cx.listener(Self::scroll_table_sideways))
                             .child(
                                 list(
@@ -4611,6 +4652,17 @@ impl Render for Editor {
                     )
                     .children(self.render_database_drop_outline(cx))
                     .children(side_panel)
+                    .child({
+                        // Measures the page's area, for the page a side
+                        // panel grows over (see `side_panel`).
+                        let page_area_width = self.page_area_width.clone();
+                        canvas(
+                            move |bounds, _, _| page_area_width.set(bounds.size.width),
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_full()
+                    })
             }));
         // The floating menus belong to the pane with the keyboard.
         self.put_in_place(self.panel_has_focus);
