@@ -90,6 +90,16 @@ impl Editor {
             .collect()
     }
 
+    /// Keeps `row`, just added under `owner`'s view, after the rows its
+    /// view block shows, so it doesn't land out of sight (see
+    /// [`Editor::kept_new_rows`]). Nothing to do in full page, where
+    /// every row shows.
+    pub(super) fn keep_new_row_in_view_block(&mut self, owner: ViewsOwner, row: DocumentId) {
+        if let ViewsOwner::Block { .. } = owner {
+            self.pane.kept_new_rows.entry(owner).or_default().push(row);
+        }
+    }
+
     /// Puts a view block at `block_index` of the open page, showing data
     /// from `source` (chosen in the palette after `/` "Database – Inline",
     /// ADR 0023), and puts the cursor in the text block right below it
@@ -419,11 +429,12 @@ impl Editor {
                         // The gallery's own controls take presses.
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(self.render_view_tabs(owner, cx))
-                        .child(self.render_inline_gallery(owner, cx))
+                        .child(self.render_inline_gallery(block_index, owner, cx))
+                        // The cards just added aren't hidden by the limit.
                         .children(self.render_view_block_load_more(
                             block_index,
                             owner,
-                            rows.len(),
+                            rows.len() - self.kept_new_rows(owner).len(),
                             cx,
                         )),
                 )

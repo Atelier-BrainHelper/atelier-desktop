@@ -380,7 +380,8 @@ impl Editor {
 
     /// The rows whose cards a gallery shows: the first ones of its shown
     /// view, as many as "Load more" allows in full page, or as its row
-    /// limit allows in a view block.
+    /// limit allows in a view block; then, in a view block, the rows just
+    /// added (see [`Editor::kept_new_rows`]).
     pub(super) fn gallery_card_rows(&self, owner: ViewsOwner) -> Vec<DocumentId> {
         let database_id = owner.database();
         let mut rows = self.shown_rows(owner);
@@ -389,7 +390,12 @@ impl Editor {
         } else {
             self.inline_row_limit(owner)
         };
-        rows.truncate(limit);
+        // `shown_rows` puts the kept rows last.
+        let kept_count = self.kept_new_rows(owner).len();
+        let listed_count = rows.len() - kept_count;
+        if listed_count > limit {
+            rows.drain(limit..listed_count);
+        }
         rows
     }
 
@@ -659,9 +665,11 @@ impl Editor {
     }
 
     /// A gallery inside a page: the cards of the first rows its shown view
-    /// shows (its row limit), then "+ New page", in one grid.
+    /// shows (its row limit), then, after "…" when cards are hidden in
+    /// between, the cards just added, then "+ New page", in one grid.
     pub(super) fn render_inline_gallery(
         &self,
+        block_index: usize,
         owner: ViewsOwner,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -673,7 +681,9 @@ impl Editor {
         let shown_properties: Vec<&Property> = database.source().shown_properties(view).collect();
         let card_rows = self.gallery_card_rows(owner);
         let shows_covers = self.gallery_shows_covers(&card_rows);
-        let cards: Vec<AnyElement> = card_rows
+        let kept_count = self.kept_new_rows(owner).len();
+        let hides_cards = card_rows.len() < self.shown_rows(owner).len();
+        let mut cards: Vec<AnyElement> = card_rows
             .iter()
             .enumerate()
             .map(|(index, &row)| {
@@ -689,6 +699,12 @@ impl Editor {
                 .into_any_element()
             })
             .collect();
+        if kept_count > 0 && hides_cards {
+            let gap = hidden_cards_gap(cx)
+                .debug_selector(move || format!("view-block-gap-{block_index}"))
+                .into_any_element();
+            cards.insert(card_rows.len() - kept_count, gap);
+        }
         let new_card = self.render_new_gallery_card(owner, cx);
         // In a page, the gallery is as wide as the page's text.
         div()
@@ -754,6 +770,20 @@ pub(super) fn load_more_button(
         .hover(|style| style.bg(theme::palette(cx).hover))
         .child(ui_icon("icons/arrow-down.svg", 14.).text_color(theme::palette(cx).text_muted))
         .child(format!("Load {count} more"))
+}
+
+/// "…" before the cards just added at the end of a gallery or a board
+/// column in a view block, when cards are hidden in between: the new
+/// cards were added at the end.
+pub(super) fn hidden_cards_gap(cx: &gpui::App) -> Div {
+    div()
+        .min_h(px(32.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(14.))
+        .text_color(theme::palette(cx).text_muted)
+        .child("…")
 }
 
 /// The "+ New page" card ending a gallery or a board column. The caller
@@ -1223,5 +1253,51 @@ mod tests {
         assert!(is_drawn("inline-database-1", cx));
         assert!(is_drawn("gallery-card-0", cx));
         assert!(is_drawn("gallery-new-card", cx));
+    }
+
+    #[gpui::test]
+    fn a_card_added_in_a_gallery_view_block_shows_after_a_gap(cx: &mut TestAppContext) {
+        let mut workspace = Workspace::new();
+        let notes = workspace.create_page("Notes");
+        let (books, block) = workspace
+            .create_database_view(
+                notes,
+                1,
+                atelier_core::ViewSource::New {
+                    title: "Books".into(),
+                },
+            )
+            .unwrap();
+        let owner = ViewsOwner::Block {
+            page: notes,
+            block,
+            database: books,
+        };
+        for number in 0..30 {
+            workspace
+                .add_database_row(books, format!("Book {number}"))
+                .unwrap();
+        }
+        let view = workspace.views(owner).unwrap()[0].id;
+        workspace
+            .edit_views(owner, |views| {
+                views.set_view_layout(view, ViewLayout::Gallery)?;
+                views.set_row_limit(view, atelier_core::RowLimit::Ten)
+            })
+            .unwrap();
+        let (_, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        cx.simulate_resize(gpui::size(px(1200.), px(8000.)));
+        click("new-row-button", cx);
+        // The 10 cards shown, "…" for the 20 hidden, then the new one.
+        assert!(is_drawn("view-block-gap-1", cx));
+        assert!(is_drawn("gallery-card-10", cx));
+        assert!(!is_drawn("gallery-card-11", cx));
+        // "Load more" counts the hidden cards, not the new one.
+        click("view-block-load-more-1", cx);
+        assert!(
+            is_drawn("gallery-card-20", cx),
+            "20 cards, then the new one"
+        );
+        assert!(!is_drawn("gallery-card-21", cx));
     }
 }

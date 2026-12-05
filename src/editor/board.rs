@@ -20,8 +20,8 @@
 //! [`BOARD_CARDS_PER_LOAD`] cards, then "Load more" adds as many again.
 
 use atelier_core::{
-    BoardColumn, CalendarDate, EditKind, Property, PropertyType, SelectOptionId, ViewLayout,
-    ViewsOwner,
+    BoardColumn, CalendarDate, DocumentId, EditKind, Property, PropertyType, SelectOptionId,
+    ViewLayout, ViewsOwner,
 };
 use gpui::{
     AnyElement, Context, CursorStyle, MouseButton, MouseDownEvent, Pixels, canvas, div, prelude::*,
@@ -30,7 +30,7 @@ use gpui::{
 
 use super::Editor;
 use super::card_drag::card_drop_line;
-use super::gallery::{CardRole, load_more_button, new_page_card};
+use super::gallery::{CardRole, hidden_cards_gap, load_more_button, new_page_card};
 use super::table::{find_option, option_pill};
 use crate::theme;
 
@@ -173,6 +173,7 @@ impl Editor {
             return;
         };
         self.give_new_row_its_filter_values(owner, row);
+        self.keep_new_row_in_view_block(owner, row);
         let result = match option.and_then(|option| kind.option_value(option)) {
             Some(value) => self.workspace.set_property_value(row, group_by, value),
             None => self.workspace.clear_property_value(row, group_by),
@@ -203,6 +204,7 @@ impl Editor {
         };
         let shown_properties: Vec<&Property> = database.source().shown_properties(view).collect();
         let drop_target = self.card_drop_target(owner);
+        let kept_rows = self.kept_new_rows(owner);
         let column_elements: Vec<AnyElement> = columns
             .iter()
             .enumerate()
@@ -223,11 +225,28 @@ impl Editor {
                 };
                 // The cards, with the line showing where a dragged card
                 // would land above one of them.
+                // The first cards up to the column's limit; then, after
+                // "…" when cards are hidden in between, those just added
+                // in a view block.
+                let (listed_rows, kept_in_column): (Vec<DocumentId>, Vec<DocumentId>) =
+                    column.rows.iter().partition(|row| !kept_rows.contains(row));
                 let column_limit = self.board_column_limit(owner, option);
-                let shown_count = column.rows.len().min(column_limit);
-                let loads_more = shown_count < column.rows.len();
+                let shown_count = listed_rows.len().min(column_limit);
+                let loads_more = shown_count < listed_rows.len();
+                let shows_gap = loads_more && !kept_in_column.is_empty();
+                let drawn_rows = listed_rows[..shown_count]
+                    .iter()
+                    .chain(&kept_in_column)
+                    .copied();
                 let mut cards: Vec<AnyElement> = Vec::new();
-                for (card_index, &row) in column.rows.iter().take(shown_count).enumerate() {
+                for (card_index, row) in drawn_rows.enumerate() {
+                    if shows_gap && card_index == shown_count {
+                        cards.push(
+                            hidden_cards_gap(cx)
+                                .debug_selector(move || format!("board-gap-{column_index}"))
+                                .into_any_element(),
+                        );
+                    }
                     let lands_above = drop_target.is_some_and(|target| {
                         target.column == column_index && target.before == Some(row)
                     });
@@ -281,7 +300,7 @@ impl Editor {
                     cards.push(card_drop_line(cx));
                 }
                 if loads_more {
-                    let hidden_count = column.rows.len() - shown_count;
+                    let hidden_count = listed_rows.len() - shown_count;
                     cards.push(
                         load_more_button(
                             ("board-load-more", column_index),
@@ -743,5 +762,54 @@ mod tests {
             !is_drawn("board-card-0-20", cx),
             "10 more, as the view says"
         );
+    }
+
+    #[gpui::test]
+    fn a_card_added_in_a_board_view_block_shows_after_a_gap(cx: &mut TestAppContext) {
+        let mut workspace = Workspace::new();
+        let notes = workspace.create_page("Notes");
+        let (tasks, block) = workspace
+            .create_database_view(
+                notes,
+                1,
+                atelier_core::ViewSource::New {
+                    title: "Tasks".into(),
+                },
+            )
+            .unwrap();
+        let owner = ViewsOwner::Block {
+            page: notes,
+            block,
+            database: tasks,
+        };
+        workspace
+            .add_property(tasks, "Status", PropertyType::status_with_default_options())
+            .unwrap();
+        for number in 0..30 {
+            workspace
+                .add_database_row(tasks, format!("Task {number}"))
+                .unwrap();
+        }
+        let view = workspace.views(owner).unwrap()[0].id;
+        workspace
+            .edit_views(owner, |views| {
+                views.set_view_layout(view, ViewLayout::Board { group_by: None })?;
+                views.set_row_limit(view, atelier_core::RowLimit::Ten)
+            })
+            .unwrap();
+        let (_, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        cx.simulate_resize(gpui::size(px(1200.), px(8000.)));
+        click("board-new-card-0", cx);
+        // The 10 cards shown, "…" for the 20 hidden, then the new one.
+        assert!(is_drawn("board-gap-0", cx));
+        assert!(is_drawn("board-card-0-10", cx));
+        assert!(!is_drawn("board-card-0-11", cx));
+        // "Load more" counts the hidden cards, not the new one.
+        click("board-load-more-0", cx);
+        assert!(
+            is_drawn("board-card-0-20", cx),
+            "20 cards, then the new one"
+        );
+        assert!(!is_drawn("board-card-0-21", cx));
     }
 }

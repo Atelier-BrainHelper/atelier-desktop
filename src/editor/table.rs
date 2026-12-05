@@ -281,14 +281,7 @@ impl Editor {
             return;
         };
         self.give_new_row_its_filter_values(owner, row_id);
-        // Under a view block, it would land past the rows shown.
-        if let ViewsOwner::Block { .. } = owner {
-            self.pane
-                .kept_new_rows
-                .entry(owner)
-                .or_default()
-                .push(row_id);
-        }
+        self.keep_new_row_in_view_block(owner, row_id);
         let title = self
             .workspace
             .database(database_id)
@@ -306,6 +299,7 @@ impl Editor {
         self.start_undo_step(EditKind::Other);
         if let Ok(row_id) = self.workspace.add_database_row(database_id, "") {
             self.give_new_row_its_filter_values(owner, row_id);
+            self.keep_new_row_in_view_block(owner, row_id);
             self.open_row(row_id, cx);
         }
     }
