@@ -5,10 +5,12 @@
 //!   also chooses the property its columns follow), "Property visibility"
 //!   (which columns this view shows), "Filter" (see `view_filters`),
 //!   "Sort" (see `view_sorts`), then "Conditional Colour", which doesn't
-//!   work yet.
-//! - **Data source**: "Data Source" (not yet), "Edit properties" (the list
-//!   of properties; one opens its property menu), then "Lock Database"
-//!   (not yet).
+//!   work yet. A view block's view also has "Rows shown" (10, 25, 50 or
+//!   100 at a time, ADR 0051).
+//! - **Data source**: "Data Source" (a view block's only: it changes the
+//!   database the block shows, see `page_palette`), "Edit properties" (the
+//!   list of properties; one opens its property menu), then "Lock
+//!   Database" (not yet).
 //!
 //! The "+" right of the view tabs opens the same menu on another page,
 //! [`ViewMenuPage::NewView`]: a name field (blank, the view takes its
@@ -27,12 +29,13 @@
 //! step. The name is saved when the menu closes (Enter, Escape, a click
 //! outside), like the property menu's.
 
-use atelier_core::{EditKind, PropertyId, PropertyType, ViewId, ViewLayout, ViewsOwner};
+use atelier_core::{EditKind, PropertyId, PropertyType, RowLimit, ViewId, ViewLayout, ViewsOwner};
 use gpui::{AnyElement, Context, Pixels, Point, div, prelude::*, px, svg};
 
 use super::Editor;
 use super::icon_picker::IconTarget;
 use super::menu::{self, Shortcut};
+use super::page_palette::PalettePurpose;
 use super::table::{property_icon_of, view_icon};
 use super::text_field::TextField;
 use crate::theme;
@@ -84,6 +87,8 @@ pub(super) enum ViewMenuPage {
     /// A board's select and status properties, one of which makes its
     /// columns.
     GroupBy,
+    /// How many rows a view block shows at a time (ADR 0051).
+    RowLimit,
     /// A view to add: its name, then the layouts, one of which adds it.
     /// Opened by "+", right of the tabs, under which it is drawn.
     NewView,
@@ -475,6 +480,28 @@ impl Editor {
         self.show_view_menu_page(ViewMenuPage::Main, cx);
     }
 
+    /// Chooses how many rows the view shows at a time in a view block, as
+    /// one undo step, then goes back to the menu's first page.
+    fn set_view_row_limit(&mut self, row_limit: RowLimit, cx: &mut Context<Self>) {
+        let Some(menu) = &self.view_menu else {
+            return;
+        };
+        let (owner, view_id) = (menu.owner, menu.view);
+        let current = self.owner_view(owner, view_id).map(|view| view.row_limit);
+        if current != Some(row_limit) {
+            self.start_undo_step(EditKind::Other);
+            if let Err(error) = self
+                .workspace
+                .edit_views(owner, |views| views.set_row_limit(view_id, row_limit))
+            {
+                self.show_notice(error.to_string());
+            }
+        }
+        // Choosing a number shows that many rows, even the one already set.
+        self.forget_loaded_rows(owner);
+        self.show_view_menu_page(ViewMenuPage::Main, cx);
+    }
+
     /// "Edit properties": closes the view menu and opens the property's
     /// menu in its place.
     fn edit_property_from_view_menu(&mut self, property: PropertyId, cx: &mut Context<Self>) {
@@ -538,6 +565,21 @@ impl Editor {
                         editor.show_view_menu_page(ViewMenuPage::GroupBy, cx)
                     }));
                     self.with_menu_hover(line, hover_key(6), cx)
+                });
+                // In a page, a view shows its rows a few at a time.
+                let row_limit_line = matches!(owner, ViewsOwner::Block { .. }).then(|| {
+                    let line = menu::button(
+                        "view-row-limit",
+                        "icons/list.svg",
+                        format!("Rows shown: {}", view.row_limit.rows()),
+                        Shortcut::Submenu,
+                        cx,
+                    )
+                    .debug_selector(|| "view-row-limit".to_string())
+                    .on_click(cx.listener(|editor, _, _, cx| {
+                        editor.show_view_menu_page(ViewMenuPage::RowLimit, cx)
+                    }));
+                    self.with_menu_hover(line, hover_key(8), cx)
                 });
                 let property_visibility = menu::button(
                     "view-property-visibility",
@@ -616,6 +658,47 @@ impl Editor {
                         .debug_selector(|| "delete-view-disabled".to_string())
                         .into_any_element()
                 };
+                // A view block can show another database; a database's
+                // own views always show it.
+                let data_source = match owner {
+                    ViewsOwner::Block {
+                        page,
+                        block,
+                        database,
+                    } => {
+                        let button = menu::button(
+                            "view-data-source",
+                            "icons/database.svg",
+                            "Data Source",
+                            Shortcut::Submenu,
+                            cx,
+                        )
+                        .debug_selector(|| "view-data-source".to_string())
+                        .on_click(cx.listener(
+                            move |editor, _, window, cx| {
+                                editor.close_view_menu(cx);
+                                editor.open_page_palette(
+                                    PalettePurpose::ChangeSource {
+                                        page,
+                                        block,
+                                        database,
+                                    },
+                                    Some(window.mouse_position()),
+                                    cx,
+                                );
+                            },
+                        ));
+                        self.with_menu_hover(button, hover_key(7), cx)
+                            .into_any_element()
+                    }
+                    ViewsOwner::Database(_) => menu::disabled_button(
+                        "icons/database.svg",
+                        "Data Source",
+                        Shortcut::Submenu,
+                        cx,
+                    )
+                    .into_any_element(),
+                };
                 panel
                     .child(menu::name_header(icon_square, name_field))
                     .child(menu::title("View settings", cx))
@@ -623,6 +706,7 @@ impl Editor {
                         menu::group()
                             .child(self.with_menu_hover(layout_type, hover_key(0), cx))
                             .children(group_by_line)
+                            .children(row_limit_line)
                             .child(self.with_menu_hover(property_visibility, hover_key(1), cx))
                             .child(self.with_menu_hover(filter, hover_key(5), cx))
                             .child(self.with_menu_hover(sort, hover_key(4), cx))
@@ -635,16 +719,11 @@ impl Editor {
                     )
                     .child(menu::separator(cx))
                     .child(menu::title("Data source", cx))
-                    .child(
-                        menu::group()
-                            .child(menu::disabled_button(
-                                "icons/database.svg",
-                                "Data Source",
-                                Shortcut::Submenu,
-                                cx,
-                            ))
-                            .child(self.with_menu_hover(edit_properties, hover_key(2), cx)),
-                    )
+                    .child(menu::group().child(data_source).child(self.with_menu_hover(
+                        edit_properties,
+                        hover_key(2),
+                        cx,
+                    )))
                     .child(menu::separator(cx))
                     .child(
                         menu::group()
@@ -683,6 +762,32 @@ impl Editor {
                     .child(menu::group().p(px(4.)).child(name_field))
                     .child(menu::separator(cx))
                     .child(menu::group().children(layouts))
+            }
+            ViewMenuPage::RowLimit => {
+                let back_line = self.view_menu_back_line("Rows shown", cx);
+                let lines = RowLimit::ALL.iter().enumerate().map(|(index, &row_limit)| {
+                    let tick = if row_limit == view.row_limit {
+                        Shortcut::Hint("✓")
+                    } else {
+                        Shortcut::None
+                    };
+                    let rows = row_limit.rows();
+                    let line =
+                        menu::button(
+                            ("view-row-limit-choice", index),
+                            "icons/list.svg",
+                            format!("{rows} rows"),
+                            tick,
+                            cx,
+                        )
+                        .debug_selector(move || format!("view-row-limit-{rows}"))
+                        .on_click(cx.listener(move |editor, _, _, cx| {
+                            editor.set_view_row_limit(row_limit, cx)
+                        }));
+                    self.with_menu_hover(line, hover_key(20 + index), cx)
+                        .into_any_element()
+                });
+                panel.child(back_line).child(menu::group().children(lines))
             }
             ViewMenuPage::LayoutType => {
                 let back_line = self.view_menu_back_line("Layout type", cx);
@@ -850,8 +955,9 @@ impl Editor {
         Some(menu::fade_in("view-menu-fade", panel).into_any_element())
     }
 
-    /// The menu of a right click on a view's tab: "Delete view", faded for
-    /// the database's last view.
+    /// The menu of a right click on a view's tab: for a view block, "Push
+    /// to data source" and "Change source"; then "Delete view", faded for
+    /// the last view.
     pub(super) fn render_view_tab_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let ViewTabMenu {
             owner,
@@ -893,6 +999,40 @@ impl Editor {
             self.with_menu_hover(button, ("view-tab-menu", 1), cx)
                 .into_any_element()
         });
+        // A view block can show another database.
+        let change_source = match owner {
+            ViewsOwner::Block {
+                page,
+                block,
+                database,
+            } => {
+                let button = menu::button(
+                    "view-tab-change-source",
+                    "icons/database.svg",
+                    "Change source",
+                    Shortcut::None,
+                    cx,
+                )
+                .debug_selector(|| "view-tab-change-source".to_string())
+                .on_click(cx.listener(move |editor, _, _, cx| {
+                    editor.close_view_tab_menu(cx);
+                    editor.open_page_palette(
+                        PalettePurpose::ChangeSource {
+                            page,
+                            block,
+                            database,
+                        },
+                        Some(position),
+                        cx,
+                    );
+                }));
+                Some(
+                    self.with_menu_hover(button, ("view-tab-menu", 2), cx)
+                        .into_any_element(),
+                )
+            }
+            ViewsOwner::Database(_) => None,
+        };
         let panel = menu::panel("view-tab-menu", cx)
             .debug_selector(|| "view-tab-menu".to_string())
             .child(self.popover_layers(cx))
@@ -900,7 +1040,9 @@ impl Editor {
                 editor.close_view_tab_menu(cx);
             }))
             .child(menu::title("View", cx))
-            .children(push_view.map(|push_view| menu::group().child(push_view)))
+            .when(push_view.is_some() || change_source.is_some(), |panel| {
+                panel.child(menu::group().children(push_view).children(change_source))
+            })
             .children(push_view_separator(owner, cx))
             .child(menu::group().child(delete_view));
         Some(

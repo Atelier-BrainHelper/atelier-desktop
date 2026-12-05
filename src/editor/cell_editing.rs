@@ -19,7 +19,7 @@ use std::ops::Range;
 
 use atelier_core::{
     CalendarDate, DocumentId, EditKind, OptionColor, Property, PropertyId, PropertyType,
-    PropertyValue, SelectOptionId,
+    PropertyValue, SelectOptionId, ViewsOwner,
 };
 use gpui::{AnyElement, ClipboardItem, Context, CursorStyle, Div, Window, div, prelude::*, px};
 
@@ -308,8 +308,30 @@ impl Editor {
         let choices = self.option_choices();
         match choices.get(highlighted).or(choices.first()) {
             Some(choice) => self.pick_choice(choice.clone(), cx),
-            None => self.finish_cell_edit(cx),
+            None => {
+                let next_row_owner = self.owner_adding_after_edited_title();
+                self.finish_cell_edit(cx);
+                // Typing rows one after another under a view block.
+                if let Some(owner) = next_row_owner {
+                    self.add_table_row_in_place(owner, cx);
+                }
+            }
         }
+    }
+
+    /// The view block whose new row's title is being typed: Enter there
+    /// adds another row. `None` for any other cell.
+    fn owner_adding_after_edited_title(&self) -> Option<ViewsOwner> {
+        let cell_editor = self.cell_editor.as_ref()?;
+        let (_, definition) = self.row_property(cell_editor.row, cell_editor.property)?;
+        if definition.kind != PropertyType::Title {
+            return None;
+        }
+        self.pane
+            .kept_new_rows
+            .iter()
+            .find(|(_, rows)| rows.contains(&cell_editor.row))
+            .map(|(&owner, _)| owner)
     }
 
     /// Escape in a field: saves it and closes it.

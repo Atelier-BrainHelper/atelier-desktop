@@ -9,13 +9,13 @@
 //! step toward two panes, the page and a side panel, each with its own
 //! `Pane`.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
 use atelier_core::{Caret, DocumentId, PageCover, PageIcon, SelectOptionId, TextStyle, ViewsOwner};
-use gpui::{Bounds, ListAlignment, ListState, Pixels, px};
+use gpui::{Bounds, ListAlignment, ListOffset, ListState, Pixels, px};
 
 use super::block_drag::BlockDrag;
 use super::block_selection::{BlockSelection, Marquee, PendingMarquee};
@@ -90,6 +90,21 @@ pub(super) struct Pane {
     /// start of each frame: the menus' paper reads it while the list lays
     /// out its blocks, when the list itself can't be read.
     pub(super) page_viewport: Bounds<Pixels>,
+    /// Where the block list is scrolled to, read at the start of each
+    /// frame, for the same reason.
+    pub(super) page_scroll_top: ListOffset,
+    /// How many times "Load more" was clicked under each view block of
+    /// the page (see `inline_database`): each click shows its view's
+    /// "Rows shown" again.
+    pub(super) inline_row_loads: HashMap<ViewsOwner, usize>,
+    /// The rows added with "+ New page" under each view block since the
+    /// page opened: the block keeps showing them after its rows, even
+    /// past its "Rows shown" (see `inline_database`).
+    pub(super) kept_new_rows: HashMap<ViewsOwner, Vec<DocumentId>>,
+    /// Where each view block and its table's rows started on screen at
+    /// the last frame: a block draws only its rows near the screen (see
+    /// `inline_database`).
+    pub(super) view_block_tops: Rc<RefCell<HashMap<ViewsOwner, ViewBlockTops>>>,
     /// Where to show the page from once its list holds its items: the
     /// place a step of the history was left at (ADR 0049).
     pub(super) pending_scroll_place: Option<ScrollPlace>,
@@ -150,6 +165,14 @@ pub(super) struct Pane {
     pub(super) reveal_caret_in_frame: bool,
 }
 
+/// Where a view block and its table's rows started on screen, drawn at
+/// the last frame. Their difference is where the rows start in the block.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct ViewBlockTops {
+    pub(super) block_top: Option<Pixels>,
+    pub(super) rows_top: Option<Pixels>,
+}
+
 impl Pane {
     /// A pane showing `shown_page`, the caret at `caret`, nothing selected
     /// or moving.
@@ -178,6 +201,10 @@ impl Pane {
             cover_image_bounds: Rc::default(),
             cover_frame_bounds: Rc::default(),
             page_viewport: Bounds::default(),
+            page_scroll_top: ListOffset::default(),
+            inline_row_loads: HashMap::new(),
+            kept_new_rows: HashMap::new(),
+            view_block_tops: Rc::default(),
             pending_scroll_place: None,
             selected_blocks: 0..0,
             table_scroll_x: HashMap::new(),

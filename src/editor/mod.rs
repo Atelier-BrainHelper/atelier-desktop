@@ -123,8 +123,10 @@ mod panel_motion;
 mod panel_resize;
 mod property_menu;
 mod read_only_banner;
+mod row_menu;
 mod row_selection;
 mod scroll_anchor;
+mod scroll_axis;
 mod settings;
 mod shortcuts_screen;
 mod side_panel;
@@ -190,6 +192,7 @@ use link_editor::LinkEditor;
 use mentions::MentionMenu;
 use page_menu::PageMenu;
 use page_palette::PagePalette;
+use row_menu::{CopiedRows, RowMenu};
 use settings::SettingsPanel;
 use sidebar_drag::{SidebarDrag, SidebarRowsBounds};
 use sidebar_folds::SidebarFolds;
@@ -482,6 +485,8 @@ pub struct Editor {
     panel_width: Option<Pixels>,
     /// The side panel's edge being dragged (see `panel_resize`).
     panel_resize: Option<panel_resize::PanelResize>,
+    /// The axis of the scroll gesture under way (see `scroll_axis`).
+    scroll_axis: scroll_axis::ScrollAxisLock,
     /// The side panel's cover clearing up after a resize.
     panel_cover_unveil: Option<panel_resize::CoverUnveil>,
     /// Whether `pane` is the side panel's right now.
@@ -612,6 +617,10 @@ pub struct Editor {
     /// The page menu (right-click on a page in the sidebar, or its "…"
     /// button), when open.
     page_menu: Option<PageMenu>,
+    /// The row menu, while open (see `row_menu`).
+    row_menu: Option<RowMenu>,
+    /// The rows last copied with the row menu, to paste them back.
+    copied_rows: Option<CopiedRows>,
     /// The page palette (search, "Move to"), while it is open.
     page_palette: Option<PagePalette>,
     /// The field of the workspace's name, while it is being renamed.
@@ -767,6 +776,7 @@ impl Editor {
             panel_width: None,
             panel_resize: None,
             panel_cover_unveil: None,
+            scroll_axis: scroll_axis::ScrollAxisLock::default(),
             panel_in_place: false,
             panel_has_focus: false,
             card_lifts: HashMap::new(),
@@ -820,6 +830,8 @@ impl Editor {
             shown_views: HashMap::new(),
             shift_held: false,
             page_menu: None,
+            row_menu: None,
+            copied_rows: None,
             page_palette: None,
             workspace_name_field: None,
             text_menu_popup: None,
@@ -1437,7 +1449,10 @@ impl Editor {
         if self.is_read_only() {
             return;
         }
-        if self.trash_page_of_open_menu(cx) || self.trash_sidebar_page(cx) {
+        if self.trash_page_of_open_menu(cx)
+            || self.trash_sidebar_page(cx)
+            || self.delete_rows_from_keys(cx)
+        {
             return;
         }
         self.close_block_menu(cx);
@@ -1490,7 +1505,10 @@ impl Editor {
         if self.is_read_only() {
             return;
         }
-        if self.trash_page_of_open_menu(cx) || self.trash_sidebar_page(cx) {
+        if self.trash_page_of_open_menu(cx)
+            || self.trash_sidebar_page(cx)
+            || self.delete_rows_from_keys(cx)
+        {
             return;
         }
         self.close_block_menu(cx);
@@ -1676,6 +1694,7 @@ impl Editor {
         // Escape undoes one thing at a time: a menu, then the selected
         // blocks or text; with nothing left, it selects the cursor's block.
         if self.page_menu.take().is_some()
+            || self.row_menu.take().is_some()
             || self.slash_menu.take().is_some()
             || self.mention_menu.take().is_some()
             || self.pane.block_selection.take().is_some()
@@ -1693,7 +1712,10 @@ impl Editor {
             return self.field_copy(cx);
         }
         self.close_block_menu(cx);
-        if self.copy_sidebar_page(cx) || self.copy_selected_blocks(cx) {
+        if self.copy_sidebar_page(cx)
+            || self.copy_selected_rows(cx)
+            || self.copy_selected_blocks(cx)
+        {
             return;
         }
         let selected_range = self.selected_range();
@@ -1739,7 +1761,7 @@ impl Editor {
     /// block (after the selected blocks, when some are).
     pub(super) fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
         self.close_block_menu(cx);
-        if self.paste_sidebar_page(cx) {
+        if self.paste_sidebar_page(cx) || self.paste_rows_after_selected(cx) {
             return;
         }
         let Some(clipboard) = cx.read_from_clipboard() else {
@@ -2166,6 +2188,10 @@ impl Editor {
         self.mention_menu = None;
         self.pane.is_selecting = false;
         self.pane.table_scroll_x.clear();
+        // View blocks start again from their "Rows shown", their new rows
+        // in their place.
+        self.pane.inline_row_loads.clear();
+        self.pane.kept_new_rows.clear();
         self.pane.selected_rows.clear();
         self.pane.last_clicked_row = None;
         self.pane.row_drag = None;
@@ -2386,6 +2412,8 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus_handle, cx);
+        // Back to the text: the keys no longer act on selected rows.
+        self.clear_row_selection(cx);
         if !self.page().blocks[block_index].kind.has_text() {
             return;
         }
@@ -2687,7 +2715,8 @@ impl Editor {
             return;
         };
         let owner = ViewsOwner::Database(database_id);
-        if self.shows_gallery(owner) || self.swipe_holds(event) {
+        if self.shows_gallery(owner) || self.swipe_holds(event) || self.scroll_axis.holds_sideways()
+        {
             return;
         }
         let sideways = event.delta.pixel_delta(px(20.)).x;
@@ -2984,7 +3013,7 @@ impl Editor {
                     self.render_gallery_load_more(ViewsOwner::Database(database), hidden_count, cx)
                 }
                 Some(&ListItem::Board { database, .. }) => {
-                    self.render_board(ViewsOwner::Database(database), None, cx)
+                    self.render_board(ViewsOwner::Database(database), cx)
                 }
                 Some(ListItem::Backlinks(_)) => self
                     .render_backlinks(cx)
@@ -4223,6 +4252,7 @@ impl Editor {
     pub(super) fn prepare_pane_for_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.forget_last_frame_bounds();
         self.pane.page_viewport = self.pane.block_list.viewport_bounds();
+        self.pane.page_scroll_top = self.pane.block_list.logical_scroll_top();
         self.sync_block_list();
         self.prepare_caret_reveal();
         self.advance_block_flash(window);
@@ -4366,7 +4396,13 @@ impl Render for Editor {
                 "Editor"
             })
             .track_focus(&self.focus_handle)
-            .on_scroll(cx.listener(Self::follow_swipe))
+            .child(self.render_scroll_axis_watcher(cx))
+            .on_scroll(cx.listener(|editor, event, window, cx| {
+                // The root hears an event last: everything inside has
+                // scrolled by then.
+                editor.after_scroll();
+                editor.follow_swipe(event, window, cx);
+            }))
             .on_mouse_down(
                 MouseButton::Navigate(NavigationDirection::Back),
                 cx.listener(|editor, _, window, cx| {
@@ -4467,7 +4503,7 @@ impl Render for Editor {
                     if !editor.has_focused_field() {
                         editor.close_block_menu(cx);
                     }
-                    if !editor.duplicate_sidebar_page(cx) {
+                    if !editor.duplicate_sidebar_page(cx) && !editor.duplicate_selected_rows(cx) {
                         editor.duplicate_blocks(cx);
                     }
                 },
@@ -4689,6 +4725,7 @@ impl Render for Editor {
             .children(self.render_marquee(cx))
             .children(self.render_block_menu(window, cx))
             .children(self.render_page_menu(cx))
+            .children(self.render_row_menu(cx))
             .children(self.render_card_menu(cx))
             .children(self.render_page_palette(window, cx))
             .children(self.render_text_menu(window, cx))
