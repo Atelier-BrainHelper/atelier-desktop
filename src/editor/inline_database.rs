@@ -1,13 +1,16 @@
 //! A database shown inside a page (`BlockKind::DatabaseView`, ADR 0023): its
-//! title (a link opening it in full page), then its view tabs, its header,
-//! its rows and "+ New page", as in its own page.
+//! name in large type, the size of a level 2 heading (a click opens it in
+//! full page), then its view tabs, its header, its rows and "+ New page",
+//! as in its own page.
 //!
 //! The whole table is drawn **inside the block's item** of the page's list:
 //! the list's items stay one per block, which block selection, block drag,
 //! toggles and the cursor rely on. Its rows are therefore all drawn, not
-//! only the visible ones, so a page shows at most [`INLINE_ROW_LIMIT`] of
-//! them; past that, a line opens the database in full page, where long
-//! tables scroll smoothly.
+//! only the visible ones, so a block shows its rows a few at a time: as
+//! many as its view's row limit (25 unless chosen in the view's settings,
+//! ADR 0051), then as many more each time the page is scrolled down while
+//! the block's bottom is in view. Being in view isn't enough: a short
+//! block, whole on screen, would otherwise load every row at once.
 //!
 //! The views are the block's own (ADR 0023): copies, never synced with the
 //! database's, so a sort chosen here stays here. Every view function of the
@@ -16,17 +19,17 @@
 //! inline table on its own.
 
 use atelier_core::{
-    BlockKind, CalendarDate, DataSourceState, DocumentId, EditKind, PropertyType, ViewLayout,
-    ViewSource, ViewsOwner,
+    BlockKind, CalendarDate, DataSourceState, DocumentId, EditKind, PropertyType, RowLimit,
+    ViewLayout, ViewSource, ViewsOwner,
 };
-use gpui::{AnyElement, Context, CursorStyle, MouseButton, ScrollEvent, div, prelude::*, px};
+use gpui::{
+    AnyElement, Context, CursorStyle, MouseButton, ScrollEvent, canvas, div, prelude::*, px,
+};
 
-use super::Editor;
+use super::icon_picker::displayed_icon;
 use super::table::{self, ui_icon};
+use super::{Editor, displayed_title};
 use crate::theme;
-
-/// The most rows a database shows inside a page.
-pub(super) const INLINE_ROW_LIMIT: usize = 50;
 
 impl Editor {
     /// The rows a database's shown view shows, in its order; while a
@@ -189,8 +192,61 @@ impl Editor {
             .into_any_element()
     }
 
-    /// Under a database inside a page, past [`INLINE_ROW_LIMIT`] rows: how
-    /// many more there are, opening the database in full page. `None` when
+    /// How many rows a view block shows in this frame: its shown view's
+    /// row limit, once more for each time it loaded more.
+    pub(super) fn inline_row_limit(&self, owner: ViewsOwner) -> usize {
+        let step = self
+            .workspace
+            .database(owner.database())
+            .map_or(RowLimit::default(), |database| {
+                self.shown_view(owner, database).row_limit
+            })
+            .rows();
+        let steps = self
+            .pane
+            .inline_row_steps
+            .borrow()
+            .get(&owner)
+            .copied()
+            .unwrap_or(0);
+        step * (steps + 1)
+    }
+
+    /// Scrolling down loads the next rows of the view blocks whose "more
+    /// rows" line is in view, in either pane. Not for a sideways gesture.
+    pub(super) fn load_more_rows_on_scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+        let downwards = event.delta.pixel_delta(px(20.)).y < px(0.);
+        if !downwards {
+            return;
+        }
+        let mut loaded = false;
+        for pane in std::iter::once(&self.pane).chain(self.parked_pane.as_ref()) {
+            let viewport = pane.page_viewport;
+            // A trackpad sends several events between two frames: a line
+            // loads one step, then is forgotten until it is drawn again.
+            pane.inline_more_lines
+                .borrow_mut()
+                .retain(|owner, line_bounds| {
+                    let in_view = line_bounds.top() < viewport.bottom()
+                        && line_bounds.bottom() > viewport.top();
+                    if in_view {
+                        *pane
+                            .inline_row_steps
+                            .borrow_mut()
+                            .entry(*owner)
+                            .or_insert(0) += 1;
+                        loaded = true;
+                    }
+                    !in_view
+                });
+        }
+        if loaded {
+            cx.notify();
+        }
+    }
+
+    /// Under a view block with rows left to show: how many, noting where
+    /// it is drawn (see [`Editor::load_more_rows_on_scroll`]). `None` when
     /// every row is shown.
     fn render_more_rows_line(
         &self,
@@ -199,12 +255,12 @@ impl Editor {
         row_count: usize,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let database_id = owner.database();
-        let hidden_row_count = row_count.saturating_sub(INLINE_ROW_LIMIT);
+        let hidden_row_count = row_count.saturating_sub(self.inline_row_limit(owner));
+        let more_lines = self.pane.inline_more_lines.clone();
         (hidden_row_count > 0).then(|| {
             div()
-                .id(("inline-database-more", block_index))
                 .debug_selector(move || format!("inline-database-more-{block_index}"))
+                .relative()
                 .h(px(32.))
                 .flex()
                 .items_center()
@@ -212,21 +268,72 @@ impl Editor {
                 .px(px(8.))
                 .text_size(px(14.))
                 .text_color(theme::palette(cx).text_muted)
-                .cursor(CursorStyle::PointingHand)
-                .hover(|style| style.bg(theme::palette(cx).hover))
                 .child(ui_icon("icons/table.svg", 16.).text_color(theme::palette(cx).text_muted))
-                .child(format!(
-                    "{hidden_row_count} more rows: open the database to see them all"
-                ))
-                .on_click(cx.listener(move |editor, _, _, cx| {
-                    editor.open_document(database_id, cx);
-                }))
+                .child(match hidden_row_count {
+                    1 => "1 more row".to_string(),
+                    count => format!("{count} more rows"),
+                })
+                .child(
+                    canvas(
+                        move |line_bounds, _, _| {
+                            more_lines.borrow_mut().insert(owner, line_bounds);
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .size_full(),
+                )
                 .into_any_element()
         })
     }
 
     /// A database block: its title, a link opening it in full page, then
     /// its table or its gallery.
+    /// The database's icon and name above a view block, the size of a
+    /// level 2 heading: it says what the views show, and a click opens the
+    /// database in full page.
+    fn render_view_block_title(
+        &self,
+        block_index: usize,
+        database_id: DocumentId,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let info = self.workspace.info(database_id);
+        let name = displayed_title(info.map_or("", |info| info.title.as_str())).to_string();
+        let metrics = theme::metrics(BlockKind::Heading2);
+        div()
+            .pt(metrics.space_above)
+            .pb(px(4.))
+            .flex()
+            .child(
+                div()
+                    .id(("view-block-title", block_index))
+                    .debug_selector(move || format!("view-block-title-{block_index}"))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(4.))
+                    .ml(px(-4.))
+                    .rounded(px(theme::HOVER_ROW_RADIUS))
+                    .text_size(metrics.font_size)
+                    .line_height(metrics.line_height)
+                    .font_weight(metrics.weight)
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(|title| title.bg(theme::palette(cx).hover))
+                    .child(displayed_icon(info))
+                    .child(name)
+                    .on_click(cx.listener(move |editor, _, window, cx| {
+                        // The end of a selection rectangle isn't a click.
+                        if editor.pane.press_became_marquee {
+                            return;
+                        }
+                        window.focus(&editor.focus_handle, cx);
+                        editor.open_document(database_id, cx);
+                    })),
+            )
+            .into_any_element()
+    }
+
     pub(super) fn render_inline_database(
         &self,
         block_index: usize,
@@ -243,7 +350,7 @@ impl Editor {
                 return self.render_missing_data_source(block_index, None, cx);
             }
         }
-        let title = self.render_page_block(block_index, database_id, cx);
+        let title = self.render_view_block_title(block_index, database_id, cx);
         if self.workspace.database(database_id).is_none() {
             // Not loaded yet (the next frame loads it): the title alone.
             return title;
@@ -251,6 +358,7 @@ impl Editor {
         let rows = self.shown_rows(owner);
         if self.shows_gallery(owner) {
             return div()
+                .id(("view-block", block_index))
                 .flex()
                 .flex_col()
                 .child(title)
@@ -268,12 +376,15 @@ impl Editor {
         // Under the tabs: the board's columns, or the table's header, rows
         // and "+ New page".
         let body: Vec<AnyElement> = if self.shows_board(owner) {
-            vec![self.render_board(owner, Some(INLINE_ROW_LIMIT), cx)]
+            let mut board_parts =
+                vec![self.render_board(owner, Some(self.inline_row_limit(owner)), cx)];
+            board_parts.extend(self.render_more_rows_line(block_index, owner, rows.len(), cx));
+            board_parts
         } else {
             let mut table_parts = vec![self.render_table_header(owner, cx)];
             table_parts.extend(
                 rows.iter()
-                    .take(INLINE_ROW_LIMIT)
+                    .take(self.inline_row_limit(owner))
                     .enumerate()
                     .map(|(index, &row)| self.render_table_row(owner, index, row, cx)),
             );
@@ -291,12 +402,22 @@ impl Editor {
             // table, as in full page.
             .flex()
             .flex_col()
-            .child(self.render_view_tabs(owner, cx))
             .children(body);
+        // Every view block draws the same buttons ("New", the settings…):
+        // its own id keeps one block's clicks apart from another's.
         div()
+            .id(("view-block", block_index))
             .flex()
             .flex_col()
             .child(title)
+            // The view tabs, the settings and "New" stay in place while the
+            // table under them scrolls sideways.
+            .child(
+                div()
+                    .debug_selector(move || format!("inline-database-tabs-{block_index}"))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(self.render_view_tabs(owner, cx)),
+            )
             .child(
                 div()
                     .id(("inline-table", block_index))
@@ -321,7 +442,7 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use atelier_core::{Caret, Workspace};
-    use gpui::{Modifiers, TestAppContext};
+    use gpui::{Modifiers, Pixels, TestAppContext, VisualTestContext};
 
     use super::*;
     use crate::editor::test_support::{click, is_drawn, open_editor_on};
@@ -541,16 +662,313 @@ mod tests {
     }
 
     #[gpui::test]
-    fn only_the_first_rows_are_shown_and_a_line_opens_the_rest(cx: &mut TestAppContext) {
-        let (workspace, notes, books) = notes_with_books(INLINE_ROW_LIMIT + 3);
+    fn a_view_block_shows_25_rows_then_25_more_when_scrolled_to_its_bottom(
+        cx: &mut TestAppContext,
+    ) {
+        let (workspace, notes, _) = notes_with_books(60);
         let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
-        cx.simulate_resize(gpui::size(px(1200.), px(20000.)));
+        cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+        cx.run_until_parked();
+        assert!(is_drawn("row-box-24", cx));
+        assert!(!is_drawn("row-box-25", cx));
+        assert!(is_drawn("inline-database-more-1", cx));
+
+        // Down to the block's bottom.
+        editor.update(cx, |editor, cx| {
+            editor.pane.block_list.scroll_to(gpui::ListOffset {
+                item_ix: 1,
+                offset_in_item: px(700.),
+            });
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(!is_drawn("row-box-25", cx), "in view, but not scrolled to");
+        cx.simulate_event(gpui::ScrollEvent {
+            position: gpui::point(px(600.), px(400.)),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-30.))),
+            touch_phase: gpui::TouchPhase::Moved,
+            ..gpui::ScrollEvent::default()
+        });
+        cx.run_until_parked();
+        assert!(is_drawn("row-box-49", cx));
+        assert!(!is_drawn("row-box-50", cx), "one step at a time");
+    }
+
+    /// "Notes" with two view blocks, one under the other: "Books" (block
+    /// 1) and "Films" (block 2), a row each.
+    fn notes_with_two_view_blocks() -> (Workspace, DocumentId, [ViewsOwner; 2]) {
+        let (mut workspace, notes, books) = notes_with_books(1);
+        let films = workspace
+            .create_database_view(
+                notes,
+                1,
+                atelier_core::ViewSource::New {
+                    title: "Films".into(),
+                },
+            )
+            .unwrap()
+            .0;
+        workspace.add_database_row(films, "Alien").unwrap();
+        let blocks = &workspace.page(notes).unwrap().blocks;
+        let owners = [(1, books), (2, films)].map(|(index, database)| ViewsOwner::Block {
+            page: notes,
+            block: blocks[index].id,
+            database,
+        });
+        (workspace, notes, owners)
+    }
+
+    /// Where `selector` is drawn in the second view block: it is drawn in
+    /// both blocks, at the same place in each one's tabs bar.
+    fn in_second_view_block(
+        selector: &'static str,
+        cx: &mut VisualTestContext,
+    ) -> gpui::Point<Pixels> {
+        cx.run_until_parked();
+        let first_bar = cx.debug_bounds("inline-database-tabs-1").unwrap();
+        let second_bar = cx.debug_bounds("inline-database-tabs-2").unwrap();
+        let button = cx.debug_bounds(selector).unwrap();
+        let in_first = button.top() < first_bar.bottom();
+        let shift = second_bar.top() - first_bar.top();
+        let center = button.center();
+        if in_first {
+            gpui::point(center.x, center.y + shift)
+        } else {
+            center
+        }
+    }
+
+    #[gpui::test]
+    fn the_second_view_block_opens_its_own_settings(cx: &mut TestAppContext) {
+        let (workspace, notes, [_, films]) = notes_with_two_view_blocks();
+        let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        cx.simulate_resize(gpui::size(px(1200.), px(2000.)));
+        let settings = in_second_view_block("view-settings", cx);
+        cx.simulate_click(settings, Modifiers::none());
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(
+                editor.view_menu.as_ref().map(|menu| menu.owner),
+                Some(films)
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn new_in_the_second_view_block_adds_a_row_to_its_database(cx: &mut TestAppContext) {
+        let (workspace, notes, [books, films]) = notes_with_two_view_blocks();
+        let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        cx.simulate_resize(gpui::size(px(1200.), px(2000.)));
+        let new_row = in_second_view_block("new-row-button", cx);
+        cx.simulate_click(new_row, Modifiers::none());
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, _| {
+            let row_count = |owner: ViewsOwner| {
+                editor
+                    .workspace
+                    .database(owner.database())
+                    .unwrap()
+                    .source()
+                    .rows()
+                    .len()
+            };
+            assert_eq!((row_count(books), row_count(films)), (1, 2));
+        });
+    }
+
+    #[gpui::test]
+    fn a_burst_of_scroll_events_loads_one_step(cx: &mut TestAppContext) {
+        // A trackpad sends several events between two frames: the "more
+        // rows" line, drawn once, loads one step, not one per event.
+        let (workspace, notes, _) = notes_with_books(200);
+        let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+        cx.run_until_parked();
+        editor.update(cx, |editor, cx| {
+            editor.pane.block_list.scroll_to(gpui::ListOffset {
+                item_ix: 1,
+                offset_in_item: px(700.),
+            });
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let owner = editor.read_with(cx, |editor, _| {
+            *editor
+                .pane
+                .inline_more_lines
+                .borrow()
+                .keys()
+                .next()
+                .unwrap()
+        });
+        editor.update(cx, |editor, cx| {
+            for _ in 0..5 {
+                editor.load_more_rows_on_scroll(
+                    &gpui::ScrollEvent {
+                        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-10.))),
+                        touch_phase: gpui::TouchPhase::Moved,
+                        ..gpui::ScrollEvent::default()
+                    },
+                    cx,
+                );
+            }
+        });
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.inline_row_limit(owner), 50);
+        });
+    }
+
+    #[gpui::test]
+    fn scrolling_down_keeps_loading_rows_step_after_step(cx: &mut TestAppContext) {
+        let (workspace, notes, _) = notes_with_books(100);
+        let (_, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+        cx.run_until_parked();
+        // Scrolls down the way a trackpad does, over the table, until the
+        // block's last row shows (or long after it should have).
+        for _ in 0..400 {
+            if is_drawn("row-box-99", cx) {
+                break;
+            }
+            cx.simulate_event(gpui::ScrollEvent {
+                position: gpui::point(px(600.), px(400.)),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-40.))),
+                touch_phase: gpui::TouchPhase::Moved,
+                ..gpui::ScrollEvent::default()
+            });
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+        }
+        assert!(is_drawn("row-box-99", cx), "every step loaded");
+        assert!(!is_drawn("inline-database-more-1", cx));
+    }
+
+    #[gpui::test]
+    fn rows_shown_can_be_changed_again_and_again(cx: &mut TestAppContext) {
+        let (workspace, notes, books) = notes_with_books(120);
+        let block = workspace.page(notes).unwrap().blocks[1].id;
+        let owner = ViewsOwner::Block {
+            page: notes,
+            block,
+            database: books,
+        };
+        let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        cx.simulate_resize(gpui::size(px(1200.), px(6000.)));
+        cx.run_until_parked();
+        for (choice, last_row, first_hidden) in [
+            ("view-row-limit-10", "row-box-9", "row-box-10"),
+            ("view-row-limit-50", "row-box-49", "row-box-50"),
+            ("view-row-limit-100", "row-box-99", "row-box-100"),
+            ("view-row-limit-25", "row-box-24", "row-box-25"),
+        ] {
+            editor.update(cx, |editor, cx| editor.toggle_view_menu(owner, cx));
+            cx.run_until_parked();
+            click("view-row-limit", cx);
+            click(choice, cx);
+            editor.update(cx, |editor, cx| editor.close_view_menu(cx));
+            cx.run_until_parked();
+            assert!(is_drawn(last_row, cx), "{choice}");
+            assert!(!is_drawn(first_hidden, cx), "{choice}");
+        }
+    }
+
+    #[gpui::test]
+    fn rows_shown_is_chosen_in_the_view_settings_and_undone(cx: &mut TestAppContext) {
+        let (workspace, notes, books) = notes_with_books(1);
+        let block = workspace.page(notes).unwrap().blocks[1].id;
+        let owner = ViewsOwner::Block {
+            page: notes,
+            block,
+            database: books,
+        };
+        let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        editor.update(cx, |editor, cx| editor.toggle_view_menu(owner, cx));
+        cx.run_until_parked();
+        click("view-row-limit", cx);
+        click("view-row-limit-10", cx);
+        let row_limit = |editor: &gpui::Entity<Editor>, cx: &mut gpui::VisualTestContext| {
+            editor.read_with(cx, |editor, _| {
+                editor.workspace.views(owner).unwrap()[0].row_limit
+            })
+        };
+        assert_eq!(row_limit(&editor, cx), RowLimit::Ten);
+        editor.update(cx, |editor, cx| editor.close_view_menu(cx));
+        cx.simulate_keystrokes("secondary-z");
+        cx.run_until_parked();
+        assert_eq!(row_limit(&editor, cx), RowLimit::TwentyFive);
+    }
+
+    #[gpui::test]
+    fn a_database_in_full_page_has_no_rows_shown_setting(cx: &mut TestAppContext) {
+        let (workspace, _, books) = notes_with_books(1);
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        editor.update(cx, |editor, cx| {
+            editor.toggle_view_menu(ViewsOwner::Database(books), cx)
+        });
+        cx.run_until_parked();
+        assert!(is_drawn("view-menu", cx));
+        assert!(!is_drawn("view-row-limit", cx));
+    }
+
+    #[gpui::test]
+    fn a_short_block_keeps_its_row_limit_until_the_page_is_scrolled_down(cx: &mut TestAppContext) {
+        // 10 rows at a time: the block's bottom is in view as soon as the
+        // page opens.
+        let (mut workspace, notes, books) = notes_with_books(30);
+        let block = workspace.page(notes).unwrap().blocks[1].id;
+        let owner = ViewsOwner::Block {
+            page: notes,
+            block,
+            database: books,
+        };
+        let view = workspace.views(owner).unwrap()[0].id;
+        workspace
+            .edit_views(owner, |views| views.set_row_limit(view, RowLimit::Ten))
+            .unwrap();
+        let (_, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        for _ in 0..3 {
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+        }
+        assert!(is_drawn("row-box-9", cx));
+        assert!(
+            !is_drawn("row-box-10", cx),
+            "no rows loaded without a scroll"
+        );
+
+        // Scrolling down with the bottom in view loads the next ones, one
+        // step at a time.
+        cx.simulate_event(gpui::ScrollEvent {
+            position: gpui::point(px(600.), px(400.)),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-30.))),
+            touch_phase: gpui::TouchPhase::Moved,
+            ..gpui::ScrollEvent::default()
+        });
+        for _ in 0..3 {
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+        }
+        assert!(is_drawn("row-box-19", cx));
+        assert!(!is_drawn("row-box-20", cx));
+    }
+
+    #[gpui::test]
+    fn the_view_row_limit_sets_how_many_rows_show(cx: &mut TestAppContext) {
+        let (mut workspace, notes, books) = notes_with_books(80);
+        let block = workspace.page(notes).unwrap().blocks[1].id;
+        let owner = ViewsOwner::Block {
+            page: notes,
+            block,
+            database: books,
+        };
+        let view = workspace.views(owner).unwrap()[0].id;
+        workspace
+            .edit_views(owner, |views| views.set_row_limit(view, RowLimit::Fifty))
+            .unwrap();
+        let (_, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        cx.run_until_parked();
         assert!(is_drawn("row-box-49", cx));
         assert!(!is_drawn("row-box-50", cx));
-        click("inline-database-more-1", cx);
-        editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.history.current_document(), books);
-        });
     }
 
     #[gpui::test]
@@ -703,14 +1121,154 @@ mod tests {
     }
 
     #[gpui::test]
+    fn change_source_shows_another_database_and_undo_brings_the_first_back(
+        cx: &mut TestAppContext,
+    ) {
+        let (mut workspace, notes, books) = notes_with_books(1);
+        let films = workspace.create_database("Films");
+        workspace.add_database_row(films, "Heat").unwrap();
+        let block = workspace.page(notes).unwrap().blocks[1].id;
+        let owner = ViewsOwner::Block {
+            page: notes,
+            block,
+            database: books,
+        };
+        let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        editor.update(cx, |editor, cx| {
+            let view = editor.workspace.views(owner).unwrap()[0].id;
+            editor.open_view_tab_menu(owner, view, gpui::point(px(200.), px(200.)), cx);
+        });
+        cx.run_until_parked();
+        click("view-tab-change-source", cx);
+        cx.run_until_parked();
+        // Books, already shown, isn't offered.
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(
+                editor.page_palette_choices(),
+                [super::super::page_palette::PaletteChoice::Page(films)]
+            );
+        });
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        // Then its views, and "New view": Enter takes its first view.
+        editor.read_with(cx, |editor, _| {
+            let film_view = editor.workspace.views(ViewsOwner::Database(films)).unwrap()[0].id;
+            assert_eq!(
+                editor.page_palette_choices(),
+                [
+                    super::super::page_palette::PaletteChoice::View(film_view),
+                    super::super::page_palette::PaletteChoice::NewView,
+                ]
+            );
+        });
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(
+                editor.page().blocks[1].kind,
+                BlockKind::DatabaseView { database: films }
+            );
+            assert_eq!(editor.page().blocks[1].views.len(), 1);
+        });
+        assert!(is_drawn("view-block-title-1", cx));
+
+        cx.simulate_keystrokes("secondary-z");
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(
+                editor.page().blocks[1].kind,
+                BlockKind::DatabaseView { database: books }
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn the_view_settings_change_a_view_block_source(cx: &mut TestAppContext) {
+        let (mut workspace, notes, books) = notes_with_books(1);
+        workspace.create_database("Films");
+        let block = workspace.page(notes).unwrap().blocks[1].id;
+        let owner = ViewsOwner::Block {
+            page: notes,
+            block,
+            database: books,
+        };
+        let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        editor.update(cx, |editor, cx| editor.toggle_view_menu(owner, cx));
+        cx.run_until_parked();
+        click("view-data-source", cx);
+        cx.run_until_parked();
+        assert!(!is_drawn("view-menu", cx));
+        editor.read_with(cx, |editor, _| {
+            let purpose = editor.page_palette.as_ref().map(|palette| palette.purpose);
+            assert_eq!(
+                purpose,
+                Some(super::super::page_palette::PalettePurpose::ChangeSource {
+                    page: notes,
+                    block,
+                    database: books,
+                })
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn the_view_tabs_stay_while_the_table_scrolls_sideways(cx: &mut TestAppContext) {
+        let (mut workspace, notes, books) = notes_with_books(1);
+        for column in 0..12 {
+            workspace
+                .add_property(books, format!("Column {column}"), PropertyType::Text)
+                .unwrap();
+        }
+        let block = workspace.page(notes).unwrap().blocks[1].id;
+        let owner = ViewsOwner::Block {
+            page: notes,
+            block,
+            database: books,
+        };
+        let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        cx.run_until_parked();
+        let tabs_before = cx.debug_bounds("inline-database-tabs-1").unwrap();
+        let table_before = cx.debug_bounds("inline-database-1").unwrap();
+        editor.update(cx, |editor, cx| {
+            editor.pane.table_scroll_x.insert(owner, px(100.));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            cx.debug_bounds("inline-database-tabs-1").unwrap(),
+            tabs_before
+        );
+        assert_eq!(
+            cx.debug_bounds("inline-database-1").unwrap().left(),
+            table_before.left() - px(100.)
+        );
+    }
+
+    #[gpui::test]
+    fn a_view_block_shows_its_database_name_as_a_level_2_heading(cx: &mut TestAppContext) {
+        let (workspace, notes, _) = notes_with_books(1);
+        let (_, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        cx.run_until_parked();
+        let title = cx
+            .debug_bounds("view-block-title-1")
+            .expect("the name is drawn");
+        assert_eq!(
+            title.size.height,
+            theme::metrics(BlockKind::Heading2).line_height
+        );
+        // Above the views.
+        let views = cx.debug_bounds("inline-database-1").unwrap();
+        assert!(title.bottom() <= views.top());
+        assert!(!is_drawn("page-link-title-1", cx), "no small link any more");
+    }
+
+    #[gpui::test]
     fn a_click_on_the_title_opens_the_database(cx: &mut TestAppContext) {
         let (workspace, notes, books) = notes_with_books(1);
         let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
         cx.run_until_parked();
-        let title = cx.debug_bounds("inline-database-1").unwrap();
-        // The title line sits above the table.
-        let title_point = gpui::point(title.left() + px(60.), title.top() - px(20.));
-        cx.simulate_click(title_point, Modifiers::none());
+        let title = cx.debug_bounds("view-block-title-1").unwrap();
+        cx.simulate_click(title.center(), Modifiers::none());
         cx.run_until_parked();
         editor.read_with(cx, |editor, _| {
             assert_eq!(editor.history.current_document(), books);

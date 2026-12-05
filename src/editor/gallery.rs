@@ -17,7 +17,7 @@
 //! only the lines on screen are drawn, however many rows the database has.
 //! The gallery shows its first [`GALLERY_CARDS_PER_LOAD`] cards, then "Load
 //! more" adds as many again. Inside a page (see `inline_database`), the
-//! grid is drawn in the database's block, at most `INLINE_ROW_LIMIT` cards.
+//! grid is drawn in the database's block, as many cards as its row limit allows.
 
 use std::sync::Arc;
 
@@ -31,7 +31,6 @@ use gpui::{
 };
 
 use super::decoded_images::ImageUse;
-use super::inline_database::INLINE_ROW_LIMIT;
 use super::material::{PaperCorners, paper_edge, paper_grain};
 use super::table::{CellPlace, checkbox, find_option, option_pill, ui_icon};
 use super::{Editor, ListItem, displayed_title};
@@ -372,15 +371,15 @@ impl Editor {
     }
 
     /// The rows whose cards a gallery shows: the first ones of its shown
-    /// view, as many as "Load more" allows in full page, at most
-    /// `INLINE_ROW_LIMIT` inside a page.
+    /// view, as many as "Load more" allows in full page, or as its row
+    /// limit allows in a view block.
     fn gallery_card_rows(&self, owner: ViewsOwner) -> Vec<DocumentId> {
         let database_id = owner.database();
         let mut rows = self.shown_rows(owner);
         let limit = if self.page().id == database_id {
             self.gallery_card_limit(owner)
         } else {
-            INLINE_ROW_LIMIT
+            self.inline_row_limit(owner)
         };
         rows.truncate(limit);
         rows
@@ -651,8 +650,8 @@ impl Editor {
             .into_any_element()
     }
 
-    /// A gallery inside a page: the cards of the first `INLINE_ROW_LIMIT`
-    /// rows its shown view shows, then "+ New page", in one grid.
+    /// A gallery inside a page: the cards of the first rows its shown view
+    /// shows (its row limit), then "+ New page", in one grid.
     pub(super) fn render_inline_gallery(
         &self,
         owner: ViewsOwner,

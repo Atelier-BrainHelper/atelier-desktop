@@ -9,7 +9,7 @@
 //! step toward two panes, the page and a side panel, each with its own
 //! `Pane`.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
@@ -90,6 +90,14 @@ pub(super) struct Pane {
     /// start of each frame: the menus' paper reads it while the list lays
     /// out its blocks, when the list itself can't be read.
     pub(super) page_viewport: Bounds<Pixels>,
+    /// How many times each view block of the page loaded more rows (see
+    /// `inline_database`): it shows one more step of its view's row limit
+    /// each time.
+    pub(super) inline_row_steps: Rc<RefCell<HashMap<ViewsOwner, usize>>>,
+    /// Where the "more rows" line under each view block was drawn at the
+    /// last frame, for the blocks whose line was on screen: scrolling down
+    /// while it is in view loads the next rows.
+    pub(super) inline_more_lines: Rc<RefCell<HashMap<ViewsOwner, Bounds<Pixels>>>>,
     /// Where to show the page from once its list holds its items: the
     /// place a step of the history was left at (ADR 0049).
     pub(super) pending_scroll_place: Option<ScrollPlace>,
@@ -178,6 +186,8 @@ impl Pane {
             cover_image_bounds: Rc::default(),
             cover_frame_bounds: Rc::default(),
             page_viewport: Bounds::default(),
+            inline_row_steps: Rc::default(),
+            inline_more_lines: Rc::default(),
             pending_scroll_place: None,
             selected_blocks: 0..0,
             table_scroll_x: HashMap::new(),

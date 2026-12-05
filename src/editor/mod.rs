@@ -4223,6 +4223,8 @@ impl Editor {
     pub(super) fn prepare_pane_for_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.forget_last_frame_bounds();
         self.pane.page_viewport = self.pane.block_list.viewport_bounds();
+        // Drawn again in this frame, where they are on screen.
+        self.pane.inline_more_lines.borrow_mut().clear();
         self.sync_block_list();
         self.prepare_caret_reveal();
         self.advance_block_flash(window);
@@ -4366,7 +4368,12 @@ impl Render for Editor {
                 "Editor"
             })
             .track_focus(&self.focus_handle)
-            .on_scroll(cx.listener(Self::follow_swipe))
+            .on_scroll(cx.listener(|editor, event, window, cx| {
+                // The root hears an event last: everything inside has
+                // scrolled by then.
+                editor.load_more_rows_on_scroll(event, cx);
+                editor.follow_swipe(event, window, cx);
+            }))
             .on_mouse_down(
                 MouseButton::Navigate(NavigationDirection::Back),
                 cx.listener(|editor, _, window, cx| {
