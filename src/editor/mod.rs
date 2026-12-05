@@ -125,6 +125,7 @@ mod property_menu;
 mod read_only_banner;
 mod row_selection;
 mod scroll_anchor;
+mod scroll_axis;
 mod settings;
 mod shortcuts_screen;
 mod side_panel;
@@ -482,6 +483,8 @@ pub struct Editor {
     panel_width: Option<Pixels>,
     /// The side panel's edge being dragged (see `panel_resize`).
     panel_resize: Option<panel_resize::PanelResize>,
+    /// The axis of the scroll gesture under way (see `scroll_axis`).
+    scroll_axis: scroll_axis::ScrollAxisLock,
     /// The side panel's cover clearing up after a resize.
     panel_cover_unveil: Option<panel_resize::CoverUnveil>,
     /// Whether `pane` is the side panel's right now.
@@ -767,6 +770,7 @@ impl Editor {
             panel_width: None,
             panel_resize: None,
             panel_cover_unveil: None,
+            scroll_axis: scroll_axis::ScrollAxisLock::default(),
             panel_in_place: false,
             panel_has_focus: false,
             card_lifts: HashMap::new(),
@@ -2687,7 +2691,8 @@ impl Editor {
             return;
         };
         let owner = ViewsOwner::Database(database_id);
-        if self.shows_gallery(owner) || self.swipe_holds(event) {
+        if self.shows_gallery(owner) || self.swipe_holds(event) || self.scroll_axis.holds_sideways()
+        {
             return;
         }
         let sideways = event.delta.pixel_delta(px(20.)).x;
@@ -4368,9 +4373,11 @@ impl Render for Editor {
                 "Editor"
             })
             .track_focus(&self.focus_handle)
+            .child(self.render_scroll_axis_watcher(cx))
             .on_scroll(cx.listener(|editor, event, window, cx| {
                 // The root hears an event last: everything inside has
                 // scrolled by then.
+                editor.after_scroll();
                 editor.load_more_rows_on_scroll(event, cx);
                 editor.follow_swipe(event, window, cx);
             }))
