@@ -23,6 +23,7 @@ use super::{
     BLOCK_LIST_OVERDRAW, BlockLayouts, ListItem, block_flash, card_drag, caret_motion,
     column_resize, material, page_cover, row_selection, whiteboard_view,
 };
+use crate::navigation::ScrollPlace;
 
 /// The state of the page on screen. See the module's doc.
 pub(super) struct Pane {
@@ -84,6 +85,9 @@ pub(super) struct Pane {
     /// start of each frame: the menus' paper reads it while the list lays
     /// out its blocks, when the list itself can't be read.
     pub(super) page_viewport: Bounds<Pixels>,
+    /// Where to show the page from once its list holds its items: the
+    /// place a step of the history was left at (ADR 0049).
+    pub(super) pending_scroll_place: Option<ScrollPlace>,
     /// The selected blocks with their children, computed once per frame and
     /// read while drawing the list (empty when no block is selected).
     pub(super) selected_blocks: Range<usize>,
@@ -167,6 +171,7 @@ impl Pane {
             cover_image_bounds: Rc::default(),
             cover_frame_bounds: Rc::default(),
             page_viewport: Bounds::default(),
+            pending_scroll_place: None,
             selected_blocks: 0..0,
             table_scroll_x: HashMap::new(),
             selected_rows: Vec::new(),

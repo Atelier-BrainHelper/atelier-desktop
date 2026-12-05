@@ -121,6 +121,7 @@ mod pane;
 mod property_menu;
 mod read_only_banner;
 mod row_selection;
+mod scroll_anchor;
 mod settings;
 mod shortcuts_screen;
 mod side_panel;
@@ -1942,7 +1943,8 @@ impl Editor {
         if !readable {
             return self.report_unreadable_page(document_id, cx);
         }
-        self.history.visit(document_id);
+        let place_left = self.scroll_place();
+        self.history.visit(document_id, place_left);
         self.show_current_document(cx);
     }
 
@@ -1956,7 +1958,8 @@ impl Editor {
             self.pane.whiteboard = None;
             self.forget_deleted_pages();
             let page = self.pane.shown_page;
-            self.history.visit(page);
+            // The whiteboard is gone: no place to come back to.
+            self.history.visit(page, None);
         }
         if self.workspace.page(self.pane.shown_page).is_some()
             || self.workspace.open_page(self.pane.shown_page).is_some()
@@ -1978,7 +1981,8 @@ impl Editor {
             .find(|&document| self.workspace.open_page(document).is_some());
         self.pane.shown_page = readable_page.unwrap_or_else(|| self.workspace.create_page(""));
         if !self.shows_whiteboard() {
-            self.history.visit(self.pane.shown_page);
+            // The page left can't be read: no place to come back to.
+            self.history.visit(self.pane.shown_page, None);
         }
         self.forget_deleted_pages();
         self.pane.block_selection = None;
@@ -1988,16 +1992,20 @@ impl Editor {
     fn go_back(&mut self, _: &GoBack, _: &mut Window, cx: &mut Context<Self>) {
         self.close_fields(cx);
         self.close_panel(cx);
-        if self.history.go_back().is_some() {
+        let place_left = self.scroll_place();
+        if let Some(step) = self.history.go_back(place_left) {
             self.show_current_document(cx);
+            self.pane.pending_scroll_place = step.place;
         }
     }
 
     fn go_forward(&mut self, _: &GoForward, _: &mut Window, cx: &mut Context<Self>) {
         self.close_fields(cx);
         self.close_panel(cx);
-        if self.history.go_forward().is_some() {
+        let place_left = self.scroll_place();
+        if let Some(step) = self.history.go_forward(place_left) {
             self.show_current_document(cx);
+            self.pane.pending_scroll_place = step.place;
         }
     }
 
@@ -2090,7 +2098,8 @@ impl Editor {
         }
         self.focus_pane(false, cx);
         if restored_caret.page != self.history.current_document() {
-            self.history.visit(restored_caret.page);
+            let place_left = self.scroll_place();
+            self.history.visit(restored_caret.page, place_left);
             self.show_current_document(cx);
         }
         self.forget_deleted_pages();
@@ -2578,6 +2587,9 @@ impl Editor {
             self.pane.listed_page = page_id;
             self.pane.block_list.reset(new_items.len());
             self.pane.listed_items = new_items;
+            if let Some(place) = self.pane.pending_scroll_place.take() {
+                self.restore_scroll_place(place);
+            }
             return;
         }
 

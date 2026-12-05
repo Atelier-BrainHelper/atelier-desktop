@@ -151,7 +151,8 @@ impl Editor {
             Some(destination) => destination,
             None => self.workspace.create_page(""),
         };
-        self.history.visit(destination);
+        // The open page was deleted: no place to come back to.
+        self.history.visit(destination, None);
         self.show_current_document(cx);
     }
 
