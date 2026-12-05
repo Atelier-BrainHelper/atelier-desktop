@@ -1449,7 +1449,10 @@ impl Editor {
         if self.is_read_only() {
             return;
         }
-        if self.trash_page_of_open_menu(cx) || self.trash_sidebar_page(cx) {
+        if self.trash_page_of_open_menu(cx)
+            || self.trash_sidebar_page(cx)
+            || self.delete_rows_from_keys(cx)
+        {
             return;
         }
         self.close_block_menu(cx);
@@ -1502,7 +1505,10 @@ impl Editor {
         if self.is_read_only() {
             return;
         }
-        if self.trash_page_of_open_menu(cx) || self.trash_sidebar_page(cx) {
+        if self.trash_page_of_open_menu(cx)
+            || self.trash_sidebar_page(cx)
+            || self.delete_rows_from_keys(cx)
+        {
             return;
         }
         self.close_block_menu(cx);
@@ -1706,7 +1712,10 @@ impl Editor {
             return self.field_copy(cx);
         }
         self.close_block_menu(cx);
-        if self.copy_sidebar_page(cx) || self.copy_selected_blocks(cx) {
+        if self.copy_sidebar_page(cx)
+            || self.copy_selected_rows(cx)
+            || self.copy_selected_blocks(cx)
+        {
             return;
         }
         let selected_range = self.selected_range();
@@ -1752,7 +1761,7 @@ impl Editor {
     /// block (after the selected blocks, when some are).
     pub(super) fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
         self.close_block_menu(cx);
-        if self.paste_sidebar_page(cx) {
+        if self.paste_sidebar_page(cx) || self.paste_rows_after_selected(cx) {
             return;
         }
         let Some(clipboard) = cx.read_from_clipboard() else {
@@ -2403,6 +2412,8 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus_handle, cx);
+        // Back to the text: the keys no longer act on selected rows.
+        self.clear_row_selection(cx);
         if !self.page().blocks[block_index].kind.has_text() {
             return;
         }
@@ -4492,7 +4503,7 @@ impl Render for Editor {
                     if !editor.has_focused_field() {
                         editor.close_block_menu(cx);
                     }
-                    if !editor.duplicate_sidebar_page(cx) {
+                    if !editor.duplicate_sidebar_page(cx) && !editor.duplicate_selected_rows(cx) {
                         editor.duplicate_blocks(cx);
                     }
                 },

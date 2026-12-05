@@ -91,10 +91,15 @@ impl Editor {
         true
     }
 
-    /// "Copy": puts the rows in the clipboard (see the module's doc).
-    fn copy_rows_to_clipboard(&mut self, menu: &RowMenu, cx: &mut Context<Self>) {
-        let titles: Vec<&str> = menu
-            .rows
+    /// "Copy" (and Cmd+C on selected rows): puts `rows` of `database` in
+    /// the clipboard (see the module's doc).
+    fn copy_rows_to_clipboard(
+        &mut self,
+        database: DocumentId,
+        rows: &[DocumentId],
+        cx: &mut Context<Self>,
+    ) {
+        let titles: Vec<&str> = rows
             .iter()
             .map(|&row| {
                 displayed_title(
@@ -106,21 +111,21 @@ impl Editor {
             .collect();
         cx.write_to_clipboard(ClipboardItem::new_string_with_metadata(
             titles.join("\n"),
-            copied_rows_metadata(&menu.rows),
+            copied_rows_metadata(rows),
         ));
         self.copied_rows = Some(CopiedRows {
-            database: menu.owner.database(),
-            rows: menu.rows.clone(),
+            database,
+            rows: rows.to_vec(),
         });
     }
 
-    /// The rows "Paste" would copy into `menu`'s database: those copied
-    /// from it, while the clipboard still holds them. `None` otherwise.
-    fn rows_to_paste(&self, menu: &RowMenu, cx: &gpui::App) -> Option<Vec<DocumentId>> {
+    /// The rows "Paste" would copy into `database`: those copied from it,
+    /// while the clipboard still holds them. `None` otherwise.
+    fn rows_to_paste(&self, database: DocumentId, cx: &gpui::App) -> Option<Vec<DocumentId>> {
         let copied = self
             .copied_rows
             .as_ref()
-            .filter(|copied| copied.database == menu.owner.database())?;
+            .filter(|copied| copied.database == database)?;
         let still_in_clipboard = cx.read_from_clipboard().is_some_and(|clipboard| {
             clipboard.metadata().map(String::as_str)
                 == Some(copied_rows_metadata(&copied.rows).as_str())
@@ -148,6 +153,68 @@ impl Editor {
         cx.notify();
     }
 
+    // --- Keyboard -----------------------------------------------------------
+
+    /// The selected rows, all of one database, with the view they were
+    /// selected in: what the keyboard's Copy, Paste, Duplicate and Delete
+    /// act on. `None` when no row is selected.
+    fn rows_for_keys(&self) -> Option<(ViewsOwner, Vec<DocumentId>)> {
+        let (owner, _) = self.pane.last_clicked_row?;
+        let rows = self.selected_rows_in(owner.database());
+        (!rows.is_empty()).then_some((owner, rows))
+    }
+
+    /// Cmd+C with rows selected: copies them. Returns `false` when no row
+    /// is selected.
+    pub(super) fn copy_selected_rows(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some((owner, rows)) = self.rows_for_keys() else {
+            return false;
+        };
+        self.copy_rows_to_clipboard(owner.database(), &rows, cx);
+        true
+    }
+
+    /// Cmd+V with rows selected and rows of their database copied: the
+    /// copies go after the last selected row. Returns `false` otherwise:
+    /// the page pastes the clipboard.
+    pub(super) fn paste_rows_after_selected(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some((owner, rows)) = self.rows_for_keys() else {
+            return false;
+        };
+        let Some(copied_rows) = self.rows_to_paste(owner.database(), cx) else {
+            return false;
+        };
+        let Some(&last_row) = rows.last() else {
+            return false;
+        };
+        self.copy_rows_after(owner, &copied_rows, last_row, cx);
+        true
+    }
+
+    /// Cmd+D with rows selected: copies them right after themselves.
+    /// Returns `false` when no row is selected.
+    pub(super) fn duplicate_selected_rows(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some((owner, rows)) = self.rows_for_keys() else {
+            return false;
+        };
+        let Some(&last_row) = rows.last() else {
+            return false;
+        };
+        self.copy_rows_after(owner, &rows, last_row, cx);
+        true
+    }
+
+    /// Delete or Backspace with rows selected (the row menu's rows are):
+    /// moves them to the Bin. Returns `false` when no row is selected.
+    pub(super) fn delete_rows_from_keys(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.rows_for_keys().is_none() {
+            return false;
+        }
+        self.close_row_menu(cx);
+        self.delete_selected_rows(cx);
+        true
+    }
+
     // --- Drawing ------------------------------------------------------------
 
     /// The row menu, when open, above everything else.
@@ -168,10 +235,10 @@ impl Editor {
         )
         .debug_selector(|| "row-menu-copy".to_string())
         .on_click(cx.listener(move |editor, _, _, cx| {
-            editor.copy_rows_to_clipboard(&copy_menu, cx);
+            editor.copy_rows_to_clipboard(copy_menu.owner.database(), &copy_menu.rows, cx);
             editor.close_row_menu(cx);
         }));
-        let paste = match self.rows_to_paste(&menu, cx) {
+        let paste = match self.rows_to_paste(menu.owner.database(), cx) {
             Some(copied_rows) => {
                 let (owner, after) = (menu.owner, menu.clicked_row);
                 let paste = menu::button(
@@ -465,6 +532,82 @@ mod tests {
         assert!(is_drawn("row-menu", cx));
         editor.read_with(cx, |editor, _| {
             assert_eq!(editor.selected_rows_in_order(), [emma]);
+        });
+    }
+
+    #[gpui::test]
+    fn cmd_c_then_cmd_v_on_selected_rows_pastes_copies_after_them(cx: &mut TestAppContext) {
+        let (workspace, books, _) = books();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        click("row-box-0", cx);
+        cx.simulate_keystrokes("secondary-c");
+        // Dune unselected, Sapiens selected.
+        click("row-box-0", cx);
+        click("row-box-2", cx);
+        cx.simulate_keystrokes("secondary-v");
+        cx.run_until_parked();
+        assert_eq!(
+            titles(&editor, books, cx),
+            ["Dune", "Emma", "Sapiens", "Dune (copy)"]
+        );
+    }
+
+    #[gpui::test]
+    fn cmd_d_duplicates_the_selected_rows(cx: &mut TestAppContext) {
+        let (workspace, books, _) = books();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        click("row-box-0", cx);
+        click("row-box-1", cx);
+        cx.simulate_keystrokes("secondary-d");
+        cx.run_until_parked();
+        assert_eq!(
+            titles(&editor, books, cx),
+            ["Dune", "Emma", "Dune (copy)", "Emma (copy)", "Sapiens"]
+        );
+    }
+
+    #[gpui::test]
+    fn delete_moves_the_selected_rows_to_the_bin_from_the_keyboard(cx: &mut TestAppContext) {
+        let (workspace, books, [_, emma, sapiens]) = books();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        click("row-box-0", cx);
+        cx.simulate_keystrokes("backspace");
+        cx.run_until_parked();
+        assert_eq!(order(&editor, books, cx), [emma, sapiens]);
+
+        // With the row menu open, as its "Delete" line says.
+        right_click("cell-0", cx);
+        cx.simulate_keystrokes("delete");
+        cx.run_until_parked();
+        assert_eq!(order(&editor, books, cx), [sapiens]);
+        assert!(!is_drawn("row-menu", cx));
+    }
+
+    #[gpui::test]
+    fn a_click_in_the_text_forgets_the_selected_rows(cx: &mut TestAppContext) {
+        let (workspace, notes, books) = notes_with_books();
+        let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        click("row-box-0", cx);
+        // Into the page's title, then Backspace: the text loses a letter,
+        // the rows stay.
+        let title = editor
+            .read_with(cx, |editor, _| editor.pane.block_list.bounds_for_item(0))
+            .expect("the title is drawn");
+        cx.simulate_click(title.center(), Modifiers::none());
+        cx.simulate_keystrokes("backspace");
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, _| {
+            assert!(editor.selected_rows_in_order().is_empty());
+            assert_eq!(
+                editor
+                    .workspace
+                    .database(books)
+                    .unwrap()
+                    .source()
+                    .rows()
+                    .len(),
+                2
+            );
         });
     }
 }
