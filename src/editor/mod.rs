@@ -1778,7 +1778,10 @@ impl Editor {
     /// block (after the selected blocks, when some are).
     pub(super) fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
         self.close_block_menu(cx);
-        if self.paste_sidebar_page(cx) || self.paste_rows_after_selected(cx) {
+        if self.paste_sidebar_page(cx)
+            || self.paste_rows_after_selected(cx)
+            || self.paste_rows_at_end_of_open_database(cx)
+        {
             return;
         }
         let Some(clipboard) = cx.read_from_clipboard() else {

@@ -13,6 +13,8 @@
 //!   notice names the properties it doesn't show. It is greyed out when
 //!   the clipboard holds no rows, or when this database is locked and the
 //!   rows come from another one.
+//!   Cmd+V with no row selected, on the page of a database, puts them at its
+//!   end.
 //! - "Duplicate" puts copies right after the rows.
 //! - "Delete" moves the rows to the Bin; it turns red under the mouse.
 //!
@@ -23,7 +25,7 @@
 //! databases under them. For the latter, as the sidebar's "Duplicate"
 //! does, the answer can also copy those databases empty (ADR 0023).
 
-use atelier_core::{DocumentId, EditKind, MANY_ROWS_TO_COPY, ViewsOwner};
+use atelier_core::{DatabaseError, DocumentId, EditKind, MANY_ROWS_TO_COPY, ViewsOwner};
 use gpui::{AnyElement, ClipboardItem, Context, Pixels, Point, prelude::*};
 
 use super::menu::{self, Shortcut};
@@ -63,8 +65,9 @@ pub(super) struct RowCopy {
     owner: ViewsOwner,
     /// The rows copied, in order.
     rows: Vec<DocumentId>,
-    /// The copies go right after this row.
-    after: DocumentId,
+    /// The copies go right after this row, or at the end of the database
+    /// when it is `None`.
+    after: Option<DocumentId>,
 }
 
 impl RowCopy {
@@ -186,7 +189,7 @@ impl Editor {
         &mut self,
         owner: ViewsOwner,
         rows: &[DocumentId],
-        after: DocumentId,
+        after: Option<DocumentId>,
         cx: &mut Context<Self>,
     ) {
         let copy = RowCopy {
@@ -228,10 +231,10 @@ impl Editor {
             // Matching the values to the properties of the target may leave
             // some out: the notice says which.
             let pasted = if with_inner_rows {
-                self.workspace.copy_rows_into(&rows, target, Some(after))
+                self.workspace.copy_rows_into(&rows, target, after)
             } else {
                 self.workspace
-                    .copy_rows_into_without_inner_rows(&rows, target, Some(after))
+                    .copy_rows_into_without_inner_rows(&rows, target, after)
             };
             pasted.map(|pasted| {
                 if let Some(notice) = unmatched_properties_notice(&pasted.unmatched_properties) {
@@ -239,10 +242,17 @@ impl Editor {
                 }
                 pasted.rows
             })
-        } else if with_inner_rows {
-            self.workspace.copy_rows(&rows, after)
         } else {
-            self.workspace.copy_rows_without_inner_rows(&rows, after)
+            // Inside one database, "the end" is after its last row.
+            let last_row = self
+                .workspace
+                .database(target)
+                .and_then(|database| database.source().rows().last().copied());
+            match after.or(last_row) {
+                None => Err(DatabaseError::NotADatabase(target)),
+                Some(after) if with_inner_rows => self.workspace.copy_rows(&rows, after),
+                Some(after) => self.workspace.copy_rows_without_inner_rows(&rows, after),
+            }
         };
         match copies {
             Ok(copies) => {
@@ -288,7 +298,31 @@ impl Editor {
         let Some(&last_row) = rows.last() else {
             return false;
         };
-        self.copy_rows_after(owner, &copied_rows, last_row, cx);
+        self.copy_rows_after(owner, &copied_rows, Some(last_row), cx);
+        true
+    }
+
+    /// Cmd+V with no row selected, on the page of a database, and rows
+    /// copied (from it or from another database) still in the clipboard:
+    /// the copies go at the end of the database. Returns `false` otherwise,
+    /// also when text or blocks are selected: the page pastes the
+    /// clipboard.
+    ///
+    /// Only the database of the open page is a target: a view block in a
+    /// page has no obvious one.
+    pub(super) fn paste_rows_at_end_of_open_database(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(database) = self.open_database_id() else {
+            return false;
+        };
+        if self.pane.block_selection.is_some()
+            || self.pane.selection_anchor != self.pane.caret.offset
+        {
+            return false;
+        }
+        let Some(copied_rows) = self.rows_to_paste(database, cx) else {
+            return false;
+        };
+        self.copy_rows_after(ViewsOwner::Database(database), &copied_rows, None, cx);
         true
     }
 
@@ -301,7 +335,7 @@ impl Editor {
         let Some(&last_row) = rows.last() else {
             return false;
         };
-        self.copy_rows_after(owner, &rows, last_row, cx);
+        self.copy_rows_after(owner, &rows, Some(last_row), cx);
         true
     }
 
@@ -352,7 +386,7 @@ impl Editor {
                 .debug_selector(|| "row-menu-paste".to_string())
                 .on_click(cx.listener(move |editor, _, _, cx| {
                     editor.close_row_menu(cx);
-                    editor.copy_rows_after(owner, &copied_rows, after, cx);
+                    editor.copy_rows_after(owner, &copied_rows, Some(after), cx);
                 }));
                 self.with_menu_hover(paste, ("row-menu", 1), cx)
                     .into_any_element()
@@ -378,7 +412,7 @@ impl Editor {
         .on_click(cx.listener(move |editor, _, _, cx| {
             editor.close_row_menu(cx);
             if let Some(&last_row) = duplicate_rows.last() {
-                editor.copy_rows_after(duplicate_owner, &duplicate_rows, last_row, cx);
+                editor.copy_rows_after(duplicate_owner, &duplicate_rows, Some(last_row), cx);
             }
         }));
         let delete = menu::destructive_button(
@@ -942,5 +976,59 @@ mod tests {
             unmatched_properties_notice(&["Author".to_string(), "Rating".to_string()]).as_deref(),
             Some("Not matched: Author, Rating (kept hidden in the pasted rows)")
         );
+    }
+
+    // --- Cmd+V with no row selected ------------------------------------
+
+    #[gpui::test]
+    fn cmd_v_with_no_row_selected_pastes_rows_at_the_end_of_the_open_database(
+        cx: &mut TestAppContext,
+    ) {
+        let (workspace, films, books, dune) = films_and_books();
+        let (editor, cx) = open_editor_on(cx, workspace, films, Caret::new(0, 0));
+        copy_from(&editor, books, &[dune], cx);
+        cx.simulate_keystrokes("secondary-v");
+        cx.run_until_parked();
+        assert_eq!(titles(&editor, films, cx), ["Alien", "Heat", "Dune"]);
+        cx.simulate_keystrokes("secondary-z");
+        cx.run_until_parked();
+        assert_eq!(titles(&editor, films, cx), ["Alien", "Heat"], "one undo");
+    }
+
+    #[gpui::test]
+    fn cmd_v_with_no_row_selected_pastes_copies_at_the_end_of_the_same_database(
+        cx: &mut TestAppContext,
+    ) {
+        let (workspace, books, [dune, ..]) = books();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        copy_from(&editor, books, &[dune], cx);
+        cx.simulate_keystrokes("secondary-v");
+        cx.run_until_parked();
+        assert_eq!(
+            titles(&editor, books, cx),
+            ["Dune", "Emma", "Sapiens", "Dune (copy)"]
+        );
+    }
+
+    #[gpui::test]
+    fn cmd_v_with_no_row_selected_pastes_nothing_into_a_locked_database(cx: &mut TestAppContext) {
+        let (mut workspace, films, books, dune) = films_and_books();
+        workspace.set_database_locked(films, true).unwrap();
+        let (editor, cx) = open_editor_on(cx, workspace, films, Caret::new(0, 0));
+        copy_from(&editor, books, &[dune], cx);
+        cx.simulate_keystrokes("secondary-v");
+        cx.run_until_parked();
+        assert_eq!(titles(&editor, films, cx), ["Alien", "Heat"]);
+    }
+
+    #[gpui::test]
+    fn cmd_v_on_a_page_that_is_not_a_database_pastes_no_rows(cx: &mut TestAppContext) {
+        let (workspace, notes, books) = notes_with_books();
+        let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        let rows = order(&editor, books, cx);
+        copy_from(&editor, books, &rows[..1], cx);
+        cx.simulate_keystrokes("secondary-v");
+        cx.run_until_parked();
+        assert_eq!(order(&editor, books, cx), rows, "no row was added");
     }
 }
