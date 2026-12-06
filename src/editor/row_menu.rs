@@ -7,10 +7,12 @@
 //!
 //! - "Copy" puts the rows in the clipboard: Atelier pastes them back as
 //!   copies, other apps get their titles, one per line.
-//! - "Paste" puts copies of the rows copied from the same database right
-//!   after the clicked row. It is greyed out when the clipboard holds
-//!   nothing of the kind (pasting into another database would have to
-//!   match its properties: not yet).
+//! - "Paste" puts copies of the rows copied, from this database or
+//!   another, right after the clicked row. Rows from another database have
+//!   their values matched to this one's properties (ADR 0053); the
+//!   notice names the properties it doesn't show. It is greyed out when
+//!   the clipboard holds no rows, or when this database is locked and the
+//!   rows come from another one.
 //! - "Duplicate" puts copies right after the rows.
 //! - "Delete" moves the rows to the Bin; it turns red under the mouse.
 //!
@@ -79,6 +81,19 @@ fn copied_rows_metadata(rows: &[DocumentId]) -> String {
     format!("{COPIED_ROWS_MARKER}{}", ids.join(","))
 }
 
+/// What the notice says after rows are pasted into a database that doesn't
+/// show some of their properties, `None` when it shows them all. The values
+/// are not lost: they stay in the pasted rows.
+fn unmatched_properties_notice(unmatched_properties: &[String]) -> Option<String> {
+    if unmatched_properties.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "Not matched: {} (kept hidden in the pasted rows)",
+        unmatched_properties.join(", ")
+    ))
+}
+
 impl Editor {
     /// Opens the row menu on `row`, clicked in `owner`'s view at
     /// `position`: selects the row first, unless it already is. Nothing
@@ -143,13 +158,19 @@ impl Editor {
         });
     }
 
-    /// The rows "Paste" would copy into `database`: those copied from it,
-    /// while the clipboard still holds them. `None` otherwise.
+    /// The rows "Paste" would copy into `database`: those copied, from it
+    /// or from another database, while the clipboard still holds them.
+    /// `None` otherwise, and when `database` is locked and the rows come
+    /// from another database (matching their values may create options).
     fn rows_to_paste(&self, database: DocumentId, cx: &gpui::App) -> Option<Vec<DocumentId>> {
-        let copied = self
-            .copied_rows
-            .as_ref()
-            .filter(|copied| copied.database == database)?;
+        let copied = self.copied_rows.as_ref()?;
+        let locked = self
+            .workspace
+            .database(database)
+            .is_some_and(|database| database.is_locked());
+        if copied.database != database && locked {
+            return None;
+        }
         let still_in_clipboard = cx.read_from_clipboard().is_some_and(|clipboard| {
             clipboard.metadata().map(String::as_str)
                 == Some(copied_rows_metadata(&copied.rows).as_str())
@@ -196,8 +217,29 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         let RowCopy { owner, rows, after } = copy;
+        let target = owner.database();
+        let from_another_database = rows
+            .first()
+            .and_then(|&row| self.workspace.info(row))
+            .and_then(|info| info.parent)
+            .is_some_and(|source| source != target);
         self.start_undo_step(EditKind::Other);
-        let copies = if with_inner_rows {
+        let copies = if from_another_database {
+            // Matching the values to the properties of the target may leave
+            // some out: the notice says which.
+            let pasted = if with_inner_rows {
+                self.workspace.copy_rows_into(&rows, target, Some(after))
+            } else {
+                self.workspace
+                    .copy_rows_into_without_inner_rows(&rows, target, Some(after))
+            };
+            pasted.map(|pasted| {
+                if let Some(notice) = unmatched_properties_notice(&pasted.unmatched_properties) {
+                    self.show_notice(notice);
+                }
+                pasted.rows
+            })
+        } else if with_inner_rows {
             self.workspace.copy_rows(&rows, after)
         } else {
             self.workspace.copy_rows_without_inner_rows(&rows, after)
@@ -775,6 +817,130 @@ mod tests {
         assert_eq!(
             order(&editor, books, cx).len(),
             2 * (atelier_core::MANY_ROWS_TO_COPY + 1)
+        );
+    }
+
+    // --- Pasting into another database ---------------------------------
+
+    /// "Films" (Alien, Heat) open, and "Books" (Dune, with an "Author"
+    /// that Films doesn't have) beside it.
+    fn films_and_books() -> (Workspace, DocumentId, DocumentId, DocumentId) {
+        let mut workspace = Workspace::new();
+        let films = workspace.create_database("Films");
+        for title in ["Alien", "Heat"] {
+            workspace.add_database_row(films, title).unwrap();
+        }
+        let books = workspace.create_database("Books");
+        let dune = workspace.add_database_row(books, "Dune").unwrap();
+        let author = workspace
+            .add_property(books, "Author", atelier_core::PropertyType::Text)
+            .unwrap();
+        workspace
+            .set_property_value(
+                dune,
+                author,
+                atelier_core::PropertyValue::Text("Herbert".into()),
+            )
+            .unwrap();
+        (workspace, films, books, dune)
+    }
+
+    /// Copies `rows` of `database` as the row menu's "Copy" does.
+    fn copy_from(
+        editor: &gpui::Entity<Editor>,
+        database: DocumentId,
+        rows: &[DocumentId],
+        cx: &mut VisualTestContext,
+    ) {
+        editor.update(cx, |editor, cx| {
+            editor.copy_rows_to_clipboard(database, rows, cx);
+        });
+    }
+
+    #[gpui::test]
+    fn rows_copied_from_another_database_are_pasted_after_the_row_clicked(cx: &mut TestAppContext) {
+        let (workspace, films, books, dune) = films_and_books();
+        let (editor, cx) = open_editor_on(cx, workspace, films, Caret::new(0, 0));
+        copy_from(&editor, books, &[dune], cx);
+        right_click("cell-0", cx);
+        click("row-menu-paste", cx);
+        assert_eq!(titles(&editor, films, cx), ["Alien", "Dune", "Heat"]);
+        assert_eq!(titles(&editor, books, cx), ["Dune"], "the original stays");
+    }
+
+    #[gpui::test]
+    fn one_undo_removes_rows_pasted_from_another_database(cx: &mut TestAppContext) {
+        let (workspace, films, books, dune) = films_and_books();
+        let (editor, cx) = open_editor_on(cx, workspace, films, Caret::new(0, 0));
+        copy_from(&editor, books, &[dune], cx);
+        right_click("cell-0", cx);
+        click("row-menu-paste", cx);
+        cx.simulate_keystrokes("secondary-z");
+        cx.run_until_parked();
+        assert_eq!(titles(&editor, films, cx), ["Alien", "Heat"]);
+    }
+
+    #[gpui::test]
+    fn cmd_v_on_selected_rows_pastes_rows_of_another_database(cx: &mut TestAppContext) {
+        let (workspace, films, books, dune) = films_and_books();
+        let (editor, cx) = open_editor_on(cx, workspace, films, Caret::new(0, 0));
+        copy_from(&editor, books, &[dune], cx);
+        click("row-box-1", cx);
+        cx.simulate_keystrokes("secondary-v");
+        cx.run_until_parked();
+        assert_eq!(titles(&editor, films, cx), ["Alien", "Heat", "Dune"]);
+    }
+
+    #[gpui::test]
+    fn a_paste_names_the_properties_the_database_does_not_show(cx: &mut TestAppContext) {
+        let (workspace, films, books, dune) = films_and_books();
+        let (editor, cx) = open_editor_on(cx, workspace, films, Caret::new(0, 0));
+        copy_from(&editor, books, &[dune], cx);
+        right_click("cell-0", cx);
+        click("row-menu-paste", cx);
+        editor.read_with(cx, |editor, _| {
+            let notice = editor.notice.as_ref().expect("a notice").to_string();
+            assert!(notice.contains("Author"), "{notice}");
+            assert!(notice.contains("hidden"), "{notice}");
+        });
+    }
+
+    #[gpui::test]
+    fn a_paste_without_unmatched_properties_shows_no_notice(cx: &mut TestAppContext) {
+        let (mut workspace, films, books, dune) = films_and_books();
+        workspace
+            .add_property(films, "Author", atelier_core::PropertyType::Text)
+            .unwrap();
+        let (editor, cx) = open_editor_on(cx, workspace, films, Caret::new(0, 0));
+        copy_from(&editor, books, &[dune], cx);
+        right_click("cell-0", cx);
+        click("row-menu-paste", cx);
+        editor.read_with(cx, |editor, _| {
+            assert!(editor.notice.is_none(), "{:?}", editor.notice);
+        });
+    }
+
+    #[gpui::test]
+    fn paste_is_greyed_out_in_a_locked_database(cx: &mut TestAppContext) {
+        let (mut workspace, films, books, dune) = films_and_books();
+        workspace.set_database_locked(films, true).unwrap();
+        let (editor, cx) = open_editor_on(cx, workspace, films, Caret::new(0, 0));
+        copy_from(&editor, books, &[dune], cx);
+        right_click("cell-0", cx);
+        assert!(is_drawn("row-menu-paste-disabled", cx));
+        assert!(!is_drawn("row-menu-paste", cx));
+    }
+
+    #[test]
+    fn the_notice_lists_the_properties_left_hidden() {
+        assert_eq!(unmatched_properties_notice(&[]), None);
+        assert_eq!(
+            unmatched_properties_notice(&["Author".to_string()]).as_deref(),
+            Some("Not matched: Author (kept hidden in the pasted rows)")
+        );
+        assert_eq!(
+            unmatched_properties_notice(&["Author".to_string(), "Rating".to_string()]).as_deref(),
+            Some("Not matched: Author, Rating (kept hidden in the pasted rows)")
         );
     }
 }
