@@ -1031,4 +1031,30 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(order(&editor, books, cx), rows, "no row was added");
     }
+
+    // --- A locked database --------------------------------------------
+
+    #[gpui::test]
+    fn duplicate_and_paste_still_copy_rows_in_a_locked_database(cx: &mut TestAppContext) {
+        let (mut workspace, books, _) = books();
+        workspace.set_database_locked(books, true).unwrap();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        right_click("cell-0", cx);
+        click("row-menu-duplicate", cx);
+        assert_eq!(
+            titles(&editor, books, cx),
+            ["Dune", "Dune (copy)", "Emma", "Sapiens"]
+        );
+        right_click("cell-0", cx);
+        click("row-menu-copy", cx);
+        right_click("cell-0", cx);
+        click("row-menu-paste", cx);
+        assert_eq!(
+            titles(&editor, books, cx),
+            ["Dune", "Dune (copy)", "Dune (copy)", "Emma", "Sapiens"]
+        );
+        editor.read_with(cx, |editor, _| {
+            assert!(editor.notice.is_none(), "{:?}", editor.notice);
+        });
+    }
 }
