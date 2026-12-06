@@ -53,6 +53,9 @@ pub const DRAG_HANDLE_HEIGHT: f32 = 24.;
 /// 7.5 down.
 pub const DRAG_HANDLE_DOTS_WIDTH: f32 = 9.;
 pub const DRAG_HANDLE_DOTS_HEIGHT: f32 = 18.;
+
+/// Thickness of the line showing where a dragged column would land.
+pub const COLUMN_DROP_LINE_WIDTH: f32 = 3.;
 /// Space between the ⋮⋮ handle and its block's text: more than the
 /// selected block's highlight reaches (`BLOCK_SELECTION_PADDING_LEFT`), so
 /// the handle never covers it.

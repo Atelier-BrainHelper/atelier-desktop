@@ -67,6 +67,8 @@
 //! - `cell_editing`: editing a database cell in place, and the keyboard
 //!   going to fields outside the page;
 //! - `property_menu`: the menu of a database property (its header);
+//! - `column_drag`: reordering a view's columns by dragging a header cell or
+//!   a property's line in the view menu;
 //! - `column_resize`: resizing a table's columns by their header's edge;
 //! - `view_menu`: the menu of a database view (its settings button);
 //! - `row_selection`: selecting a table's rows, and dragging them to
@@ -87,6 +89,7 @@ mod card_lift;
 mod caret_motion;
 mod cell_editing;
 mod code_edges;
+mod column_drag;
 mod column_resize;
 mod cover_pattern;
 mod cover_picker;
@@ -1684,6 +1687,7 @@ impl Editor {
             || self.cancel_row_drag(cx)
             || self.cancel_card_drag(cx)
             || self.cancel_column_resize(cx)
+            || self.cancel_column_drag(cx)
             || self.close_cover_picker(cx)
             || self.cancel_cover_reposition(cx)
             || self.leave_sidebar_keyboard(cx)
@@ -2533,6 +2537,12 @@ impl Editor {
             }
             return;
         }
+        if self.pane.column_drag.is_some() {
+            if button_is_held {
+                self.update_column_drag(event.position, cx);
+            }
+            return;
+        }
         if self.pane.column_resize.is_some() {
             if button_is_held {
                 self.update_column_resize(event.position.x, cx);
@@ -2581,6 +2591,7 @@ impl Editor {
         self.finish_row_drag(cx);
         self.finish_card_drag(cx);
         self.finish_column_resize(cx);
+        self.finish_column_drag(cx);
         self.finish_panel_resize(cx);
         self.finish_block_drag(cx);
         self.finish_marquee(cx);
@@ -4276,6 +4287,7 @@ impl Editor {
     /// cover: drawing records them again.
     fn forget_last_frame_bounds(&mut self) {
         self.pane.table_row_bounds.borrow_mut().clear();
+        self.pane.column_drag_bounds.borrow_mut().clear();
         self.pane.board_bounds.borrow_mut().clear();
         self.pane.cover_image_bounds.set(None);
         self.pane.cover_frame_bounds.set(None);

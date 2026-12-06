@@ -20,7 +20,7 @@ use gpui::{Bounds, ListAlignment, ListOffset, ListState, Pixels, px};
 use super::block_drag::BlockDrag;
 use super::block_selection::{BlockSelection, Marquee, PendingMarquee};
 use super::{
-    BLOCK_LIST_OVERDRAW, BlockLayouts, ListItem, block_flash, card_drag, caret_motion,
+    BLOCK_LIST_OVERDRAW, BlockLayouts, ListItem, block_flash, card_drag, caret_motion, column_drag,
     column_resize, material, page_cover, row_selection, whiteboard_view,
 };
 use crate::navigation::ScrollPlace;
@@ -128,6 +128,12 @@ pub(super) struct Pane {
     pub(super) board_bounds: card_drag::SharedBoardBounds,
     /// A table column whose edge is being dragged.
     pub(super) column_resize: Option<column_resize::ColumnResize>,
+    /// A table column (or its line in the view menu) being dragged to
+    /// another place.
+    pub(super) column_drag: Option<column_drag::ColumnDrag>,
+    /// Where the header cells and the view menu's property lines were
+    /// drawn in the last frame, for that drag.
+    pub(super) column_drag_bounds: column_drag::ColumnDragBounds,
     /// Where the table's rows were drawn in the last frame, for the drag.
     pub(super) table_row_bounds: row_selection::TableRowsBounds,
     /// How wide a full-page gallery was drawn in the last frame: its
@@ -218,6 +224,8 @@ impl Pane {
             card_drag: None,
             board_bounds: Rc::default(),
             column_resize: None,
+            column_drag: None,
+            column_drag_bounds: Rc::default(),
             table_row_bounds: Rc::default(),
             gallery_width: Rc::default(),
             gallery_card_heights: std::cell::RefCell::default(),

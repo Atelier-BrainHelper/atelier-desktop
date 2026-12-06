@@ -37,6 +37,8 @@ pub const MENU_BUTTON_RADIUS: f32 = 6.;
 pub const MENU_SHORTCUT_GAP: f32 = 12.;
 /// Size of a button's icon, and the space after it.
 pub const MENU_ICON_SIZE: f32 = 16.;
+/// Space between a property line's drag handle and its icon.
+pub const MENU_HANDLE_GAP: f32 = 6.;
 pub const MENU_ICON_GAP: f32 = 10.;
 /// Size of the hand drawn in a "Cmd+click" shortcut.
 pub const MENU_SHORTCUT_ICON_SIZE: f32 = 15.;

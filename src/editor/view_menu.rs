@@ -34,12 +34,16 @@
 //! outside), like the property menu's.
 
 use atelier_core::{
-    CardSize, EditKind, PageOpening, PropertyId, PropertyType, RowLimit, ViewId, ViewLayout,
-    ViewsOwner,
+    CardSize, EditKind, PageOpening, Property, PropertyId, PropertyType, RowLimit, ViewId,
+    ViewLayout, ViewsOwner,
 };
-use gpui::{AnyElement, Context, Pixels, Point, div, prelude::*, px, svg};
+use gpui::{
+    AnyElement, Context, CursorStyle, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point,
+    canvas, div, prelude::*, px, svg,
+};
 
 use super::Editor;
+use super::column_drag::{ColumnDragSurface, DropPlace};
 use super::icon_picker::IconTarget;
 use super::menu::{self, Shortcut};
 use super::page_palette::PalettePurpose;
@@ -613,7 +617,20 @@ impl Editor {
         let panel = menu::panel("view-menu", cx)
             .debug_selector(|| "view-menu".to_string())
             .child(self.popover_layers(cx))
-            .on_mouse_down_out(cx.listener(|editor, _, _, cx| editor.close_view_menu(cx)));
+            .on_mouse_down_out(cx.listener(|editor, _, _, cx| editor.close_view_menu(cx)))
+            // The menu hides the page from the mouse, so the page's own
+            // handlers don't see a property being dragged over it.
+            .on_mouse_move(cx.listener(|editor, event: &MouseMoveEvent, _, cx| {
+                if event.pressed_button == Some(MouseButton::Left) {
+                    editor.update_column_drag(event.position, cx);
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|editor, _, _, cx| {
+                    editor.finish_column_drag(cx);
+                }),
+            );
         let hover_key = |line: usize| ("view-menu", line);
 
         let panel = match menu.page {
@@ -1039,54 +1056,123 @@ impl Editor {
             }
             ViewMenuPage::PropertyVisibility => {
                 let back_line = self.view_menu_back_line("Property visibility", cx);
-                let lines =
-                    database
-                        .source()
-                        .properties()
-                        .iter()
-                        .enumerate()
-                        .map(|(index, property)| {
-                            let property_id = property.id;
-                            let is_shown = view.shows(property_id);
-                            let eye = svg()
-                                .path(if is_shown {
-                                    "icons/eye.svg"
-                                } else {
-                                    "icons/eye-off.svg"
-                                })
-                                .size(px(theme::MENU_ICON_SIZE))
-                                .flex_none()
-                                .text_color(theme::palette(cx).text_muted);
-                            if property.kind == PropertyType::Title {
-                                // Every view shows the title.
-                                return menu::button_with_icon(
-                                    ("view-visibility", index),
-                                    property_icon_of(property, theme::MENU_ICON_SIZE, cx),
-                                    property.name.clone(),
-                                    Shortcut::None,
-                                    cx,
-                                )
-                                .opacity(theme::MENU_DISABLED_OPACITY)
-                                .child(eye)
-                                .into_any_element();
-                            }
-                            let line = menu::button_with_icon(
-                                ("view-visibility", index),
-                                property_icon_of(property, theme::MENU_ICON_SIZE, cx),
-                                property.name.clone(),
-                                Shortcut::None,
-                                cx,
-                            )
-                            .debug_selector(move || format!("view-visibility-{index}"))
-                            .child(eye)
-                            .on_click(cx.listener(
-                                move |editor, _, _, cx| {
-                                    editor.toggle_property_visibility(property_id, cx)
-                                },
-                            ));
-                            self.with_menu_hover(line, hover_key(100 + index), cx)
-                                .into_any_element()
-                        });
+                let drop_place = self.column_drop_place(ColumnDragSurface::Menu, owner);
+                let view_id = view.id;
+                let line_bounds = self.pane.column_drag_bounds.clone();
+                let ordered: Vec<&Property> = database.source().ordered_properties(view).collect();
+                let last_line = ordered.len().saturating_sub(1);
+                let lines = ordered.into_iter().enumerate().map(|(index, property)| {
+                    let property_id = property.id;
+                    let is_shown = view.shows(property_id);
+                    let eye = svg()
+                        .path(if is_shown {
+                            "icons/eye.svg"
+                        } else {
+                            "icons/eye-off.svg"
+                        })
+                        .size(px(theme::MENU_ICON_SIZE))
+                        .flex_none()
+                        .text_color(theme::palette(cx).text_muted);
+                    if property.kind == PropertyType::Title {
+                        // Every view shows the title, and it stays first.
+                        return menu::button_with_icon(
+                            ("view-visibility", index),
+                            property_icon_of(property, theme::MENU_ICON_SIZE, cx),
+                            property.name.clone(),
+                            Shortcut::None,
+                            cx,
+                        )
+                        .opacity(theme::MENU_DISABLED_OPACITY)
+                        .child(eye)
+                        .into_any_element();
+                    }
+                    // The handle left of the name: a press on it can become
+                    // a drag of the property's place.
+                    let handle = div()
+                        .id(("view-property-handle", index))
+                        .debug_selector(move || format!("view-property-handle-{index}"))
+                        .flex_none()
+                        .cursor(CursorStyle::OpenHand)
+                        .child(
+                            svg()
+                                .path("icons/drag-handle.svg")
+                                .w(px(theme::DRAG_HANDLE_DOTS_WIDTH))
+                                .h(px(theme::DRAG_HANDLE_DOTS_HEIGHT))
+                                .text_color(theme::palette(cx).icon),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |editor, event: &MouseDownEvent, _, _| {
+                                editor.start_column_drag(
+                                    ColumnDragSurface::Menu,
+                                    owner,
+                                    view_id,
+                                    property_id,
+                                    event,
+                                );
+                            }),
+                        );
+                    let icon = div()
+                        .flex()
+                        .items_center()
+                        .gap(px(theme::MENU_HANDLE_GAP))
+                        .child(handle)
+                        .child(property_icon_of(property, theme::MENU_ICON_SIZE, cx));
+                    // The line showing where a dragged property would land:
+                    // above this line, or under the last one.
+                    let drop_above = drop_place == Some(DropPlace::Before(property_id));
+                    let drop_below = drop_place == Some(DropPlace::Last) && index == last_line;
+                    let drop_line = |at_top: bool| {
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .when(at_top, |line| line.top(px(-1.5)))
+                            .when(!at_top, |line| line.bottom(px(-1.5)))
+                            .h(px(theme::COLUMN_DROP_LINE_WIDTH))
+                            .rounded(px(2.))
+                            .bg(theme::palette(cx).accent)
+                    };
+                    let bounds_of_lines = line_bounds.clone();
+                    let line = menu::button_with_icon(
+                        ("view-visibility", index),
+                        icon,
+                        property.name.clone(),
+                        Shortcut::None,
+                        cx,
+                    )
+                    .relative()
+                    .debug_selector(move || format!("view-visibility-{index}"))
+                    .when(self.is_column_dragged(owner, property_id), |line| {
+                        line.opacity(0.4)
+                    })
+                    .when(drop_above, |line| line.child(drop_line(true)))
+                    .when(drop_below, |line| line.child(drop_line(false)))
+                    .child(
+                        canvas(
+                            move |bounds, _, _| {
+                                bounds_of_lines.borrow_mut().push((
+                                    ColumnDragSurface::Menu,
+                                    owner,
+                                    property_id,
+                                    bounds,
+                                ))
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
+                    .child(eye)
+                    .on_click(cx.listener(move |editor, _, _, cx| {
+                        if editor.press_became_column_drag() {
+                            return;
+                        }
+                        editor.toggle_property_visibility(property_id, cx)
+                    }));
+                    self.with_menu_hover(line, hover_key(100 + index), cx)
+                        .into_any_element()
+                });
                 panel.child(back_line).child(menu::group().children(lines))
             }
             ViewMenuPage::EditProperties => {

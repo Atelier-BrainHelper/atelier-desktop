@@ -35,6 +35,7 @@ use gpui::{
     relative, svg,
 };
 
+use super::column_drag::{ColumnDragSurface, DropPlace};
 use super::icon_picker::chosen_icon;
 use super::{Editor, displayed_title};
 use crate::theme;
@@ -530,12 +531,33 @@ impl Editor {
         };
         let shown_view = self.shown_view(owner, database);
         let view_id = shown_view.id;
-        let cells: Vec<AnyElement> = database
-            .source()
-            .shown_properties(shown_view)
+        let shown_columns: Vec<&Property> =
+            database.source().shown_properties(shown_view).collect();
+        let last_column = shown_columns.len().saturating_sub(1);
+        let drop_place = self.column_drop_place(ColumnDragSurface::Header, owner);
+        let column_bounds = self.pane.column_drag_bounds.clone();
+        let cells: Vec<AnyElement> = shown_columns
+            .into_iter()
             .enumerate()
             .map(|(column_index, property)| {
                 let property_id = property.id;
+                // The line showing where a dragged column would land: at
+                // this cell's left edge, or its right one for the last.
+                let drop_line_left = drop_place == Some(DropPlace::Before(property_id));
+                let drop_line_right =
+                    drop_place == Some(DropPlace::Last) && column_index == last_column;
+                let drop_line = |at_left: bool| {
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .when(at_left, |line| line.left(px(-1.5)))
+                        .when(!at_left, |line| line.right(px(-1.5)))
+                        .w(px(theme::COLUMN_DROP_LINE_WIDTH))
+                        .rounded(px(2.))
+                        .bg(theme::palette(cx).accent)
+                };
+                let cell_bounds = column_bounds.clone();
                 let has_menu = menu_on(Some(property_id));
                 let is_resized = self
                     .pane
@@ -597,7 +619,43 @@ impl Editor {
                             .text_ellipsis()
                             .child(property.name.clone()),
                     )
+                    .when(self.is_column_dragged(owner, property_id), |cell| {
+                        cell.opacity(0.4)
+                    })
+                    .when(drop_line_left, |cell| cell.child(drop_line(true)))
+                    .when(drop_line_right, |cell| cell.child(drop_line(false)))
+                    .child(
+                        canvas(
+                            move |bounds, _, _| {
+                                cell_bounds.borrow_mut().push((
+                                    ColumnDragSurface::Header,
+                                    owner,
+                                    property_id,
+                                    bounds,
+                                ))
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
+                    // A press can become a drag of the column.
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |editor, event: &MouseDownEvent, _, _| {
+                            editor.start_column_drag(
+                                ColumnDragSurface::Header,
+                                owner,
+                                view_id,
+                                property_id,
+                                event,
+                            );
+                        }),
+                    )
                     .on_click(cx.listener(move |editor, click, window, cx| {
+                        if editor.press_became_column_drag() {
+                            return;
+                        }
                         window.focus(&editor.focus_handle, cx);
                         if editor.click_closed_its_property_menu(owner, Some(property_id), click) {
                             return;
