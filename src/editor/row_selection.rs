@@ -334,8 +334,8 @@ impl Editor {
         event: &MouseDownEvent,
         cx: &mut Context<Self>,
     ) {
-        // A read-only workspace keeps its order.
-        if self.is_read_only() {
+        // A read-only workspace, or a locked database, keeps its order.
+        if self.is_view_frozen(owner.database()) {
             return;
         }
         self.close_fields(cx);

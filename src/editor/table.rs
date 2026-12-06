@@ -474,6 +474,7 @@ impl Editor {
         // A read-only workspace keeps its views, rows and properties as
         // they are.
         let read_only = self.is_read_only();
+        let frozen = self.is_view_frozen(database_id);
         let bar = div()
             .flex()
             .flex_row()
@@ -483,7 +484,7 @@ impl Editor {
             .when(selected_count == 0, |bar| {
                 bar.children(tabs)
                     .children(self.render_view_tab_menu(cx))
-                    .when(!read_only, |bar| bar.child(add_view_button))
+                    .when(!frozen, |bar| bar.child(add_view_button))
             })
             .when(selected_count > 0, |bar| {
                 bar.child(self.render_selection_actions(selected_count, cx))
@@ -674,7 +675,9 @@ impl Editor {
                     .when(has_menu, |cell| {
                         cell.child(self.render_menu_below(column_width, cx))
                     })
-                    .when(!self.is_read_only(), |cell| cell.child(resize_edge))
+                    .when(!self.is_view_frozen(database_id), |cell| {
+                        cell.child(resize_edge)
+                    })
                     .into_any_element()
             })
             .collect();
@@ -729,7 +732,9 @@ impl Editor {
                     .border_b_1()
                     .border_color(theme::palette(cx).stroke)
                     .children(cells)
-                    .when(!self.is_read_only(), |header| header.child(add_column)),
+                    .when(!self.is_view_frozen(database_id), |header| {
+                        header.child(add_column)
+                    }),
             )
             .into_any_element()
     }
@@ -810,7 +815,7 @@ impl Editor {
         // A read-only workspace keeps its order: no handle to drag the rows.
         // A sorted view has one: moving a row removes the sort.
         let handle_slot = div().w(px(18.)).h(px(24.)).flex_none();
-        let handle = if self.is_read_only() {
+        let handle = if self.is_view_frozen(owner.database()) {
             handle_slot.into_any_element()
         } else {
             div()
@@ -970,6 +975,8 @@ impl Editor {
             row: row_id,
         } = place;
         let property_id = property.id;
+        // A locked database's values can't be changed from its views.
+        let frozen = owner.is_some_and(|owner| self.is_database_locked(owner.database()));
         let is_edited = self.is_editing(row_id, property_id);
         if is_edited && (property.is_edited_as_text() || property.kind == PropertyType::Title) {
             return self.render_cell_text_field(cell, cx);
@@ -1012,17 +1019,20 @@ impl Editor {
             (PropertyType::Checkbox, value) => {
                 let is_checked = value == Some(&PropertyValue::Checkbox(true));
                 return cell
-                    .cursor(CursorStyle::PointingHand)
                     .child(checkbox(is_checked, cx))
-                    .on_click(cx.listener(move |editor, click: &ClickEvent, window, cx| {
-                        if editor.press_became_row_drag() {
-                            return;
-                        }
-                        window.focus(&editor.focus_handle, cx);
-                        editor.close_fields(cx);
-                        let extend = click.modifiers().shift;
-                        editor.click_checkbox_cell(owner, row_id, property_id, extend, cx);
-                    }))
+                    .when(!frozen, |cell| {
+                        cell.cursor(CursorStyle::PointingHand).on_click(cx.listener(
+                            move |editor, click: &ClickEvent, window, cx| {
+                                if editor.press_became_row_drag() {
+                                    return;
+                                }
+                                window.focus(&editor.focus_handle, cx);
+                                editor.close_fields(cx);
+                                let extend = click.modifiers().shift;
+                                editor.click_checkbox_cell(owner, row_id, property_id, extend, cx);
+                            },
+                        ))
+                    })
                     .into_any_element();
             }
             // Computed from the page's dates, which aren't kept yet.
@@ -1080,31 +1090,33 @@ impl Editor {
             // An empty cell, or a value its column doesn't show.
             _ => cell,
         };
-        cell.cursor(CursorStyle::PointingHand)
-            .hover(|style| style.bg(theme::palette(cx).hover))
-            .on_click(cx.listener(move |editor, _, window, cx| {
-                if editor.press_became_row_drag() {
-                    return;
-                }
-                window.focus(&editor.focus_handle, cx);
-                editor.start_cell_edit(row_id, property_id, cx);
-            }))
-            .when(is_edited, |cell| {
-                // Anchored at the cell's bottom-left through an absolute
-                // box: the cell centers its content vertically, and the
-                // anchor would follow (see `render_menu_below`).
-                cell.relative().bg(theme::palette(cx).hover).child(
-                    div().absolute().top(relative(1.)).left_0().child(
-                        deferred(
-                            anchored()
-                                .snap_to_window_with_margin(px(8.))
-                                .child(self.render_options_menu(cx)),
-                        )
-                        .with_priority(1),
-                    ),
-                )
-            })
-            .into_any_element()
+        cell.when(!frozen, |cell| {
+            cell.cursor(CursorStyle::PointingHand)
+                .hover(|style| style.bg(theme::palette(cx).hover))
+                .on_click(cx.listener(move |editor, _, window, cx| {
+                    if editor.press_became_row_drag() {
+                        return;
+                    }
+                    window.focus(&editor.focus_handle, cx);
+                    editor.start_cell_edit(row_id, property_id, cx);
+                }))
+        })
+        .when(is_edited, |cell| {
+            // Anchored at the cell's bottom-left through an absolute
+            // box: the cell centers its content vertically, and the
+            // anchor would follow (see `render_menu_below`).
+            cell.relative().bg(theme::palette(cx).hover).child(
+                div().absolute().top(relative(1.)).left_0().child(
+                    deferred(
+                        anchored()
+                            .snap_to_window_with_margin(px(8.))
+                            .child(self.render_options_menu(cx)),
+                    )
+                    .with_priority(1),
+                ),
+            )
+        })
+        .into_any_element()
     }
 
     /// The properties of a row, at the top of its page under the title: one

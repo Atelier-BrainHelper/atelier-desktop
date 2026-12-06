@@ -1023,6 +1023,7 @@ impl Editor {
                     .children(breadcrumb),
             )
             .child(div().flex_1().h_full())
+            .children(self.render_lock_button(cx))
             .children(window_frame::window_buttons(
                 window_frame::TitleBarEnd::Right,
                 window,

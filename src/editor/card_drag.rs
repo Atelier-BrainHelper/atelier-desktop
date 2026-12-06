@@ -139,11 +139,6 @@ impl Editor {
     /// The mouse moved with the button held: updates where the card would
     /// land.
     pub(super) fn update_card_drag(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        // A read-only workspace keeps its cards in place: the press stays a
-        // click, which opens the card when released.
-        if self.is_read_only() {
-            return;
-        }
         let Some((database, row)) = self
             .pane
             .card_drag
@@ -152,6 +147,12 @@ impl Editor {
         else {
             return;
         };
+        // A read-only workspace or a locked database keeps its cards in
+        // place: the press stays a click, which opens the card when
+        // released.
+        if self.is_view_frozen(database.database()) {
+            return;
+        }
         let target = self.card_target_at(database, row, position);
         let Some(drag) = &mut self.pane.card_drag else {
             return;

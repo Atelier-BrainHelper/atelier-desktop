@@ -14,7 +14,7 @@
 //! - **Data source**: "Data Source" (a view block's only: it changes the
 //!   database the block shows, see `page_palette`), "Edit properties" (the
 //!   list of properties; one opens its property menu), then "Lock
-//!   Database" (not yet).
+//!   database" / "Unlock database" (ADR 0052).
 //!
 //! The "+" right of the view tabs opens the same menu on another page,
 //! [`ViewMenuPage::NewView`]: a name field (blank, the view takes its
@@ -205,7 +205,7 @@ impl Editor {
         if self.view_menu.is_some() {
             return self.close_view_menu(cx);
         }
-        if self.is_read_only() {
+        if self.is_view_frozen(owner.database()) {
             return;
         }
         self.close_fields(cx);
@@ -345,7 +345,7 @@ impl Editor {
         position: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        if self.is_read_only() {
+        if self.is_view_frozen(owner.database()) {
             return;
         }
         self.close_fields(cx);
@@ -808,6 +808,31 @@ impl Editor {
                     .views(owner)
                     .is_some_and(|views| views.len() > 1);
                 let view_id = view.id;
+                // The same lock as the button of the database's page; it
+                // works from a view block too, as the lock is the
+                // database's.
+                let database_id = owner.database();
+                let is_locked = self.is_database_locked(database_id);
+                let lock_database = menu::button(
+                    "lock-database",
+                    if is_locked {
+                        "icons/lock-open.svg"
+                    } else {
+                        "icons/lock.svg"
+                    },
+                    if is_locked {
+                        "Unlock database"
+                    } else {
+                        "Lock database"
+                    },
+                    Shortcut::None,
+                    cx,
+                )
+                .debug_selector(|| "lock-database".to_string())
+                .on_click(cx.listener(move |editor, _, _, cx| {
+                    editor.close_view_menu(cx);
+                    editor.toggle_database_lock(database_id, cx);
+                }));
                 let delete_view = if can_delete {
                     let button = menu::destructive_button(
                         "delete-view",
@@ -871,44 +896,48 @@ impl Editor {
                     .into_any_element(),
                 };
                 panel
-                    .child(menu::name_header(icon_square, name_field))
-                    .child(menu::title("View settings", cx))
+                    .when(!is_locked, |panel| {
+                        panel.child(menu::name_header(icon_square, name_field))
+                    })
+                    .when(!is_locked, |panel| {
+                        panel
+                            .child(menu::title("View settings", cx))
+                            .child(
+                                menu::group()
+                                    .child(self.with_menu_hover(layout_type, hover_key(0), cx))
+                                    .children(group_by_line)
+                                    .child(page_opening_line)
+                                    .children(card_size_line)
+                                    .children(colour_columns_line)
+                                    .children(row_limit_line)
+                                    .children(database_name_line)
+                                    .child(self.with_menu_hover(
+                                        property_visibility,
+                                        hover_key(1),
+                                        cx,
+                                    ))
+                                    .child(self.with_menu_hover(filter, hover_key(5), cx))
+                                    .child(self.with_menu_hover(sort, hover_key(4), cx))
+                                    .child(menu::disabled_button(
+                                        "icons/palette.svg",
+                                        "Conditional Colour",
+                                        Shortcut::Submenu,
+                                        cx,
+                                    )),
+                            )
+                            .child(menu::separator(cx))
+                            .child(menu::title("Data source", cx))
+                            .child(menu::group().child(data_source).child(self.with_menu_hover(
+                                edit_properties,
+                                hover_key(2),
+                                cx,
+                            )))
+                            .child(menu::separator(cx))
+                    })
                     .child(
                         menu::group()
-                            .child(self.with_menu_hover(layout_type, hover_key(0), cx))
-                            .children(group_by_line)
-                            .child(page_opening_line)
-                            .children(card_size_line)
-                            .children(colour_columns_line)
-                            .children(row_limit_line)
-                            .children(database_name_line)
-                            .child(self.with_menu_hover(property_visibility, hover_key(1), cx))
-                            .child(self.with_menu_hover(filter, hover_key(5), cx))
-                            .child(self.with_menu_hover(sort, hover_key(4), cx))
-                            .child(menu::disabled_button(
-                                "icons/palette.svg",
-                                "Conditional Colour",
-                                Shortcut::Submenu,
-                                cx,
-                            )),
-                    )
-                    .child(menu::separator(cx))
-                    .child(menu::title("Data source", cx))
-                    .child(menu::group().child(data_source).child(self.with_menu_hover(
-                        edit_properties,
-                        hover_key(2),
-                        cx,
-                    )))
-                    .child(menu::separator(cx))
-                    .child(
-                        menu::group()
-                            .child(menu::disabled_button(
-                                "icons/lock.svg",
-                                "Lock Database",
-                                Shortcut::None,
-                                cx,
-                            ))
-                            .child(delete_view),
+                            .child(self.with_menu_hover(lock_database, hover_key(10), cx))
+                            .when(!is_locked, |group| group.child(delete_view)),
                     )
             }
             ViewMenuPage::NewView => {

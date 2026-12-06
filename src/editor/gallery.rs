@@ -423,7 +423,7 @@ impl Editor {
             );
         }
         let preview = value_preview(property, value, cx)?;
-        if self.is_read_only() {
+        if self.is_read_only() || self.is_database_locked(owner.database()) {
             return Some(value_line().child(preview).into_any_element());
         }
         let is_checkbox = property.kind == PropertyType::Checkbox;

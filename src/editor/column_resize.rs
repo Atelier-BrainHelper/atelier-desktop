@@ -82,7 +82,7 @@ impl Editor {
         event: &MouseDownEvent,
         cx: &mut Context<Self>,
     ) {
-        if self.is_read_only() {
+        if self.is_view_frozen(owner.database()) {
             return;
         }
         self.close_fields(cx);

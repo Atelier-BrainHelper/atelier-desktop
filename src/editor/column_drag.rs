@@ -71,7 +71,7 @@ impl Editor {
         property: PropertyId,
         event: &MouseDownEvent,
     ) {
-        if self.is_read_only() {
+        if self.is_view_frozen(owner.database()) {
             return;
         }
         let is_title = self

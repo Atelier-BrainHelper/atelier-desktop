@@ -93,6 +93,7 @@ mod column_drag;
 mod column_resize;
 mod cover_pattern;
 mod cover_picker;
+mod database_lock;
 mod date_editor;
 mod decoded_images;
 mod document_drop;

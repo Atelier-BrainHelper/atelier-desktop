@@ -180,7 +180,7 @@ impl Editor {
     ) {
         let database = owner.database();
         // Sorting, filtering, hiding and editing all change the database.
-        if self.is_read_only() {
+        if self.is_view_frozen(database) {
             return;
         }
         self.close_fields(cx);
