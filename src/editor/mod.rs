@@ -1885,7 +1885,8 @@ impl Editor {
     /// are in the core: `Page::tab`); other blocks stay. The cursor stays
     /// where it is.
     fn indent(&mut self, _: &Indent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.date_panel_tab(cx)
+        if self.complete_mention_menu_date(cx)
+            || self.date_panel_tab(cx)
             || self.omnisearch_tab(cx)
             || self.has_focused_field()
             || self.indent_selected_blocks(false, cx)

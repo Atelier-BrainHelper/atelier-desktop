@@ -10,7 +10,7 @@
 //!   puts the mention or the date in place of `@query`. The dates are
 //!   Today, Tomorrow and Yesterday, and whatever date the query reads as
 //!   (`@dec 25 at 5pm`); a query that reads as a date lists the dates
-//!   first.
+//!   first. Tab on a date writes it out, ready for a time.
 //! - A click on a mention opens its page. A page in the trash is drawn
 //!   "@Deleted page"; one deleted for good has no mentions left (the core
 //!   removes them).
@@ -176,6 +176,38 @@ impl Editor {
             };
         }
         cx.notify();
+        true
+    }
+
+    /// Tab on a date of the `@` menu writes it out after the `@` (`@tom` →
+    /// `@tomorrow `), the menu still open: a time can be typed right away.
+    /// Returns whether it did; a highlighted page leaves Tab alone.
+    pub(super) fn complete_mention_menu_date(&mut self, cx: &mut Context<Self>) -> bool {
+        let items = self.mention_menu_items();
+        let (Some(mention_menu), Some(query)) = (&self.mention_menu, self.mention_menu_query())
+        else {
+            return false;
+        };
+        let Some(&MentionMenuItem::Date(chosen_date)) = items.get(mention_menu.highlighted_item)
+        else {
+            return false;
+        };
+        let typed = query.trim();
+        let lowercase_typed = typed.to_lowercase();
+        let named_day = NAMED_DAYS.iter().find(|name| {
+            name.starts_with(&lowercase_typed)
+                && CalendarDate::parse(name, self.today) == Some(chosen_date)
+        });
+        // A date typed in full (`@dec 25`) only gets its space.
+        let completed = format!("{} ", named_day.copied().unwrap_or(typed));
+        let block_index = mention_menu.block_index;
+        let query_range = mention_menu.at_offset + 1..self.pane.caret.offset;
+        self.start_undo_step(EditKind::Other);
+        if let Some(caret) =
+            self.edit_page(|page| page.replace_text(block_index, query_range, &completed))
+        {
+            self.set_caret(caret, cx);
+        }
         true
     }
 
@@ -411,6 +443,24 @@ mod ui_tests {
             assert_eq!(editor.pane.caret, Caret::new(1, 3));
             assert_eq!(editor.displayed_text(1).text, "@Kyoto");
             assert!(editor.mention_menu.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn tab_writes_the_highlighted_day_out_and_a_time_can_follow(cx: &mut TestAppContext) {
+        let (editor, cx, _) = journal(cx);
+        type_mention_query("tomo", cx);
+        cx.simulate_keystrokes("tab");
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.page().blocks[1].text, "@tomorrow ");
+            assert!(editor.mention_menu.is_some());
+        });
+        cx.simulate_input("9am");
+        cx.simulate_keystrokes("enter");
+        editor.read_with(cx, |editor, _| {
+            let (_, date) = editor.page().date_at(1, 0).unwrap();
+            let expected = CalendarDate::parse("tomorrow 9am", editor.today).unwrap();
+            assert_eq!(date, expected);
         });
     }
 
