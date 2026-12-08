@@ -85,6 +85,7 @@ impl Editor {
             .next_back()
             .is_none_or(char::is_whitespace);
         if starts_a_word && block.kind.holds_styles() {
+            self.set_aside_mention_menu = None;
             self.mention_menu = Some(MentionMenu {
                 block_index,
                 at_offset,
@@ -129,31 +130,44 @@ impl Editor {
     }
 
     /// Closes the `@` menu when it no longer makes sense: the cursor left
-    /// it, the `@` was deleted, the query starts with a space (an `@` on its
-    /// own), or nothing matches and the query can't become a date either
-    /// (`@dec 2` is on its way to `@dec 25`).
+    /// it, the `@` was deleted, or the query starts with a space (an `@` on
+    /// its own). While nothing matches and the query can't become a date
+    /// either (`@dec 2` is on its way to `@dec 25`), the menu is only set
+    /// aside: deleting the typo brings it back.
     pub(super) fn refresh_mention_menu(&mut self) {
-        let Some(mention_menu) = &self.mention_menu else {
+        let Some(mention_menu) = self
+            .mention_menu
+            .take()
+            .or_else(|| self.set_aside_mention_menu.take())
+        else {
             return;
         };
         let at_offset = mention_menu.at_offset;
-        let still_valid = mention_menu.block_index == self.pane.caret.block
+        let still_there = mention_menu.block_index == self.pane.caret.block
             && self.pane.caret.offset > at_offset
-            && self.caret_block_text().get(at_offset..at_offset + 1) == Some("@")
-            && !self
-                .mention_menu_query()
-                .is_some_and(|query| query.starts_with(char::is_whitespace));
+            && self.caret_block_text().get(at_offset..at_offset + 1) == Some("@");
+        if !still_there {
+            return;
+        }
+        // The query and the items are read from the open menu.
+        self.mention_menu = Some(mention_menu);
+        if self
+            .mention_menu_query()
+            .is_some_and(|query| query.starts_with(char::is_whitespace))
+        {
+            self.mention_menu = None;
+            return;
+        }
         let item_count = self.mention_menu_items().len();
         let may_become_a_date = self
             .mention_menu_query()
             .is_some_and(CalendarDate::may_become_a_date);
-        match &mut self.mention_menu {
-            Some(mention_menu) if still_valid && (item_count > 0 || may_become_a_date) => {
-                mention_menu.highlighted_item = mention_menu
-                    .highlighted_item
-                    .min(item_count.saturating_sub(1));
-            }
-            _ => self.mention_menu = None,
+        if item_count == 0 && !may_become_a_date {
+            self.set_aside_mention_menu = self.mention_menu.take();
+        } else if let Some(mention_menu) = &mut self.mention_menu {
+            mention_menu.highlighted_item = mention_menu
+                .highlighted_item
+                .min(item_count.saturating_sub(1));
         }
     }
 
@@ -462,6 +476,36 @@ mod ui_tests {
             let expected = CalendarDate::parse("tomorrow 9am", editor.today).unwrap();
             assert_eq!(date.start, expected);
         });
+    }
+
+    #[gpui::test]
+    fn deleting_a_typo_brings_the_at_menu_back(cx: &mut TestAppContext) {
+        let (editor, cx, kyoto) = journal(cx);
+        type_mention_query("kyqz", cx);
+        editor.read_with(cx, |editor, _| assert!(editor.mention_menu.is_none()));
+        cx.simulate_keystrokes("backspace backspace");
+        editor.read_with(cx, |editor, _| {
+            assert!(editor.mention_menu.is_some());
+            assert_eq!(editor.mention_menu_items(), [MentionMenuItem::Page(kyoto)]);
+        });
+    }
+
+    #[gpui::test]
+    fn a_menu_closed_with_escape_stays_closed(cx: &mut TestAppContext) {
+        let (editor, cx, _) = journal(cx);
+        type_mention_query("kyo", cx);
+        cx.simulate_keystrokes("escape backspace");
+        editor.read_with(cx, |editor, _| assert!(editor.mention_menu.is_none()));
+    }
+
+    #[gpui::test]
+    fn deleting_a_typo_brings_the_slash_menu_back(cx: &mut TestAppContext) {
+        let (editor, cx, _) = journal(cx);
+        cx.simulate_input("/");
+        cx.simulate_input("headqz");
+        editor.read_with(cx, |editor, _| assert!(editor.slash_menu.is_none()));
+        cx.simulate_keystrokes("backspace backspace");
+        editor.read_with(cx, |editor, _| assert!(editor.slash_menu.is_some()));
     }
 
     #[gpui::test]

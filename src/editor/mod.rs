@@ -600,8 +600,13 @@ pub struct Editor {
     import_report_open: bool,
     /// The `/` menu, when open.
     slash_menu: Option<SlashMenu>,
+    /// A `/` menu hidden because nothing matches what is typed: deleting
+    /// the typo brings it back.
+    set_aside_slash_menu: Option<SlashMenu>,
     /// The `@` menu (mention a page), when open.
     mention_menu: Option<MentionMenu>,
+    /// The `@` menu hidden in the same way.
+    set_aside_mention_menu: Option<MentionMenu>,
     /// The database cell being edited, if any: it then receives the
     /// keyboard (see the `cell_editing` module).
     cell_editor: Option<cell_editing::CellEditor>,
@@ -835,7 +840,9 @@ impl Editor {
             import_report: None,
             import_report_open: false,
             slash_menu: None,
+            set_aside_slash_menu: None,
             mention_menu: None,
+            set_aside_mention_menu: None,
             cell_editor: None,
             property_menu: None,
             property_menu_closing_press: None,
@@ -1991,6 +1998,7 @@ impl Editor {
         // No `/` menu in the title, nor in code, where `/` is common.
         let typed_kind = self.page().blocks[new_caret.block].kind;
         if new_text == "/" && !matches!(typed_kind, BlockKind::Title | BlockKind::Code) {
+            self.set_aside_slash_menu = None;
             self.slash_menu = Some(SlashMenu {
                 block_index: new_caret.block,
                 slash_offset: range.start,
@@ -2205,6 +2213,8 @@ impl Editor {
         {
             self.slash_menu = None;
             self.mention_menu = None;
+            self.set_aside_slash_menu = None;
+            self.set_aside_mention_menu = None;
             self.pane.is_selecting = false;
             self.pane.block_selection = None;
             self.show_whiteboard(document_id);
@@ -2217,6 +2227,8 @@ impl Editor {
         self.forget_window_hover_state();
         self.slash_menu = None;
         self.mention_menu = None;
+        self.set_aside_slash_menu = None;
+        self.set_aside_mention_menu = None;
         self.pane.is_selecting = false;
         self.pane.table_scroll_x.clear();
         // View blocks start again from their "Rows shown", their new rows
@@ -2331,21 +2343,28 @@ impl Editor {
     /// Closes the `/` menu when it no longer makes sense: the cursor left it,
     /// the `/` was deleted, or nothing matches the query any more.
     fn refresh_slash_menu(&mut self) {
-        let Some(slash_menu) = &self.slash_menu else {
+        // A menu set aside is checked again like the open one.
+        let Some(slash_menu) = self
+            .slash_menu
+            .take()
+            .or_else(|| self.set_aside_slash_menu.take())
+        else {
             return;
         };
         let slash_offset = slash_menu.slash_offset;
-        let still_valid = slash_menu.block_index == self.pane.caret.block
+        let still_there = slash_menu.block_index == self.pane.caret.block
             && self.pane.caret.offset > slash_offset
-            && self.caret_block_text().get(slash_offset..slash_offset + 1) == Some("/")
-            && !self.slash_menu_items().is_empty();
-        if still_valid {
-            let item_count = self.slash_menu_items().len();
-            if let Some(slash_menu) = &mut self.slash_menu {
-                slash_menu.highlighted_item = slash_menu.highlighted_item.min(item_count - 1);
-            }
-        } else {
-            self.slash_menu = None;
+            && self.caret_block_text().get(slash_offset..slash_offset + 1) == Some("/");
+        if !still_there {
+            return;
+        }
+        // The items are read from the open menu.
+        self.slash_menu = Some(slash_menu);
+        let item_count = self.slash_menu_items().len();
+        if item_count == 0 {
+            self.set_aside_slash_menu = self.slash_menu.take();
+        } else if let Some(slash_menu) = &mut self.slash_menu {
+            slash_menu.highlighted_item = slash_menu.highlighted_item.min(item_count - 1);
         }
     }
 
