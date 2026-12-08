@@ -169,7 +169,7 @@ impl Editor {
             return Some(&equation_editor.field);
         }
         if let Some(date_editor) = &self.date_editor {
-            return Some(&date_editor.field);
+            return Some(date_editor.field());
         }
         if let Some(settings_panel) = &self.settings_panel {
             return Some(&settings_panel.reminder_time_field);
@@ -214,7 +214,7 @@ impl Editor {
             return Some(&mut equation_editor.field);
         }
         if let Some(date_editor) = &mut self.date_editor {
-            return Some(&mut date_editor.field);
+            return Some(date_editor.field_mut());
         }
         if let Some(settings_panel) = &mut self.settings_panel {
             return Some(&mut settings_panel.reminder_time_field);
@@ -250,9 +250,11 @@ impl Editor {
         if key == FieldKey::Backspace && self.remove_omnisearch_filter(cx) {
             return true;
         }
+        self.date_panel_before_typing();
         if let Some(field) = self.focused_field_mut() {
             field.apply(key);
         }
+        self.date_panel_after_typing();
         if let Some(cell_editor) = &mut self.cell_editor {
             cell_editor.highlighted_choice = 0;
         }
@@ -283,7 +285,7 @@ impl Editor {
             return self.apply_equation(cx);
         }
         if self.date_editor.is_some() {
-            return self.apply_date(cx);
+            return self.date_panel_enter(cx);
         }
         if self.settings_panel.is_some() {
             return self.apply_settings(cx);
@@ -349,7 +351,8 @@ impl Editor {
     /// Up and Down while a field has the focus: move the highlight of an
     /// options menu.
     pub(super) fn field_move_highlight(&mut self, down: bool, cx: &mut Context<Self>) {
-        if self.move_page_palette_highlight(down, cx)
+        if self.move_in_date_calendar(if down { 7 } else { -7 }, cx)
+            || self.move_page_palette_highlight(down, cx)
             || self.move_icon_highlight(down, cx)
             || self.move_block_menu_highlight(down, cx)
             || self.move_new_view_highlight(down, cx)
@@ -403,9 +406,11 @@ impl Editor {
         marked: bool,
         cx: &mut Context<Self>,
     ) {
+        self.date_panel_before_typing();
         if let Some(field) = self.focused_field_mut() {
             field.replace(range, new_text, marked);
         }
+        self.date_panel_after_typing();
         if let Some(cell_editor) = &mut self.cell_editor {
             cell_editor.highlighted_choice = 0;
         }

@@ -1198,6 +1198,7 @@ impl Editor {
     fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
         if self.switch_block_menu_page(false, cx)
             || self.leave_equation_field_by_arrow(false, cx)
+            || self.move_in_date_calendar(-1, cx)
             || self.field_key(FieldKey::Left, cx)
             // Over the block menu, an arrow with nothing to do stays there.
             || self.block_menu.is_some()
@@ -1224,6 +1225,7 @@ impl Editor {
     fn right(&mut self, _: &Right, _: &mut Window, cx: &mut Context<Self>) {
         if self.switch_block_menu_page(true, cx)
             || self.leave_equation_field_by_arrow(true, cx)
+            || self.move_in_date_calendar(1, cx)
             || self.field_key(FieldKey::Right, cx)
             // Over the block menu, an arrow with nothing to do stays there.
             || self.block_menu.is_some()
@@ -1837,6 +1839,10 @@ impl Editor {
 
     /// Cmd+Enter: ticks or unticks a to-do, or opens or closes a toggle.
     fn toggle_todo(&mut self, _: &ToggleTodo, _: &mut Window, cx: &mut Context<Self>) {
+        // The same keys confirm the date panel.
+        if self.confirm_date_panel_if_open(cx) {
+            return;
+        }
         // A field outside the page has the keyboard, or blocks are
         // selected: no cursor block to tick.
         if self.has_focused_field() || self.pane.block_selection.is_some() {
@@ -1879,7 +1885,8 @@ impl Editor {
     /// are in the core: `Page::tab`); other blocks stay. The cursor stays
     /// where it is.
     fn indent(&mut self, _: &Indent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.omnisearch_tab(cx)
+        if self.date_panel_tab(cx)
+            || self.omnisearch_tab(cx)
             || self.has_focused_field()
             || self.indent_selected_blocks(false, cx)
         {
@@ -1906,7 +1913,10 @@ impl Editor {
 
     /// Shift+Tab: moves the block one level up.
     fn outdent(&mut self, _: &Outdent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.has_focused_field() || self.indent_selected_blocks(true, cx) {
+        if self.date_panel_tab(cx)
+            || self.has_focused_field()
+            || self.indent_selected_blocks(true, cx)
+        {
             return;
         }
         self.start_undo_step(EditKind::Other);
