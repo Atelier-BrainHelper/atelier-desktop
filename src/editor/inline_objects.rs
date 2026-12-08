@@ -348,7 +348,9 @@ mod tests {
         )
         .with_marks(vec![TextMark::new(
             3..6,
-            TextStyle::Date { date: tomorrow },
+            TextStyle::Date {
+                date: tomorrow.into(),
+            },
         )]);
         let displayed_text = DisplayedText::new(&block, |_| unreachable!(), |_| None, today());
         assert_eq!(displayed_text.text, "on @Tomorrow");

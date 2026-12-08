@@ -170,9 +170,9 @@ use std::{
 
 use atelier_core::{
     AssetId, Block, BlockId, BlockKind, CalendarDate, Caret, CloseError, DocumentId, DocumentKind,
-    EditKind, Page, PageCaret, PageDeletion, TextMark, TextStyle, ViewId, ViewsOwner, Workspace,
-    blocks_from_markdown, decode_blocks, next_boundary, next_word_end, previous_boundary,
-    previous_word_start,
+    EditKind, Page, PageCaret, PageDeletion, TextMark, TextStyle, TimeOfDay, ViewId, ViewsOwner,
+    Workspace, blocks_from_markdown, decode_blocks, next_boundary, next_word_end,
+    previous_boundary, previous_word_start,
 };
 use gpui::{
     Action, AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler,
@@ -1886,7 +1886,7 @@ impl Editor {
     /// where it is.
     fn indent(&mut self, _: &Indent, _: &mut Window, cx: &mut Context<Self>) {
         if self.complete_mention_menu_date(cx)
-            || self.date_panel_tab(cx)
+            || self.date_panel_tab(true, cx)
             || self.omnisearch_tab(cx)
             || self.has_focused_field()
             || self.indent_selected_blocks(false, cx)
@@ -1914,7 +1914,7 @@ impl Editor {
 
     /// Shift+Tab: moves the block one level up.
     fn outdent(&mut self, _: &Outdent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.date_panel_tab(cx)
+        if self.date_panel_tab(false, cx)
             || self.has_focused_field()
             || self.indent_selected_blocks(true, cx)
         {
@@ -3373,6 +3373,10 @@ impl Editor {
                     .flatten()
                     .map(|marked_range| block_text.displayed_range(marked_range)),
                 equation_rooms: &rooms,
+                reminder_clock: Some((
+                    CalendarDate::now(),
+                    self.workspace.settings().default_reminder_time,
+                )),
             },
             is_ticked_todo,
             theme::palette(cx),
@@ -3895,6 +3899,9 @@ struct TextHighlights<'rooms> {
     /// The rooms of the equations drawn as formulas: blank, the formulas
     /// are painted over them (see `equation_render`).
     equation_rooms: &'rooms [Range<usize>],
+    /// Now, and the time a date without one rings: what tells a reminder
+    /// still to come from one that has passed.
+    reminder_clock: Option<(CalendarDate, TimeOfDay)>,
 }
 
 /// The pieces of a block's text that are drawn the same way: cut wherever
@@ -3913,6 +3920,7 @@ fn text_runs(
         selected: selected_range,
         marked: marked_range,
         equation_rooms,
+        reminder_clock,
     } = highlights;
     let mut style_changes = vec![0, text_length];
     for range in selected_range.iter().chain(marked_range.iter()) {
@@ -3953,9 +3961,11 @@ fn text_runs(
             // The room of an equation drawn as a formula: blank, in the
             // block's font, the formula is painted over it.
             let is_equation_room = equation_rooms.iter().any(|room| room.contains(&run_start));
-            let is_date = marks
+            let date = marks
                 .iter()
-                .any(|mark| mark.style.date().is_some() && mark.range.contains(&run_start));
+                .filter(|mark| mark.range.contains(&run_start))
+                .find_map(|mark| mark.style.date());
+            let is_date = date.is_some();
             let mut run_font = font.clone();
             if has_style(TextStyle::Bold) {
                 // Bold, or heavier if the block already is (a heading).
@@ -3985,8 +3995,16 @@ fn text_runs(
                 palette.accent
             } else if is_mention {
                 palette.text
-            } else if is_date {
-                palette.text_muted
+            } else if let Some(date) = date {
+                // A date with a reminder stands out; once it has rung, red,
+                // unless its to-do is ticked (and so struck through).
+                match reminder_clock
+                    .and_then(|(now, default_time)| Some(date.rings_at(default_time)? <= now))
+                {
+                    Some(true) if !struck_through => palette.danger,
+                    Some(false) => palette.accent,
+                    _ => palette.text_muted,
+                }
             } else {
                 color
             };
@@ -4892,6 +4910,32 @@ mod tests {
     }
 
     // --- Drawing styles ---------------------------------------------------------
+
+    #[test]
+    fn a_reminded_date_stands_out_and_turns_red_once_rung() {
+        use atelier_core::{CalendarDate, Reminder, TextDate, TextMark, TextStyle, TimeOfDay};
+
+        let christmas = CalendarDate::new(2026, 12, 25).unwrap();
+        let date = TextDate {
+            reminder: Some(Reminder::AtTime),
+            ..christmas.into()
+        };
+        let marks = [TextMark::new(0..3, TextStyle::Date { date })];
+        let palette = crate::theme::Palette::default();
+        let colour = |now: CalendarDate, ticked: bool| {
+            let highlights = super::TextHighlights {
+                reminder_clock: Some((now, TimeOfDay::new(8, 0).unwrap())),
+                ..Default::default()
+            };
+            let font = gpui::font("Inter");
+            super::text_runs(3, font, palette.text, &marks, highlights, ticked, &palette)[0].color
+        };
+        let before = christmas.add_days(-1).unwrap();
+        let after = christmas.add_days(1).unwrap();
+        assert_eq!(colour(before, false), palette.accent);
+        assert_eq!(colour(after, false), palette.danger);
+        assert_eq!(colour(after, true), palette.text_muted);
+    }
 
     #[test]
     fn styled_text_is_cut_into_runs_drawn_with_their_style() {

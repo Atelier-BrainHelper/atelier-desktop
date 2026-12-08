@@ -460,7 +460,7 @@ mod ui_tests {
         editor.read_with(cx, |editor, _| {
             let (_, date) = editor.page().date_at(1, 0).unwrap();
             let expected = CalendarDate::parse("tomorrow 9am", editor.today).unwrap();
-            assert_eq!(date, expected);
+            assert_eq!(date.start, expected);
         });
     }
 
@@ -597,7 +597,10 @@ mod ui_tests {
     fn journal_date(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> Option<CalendarDate> {
         editor.read_with(cx, |editor, _| {
             let block = &editor.page().blocks[1];
-            block.marks.iter().find_map(|mark| mark.style.date())
+            block
+                .marks
+                .iter()
+                .find_map(|mark| mark.style.date().map(|date| date.start))
         })
     }
 
