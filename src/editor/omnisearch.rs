@@ -16,7 +16,8 @@
 //! every frame: a search reads the database.
 
 use atelier_core::{
-    Caret, DocumentId, Excerpt, SearchFilter, SearchResult, first_match, search_words,
+    Caret, DocumentId, DocumentKind, Excerpt, OptionColor, SearchFilter, SearchResult, first_match,
+    search_words,
 };
 use gpui::{
     AnyElement, Context, Div, FontWeight, HighlightStyle, SharedString, StyledText, div,
@@ -65,6 +66,25 @@ impl Omnisearch {
     }
 }
 
+/// The colour of a filter's chip: the colour of the kind of document it
+/// looks for, so that a glance at the field says what is searched. `None`
+/// for the filters that aren't about one kind (they keep the accent).
+/// `inside_kind` is the kind of the document an `Inside` filter searches.
+fn filter_tone(filter: SearchFilter, inside_kind: Option<DocumentKind>) -> Option<OptionColor> {
+    let kind = match filter {
+        SearchFilter::PagesFirst => DocumentKind::Page,
+        SearchFilter::Databases => DocumentKind::Database,
+        SearchFilter::Whiteboards => DocumentKind::Whiteboard,
+        SearchFilter::Inside(_) => inside_kind?,
+        SearchFilter::Everything | SearchFilter::Titles | SearchFilter::Bin => return None,
+    };
+    Some(match kind {
+        DocumentKind::Page => OptionColor::Blue,
+        DocumentKind::Database => OptionColor::Green,
+        DocumentKind::Whiteboard => OptionColor::Purple,
+    })
+}
+
 /// The name a filter's chip shows. `inside_title` is the title of the
 /// document an `Inside` filter searches.
 fn filter_label(filter: SearchFilter, inside_title: &str) -> String {
@@ -75,7 +95,7 @@ fn filter_label(filter: SearchFilter, inside_title: &str) -> String {
         SearchFilter::Whiteboards => "Whiteboards".to_string(),
         SearchFilter::Titles => "Titles".to_string(),
         SearchFilter::Bin => "Bin".to_string(),
-        SearchFilter::Inside(_) => format!("In {}", displayed_title(inside_title)),
+        SearchFilter::Inside(_) => displayed_title(inside_title).to_string(),
     }
 }
 
@@ -230,12 +250,20 @@ impl Editor {
     pub(super) fn render_omnisearch_chip(&self, cx: &gpui::App) -> Option<Div> {
         let omnisearch = self.omnisearch()?;
         let filter = omnisearch.filter;
-        let inside_title = match filter {
-            SearchFilter::Inside(document) => self
-                .workspace
-                .info(document)
-                .map_or("", |info| info.title.as_str()),
-            _ => "",
+        let inside = match filter {
+            SearchFilter::Inside(document) => self.workspace.info(document),
+            _ => None,
+        };
+        let inside_title = inside.map_or("", |info| info.title.as_str());
+        let tone = if omnisearch.lists_commands {
+            None
+        } else {
+            filter_tone(filter, inside.map(|info| info.kind))
+        };
+        let palette = theme::palette(cx);
+        let (background, text_color) = match tone {
+            Some(color) => palette.option_colors(color),
+            None => (palette.accent_wash(), palette.accent),
         };
         let label = if omnisearch.lists_commands {
             COMMANDS_FILTER_NAME.to_string()
@@ -255,8 +283,8 @@ impl Editor {
                 .px(px(theme::OMNISEARCH_CHIP_PADDING_X))
                 .py(px(theme::OMNISEARCH_CHIP_PADDING_Y))
                 .rounded(px(theme::OMNISEARCH_CHIP_RADIUS))
-                .bg(theme::palette(cx).accent_wash())
-                .text_color(theme::palette(cx).accent)
+                .bg(background)
+                .text_color(text_color)
                 .text_size(px(theme::OMNISEARCH_CHIP_TEXT_SIZE))
                 .line_height(px(theme::OMNISEARCH_CHIP_LINE_HEIGHT))
                 .child(label),
@@ -323,6 +351,45 @@ mod tests {
     use super::*;
     use crate::editor::page_palette::PaletteChoice;
     use crate::editor::test_support::{is_drawn, open_editor_on};
+
+    #[test]
+    fn a_chip_shows_the_title_alone_inside_a_document() {
+        let inside = SearchFilter::Inside(DocumentId::new());
+        assert_eq!(filter_label(inside, "Emma"), "Emma");
+        assert_eq!(filter_label(inside, ""), "Untitled");
+    }
+
+    #[test]
+    fn a_chip_takes_the_colour_of_the_kind_it_searches() {
+        let inside = SearchFilter::Inside(DocumentId::new());
+        assert_eq!(
+            filter_tone(SearchFilter::PagesFirst, None),
+            Some(OptionColor::Blue)
+        );
+        assert_eq!(
+            filter_tone(SearchFilter::Databases, None),
+            Some(OptionColor::Green)
+        );
+        assert_eq!(
+            filter_tone(SearchFilter::Whiteboards, None),
+            Some(OptionColor::Purple)
+        );
+        assert_eq!(
+            filter_tone(inside, Some(DocumentKind::Page)),
+            Some(OptionColor::Blue)
+        );
+        assert_eq!(
+            filter_tone(inside, Some(DocumentKind::Database)),
+            Some(OptionColor::Green)
+        );
+        assert_eq!(
+            filter_tone(inside, Some(DocumentKind::Whiteboard)),
+            Some(OptionColor::Purple)
+        );
+        assert_eq!(filter_tone(inside, None), None, "a document that is gone");
+        assert_eq!(filter_tone(SearchFilter::Titles, None), None);
+        assert_eq!(filter_tone(SearchFilter::Bin, None), None);
+    }
 
     /// A page "Today" (opened), a page "Trip notes" saying where to sleep,
     /// a database "Books" with the rows "Dune" and "Kyoto guide", a
