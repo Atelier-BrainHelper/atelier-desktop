@@ -128,6 +128,7 @@ mod panel_motion;
 mod panel_resize;
 mod property_menu;
 mod read_only_banner;
+mod reminders;
 mod row_menu;
 mod row_selection;
 mod scroll_anchor;
@@ -607,6 +608,10 @@ pub struct Editor {
     mention_menu: Option<MentionMenu>,
     /// The `@` menu hidden in the same way.
     set_aside_mention_menu: Option<MentionMenu>,
+    /// What rings the reminders; none in most tests.
+    reminder_scheduler: Option<std::rc::Rc<dyn crate::reminders::ReminderScheduler>>,
+    /// The reminders last handed over, to only do it again when they change.
+    planned_reminders: Option<Vec<crate::reminders::PlannedReminder>>,
     /// The database cell being edited, if any: it then receives the
     /// keyboard (see the `cell_editing` module).
     cell_editor: Option<cell_editing::CellEditor>,
@@ -843,6 +848,8 @@ impl Editor {
             set_aside_slash_menu: None,
             mention_menu: None,
             set_aside_mention_menu: None,
+            reminder_scheduler: None,
+            planned_reminders: None,
             cell_editor: None,
             property_menu: None,
             property_menu_closing_press: None,
@@ -982,6 +989,8 @@ impl Editor {
         cx.hide();
         file_blocks::forget_opened_files();
         self.log_page_repairs();
+        // A reminder set a moment before quitting is handed over too.
+        self.schedule_reminders();
         // The editor goes right after: it keeps an empty workspace meanwhile.
         let workspace = std::mem::replace(&mut self.workspace, Workspace::new());
         // A save that fails gives the workspace back: tried once more (a
@@ -1035,6 +1044,7 @@ impl Editor {
                 "your changes couldn't be saved ({error}): Atelier tries again at the next change"
             )),
         }
+        self.schedule_reminders();
         for error in self.workspace.take_load_errors() {
             self.show_notice(error.to_string());
         }
@@ -1846,7 +1856,11 @@ impl Editor {
 
     /// Cmd+Enter: ticks or unticks a to-do, or opens or closes a toggle.
     fn toggle_todo(&mut self, _: &ToggleTodo, _: &mut Window, cx: &mut Context<Self>) {
-        // The same keys confirm the date panel.
+        // The same keys take a reminder of the `@` menu as it is, and
+        // confirm the date panel.
+        if self.take_mention_reminder(cx) {
+            return;
+        }
         if self.confirm_date_panel_if_open(cx) {
             return;
         }

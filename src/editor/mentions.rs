@@ -11,13 +11,17 @@
 //!   Today, Tomorrow and Yesterday, and whatever date the query reads as
 //!   (`@dec 25 at 5pm`); a query that reads as a date lists the dates
 //!   first. Tab on a date writes it out, ready for a time.
+//! - `@remind` (or `@remind me friday`) offers dates with a reminder. Enter
+//!   takes one, going on to its time in the date panel when the typed words
+//!   gave a day and no time; Cmd+Enter takes it as it is; Tab or "Custom…"
+//!   opens the panel on it.
 //! - A click on a mention opens its page. A page in the trash is drawn
 //!   "@Deleted page"; one deleted for good has no mentions left (the core
 //!   removes them).
 //! - Under the last block, "Backlinks" lists the pages that mention the
 //!   open page.
 
-use atelier_core::{CalendarDate, Caret, DocumentId, EditKind};
+use atelier_core::{CalendarDate, Caret, DocumentId, EditKind, Reminder, TextDate, TimeOfDay};
 use gpui::{AnyElement, Context, CursorStyle, div, prelude::*, px};
 
 use super::icon_picker::DisplayedIcon;
@@ -29,7 +33,7 @@ use crate::theme;
 const MENTION_MENU_LENGTH: usize = 8;
 
 /// The icon of the dates in the `@` menu.
-const DATE_ICON: &str = "📅";
+const DATE_ICON: &str = "icons/calendar-1.svg";
 
 /// One choice of the `@` menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,11 +42,107 @@ pub(super) enum MentionMenuItem {
     Page(DocumentId),
     /// This date.
     Date(CalendarDate),
+    /// A date with a reminder.
+    Reminder {
+        /// What the menu calls it ("This evening").
+        name: &'static str,
+        date: TextDate,
+        /// The typed words gave a day and no time: the panel asks for it.
+        asks_time: bool,
+    },
+    /// The date panel, starting from this date.
+    CustomReminder(TextDate),
+}
+
+/// The time "This evening" rings.
+const EVENING_HOUR: u8 = 18;
+
+/// What follows `remind` or `remind me` in a query that asks for a
+/// reminder, empty while the words themselves are being typed.
+fn reminder_words(query: &str) -> Option<String> {
+    let lowercase = query.trim().to_lowercase();
+    if !lowercase.is_empty() && "remind me".starts_with(&lowercase) {
+        return Some(String::new());
+    }
+    let rest = lowercase.strip_prefix("remind ")?.trim_start();
+    let rest = match rest.strip_prefix("me") {
+        Some(after) if after.is_empty() || after.starts_with(' ') => after.trim_start(),
+        _ => rest,
+    };
+    Some(rest.to_string())
+}
+
+/// The reminders offered for the words after `remind`, seen from `now`; a
+/// day without a time rings at `default_time`.
+fn reminder_items(words: &str, now: CalendarDate, default_time: TimeOfDay) -> Vec<MentionMenuItem> {
+    let today = now.with_time(None);
+    let reminded = |start: CalendarDate| TextDate {
+        reminder: Some(Reminder::AtTime),
+        ..start.into()
+    };
+    let item = |name, start: CalendarDate, asks_time| MentionMenuItem::Reminder {
+        name,
+        date: reminded(start),
+        asks_time,
+    };
+    let at_default = |day: CalendarDate| day.with_time(Some(default_time));
+    let tomorrow = CalendarDate::parse("tomorrow", today).map(at_default);
+    let custom = |start: Option<CalendarDate>| {
+        start.map(|start| MentionMenuItem::CustomReminder(reminded(start)))
+    };
+
+    if words.is_empty() {
+        let evening = today.with_time(TimeOfDay::new(EVENING_HOUR, 0));
+        let monday = CalendarDate::parse("next monday", today).map(at_default);
+        return (evening > now)
+            .then(|| item("This evening", evening, false))
+            .into_iter()
+            .chain(tomorrow.map(|start| item("Tomorrow", start, false)))
+            .chain(monday.map(|start| item("Next Monday", start, false)))
+            .chain(custom(tomorrow))
+            .collect();
+    }
+    if let Some(typed) = CalendarDate::parse(words, today) {
+        let start = match typed.time() {
+            Some(_) => typed,
+            None => at_default(typed),
+        };
+        return std::iter::once(item("Remind me", start, typed.time().is_none()))
+            .chain(custom(Some(start)))
+            .collect();
+    }
+    if CalendarDate::may_become_a_date(words) {
+        return custom(tomorrow).into_iter().collect();
+    }
+    Vec::new()
 }
 
 /// The days the `@` menu always offers, by name: typing the start of a
 /// name (`@tom`) keeps it in the list.
 const NAMED_DAYS: [&str; 3] = ["today", "tomorrow", "yesterday"];
+
+/// The icon of the reminders in the `@` menu.
+const REMINDER_ICON: &str = "icons/bell-plus.svg";
+
+/// The heading of the group an item of the `@` menu is in.
+fn section_of(item: MentionMenuItem) -> &'static str {
+    match item {
+        MentionMenuItem::Page(_) => "Mention a page",
+        MentionMenuItem::Date(_) => "Date",
+        MentionMenuItem::Reminder { .. } | MentionMenuItem::CustomReminder(_) => "Reminder",
+    }
+}
+
+/// Whether the date panel opens once an item of the `@` menu is chosen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PanelAfter {
+    /// Never.
+    No,
+    /// For "Custom…", and for a reminder still missing its time.
+    AsTheItemAsks,
+    /// For any reminder, on its date (Tab).
+    DateField,
+}
 
 /// State of the `@` menu while it is open.
 pub(super) struct MentionMenu {
@@ -106,6 +206,15 @@ impl Editor {
     /// date.
     pub(super) fn mention_menu_items(&self) -> Vec<MentionMenuItem> {
         let query = self.mention_menu_query().unwrap_or("");
+        let words = reminder_words(query);
+        let reminders = words.as_ref().map_or_else(Vec::new, |words| {
+            let default_time = self.workspace.settings().default_reminder_time;
+            reminder_items(words, CalendarDate::now(), default_time)
+        });
+        // A date asked for after `remind` leaves no room for pages.
+        if words.is_some_and(|words| !words.is_empty()) {
+            return reminders;
+        }
         let mut pages = self.workspace.documents_matching(query);
         pages.truncate(MENTION_MENU_LENGTH);
         let pages = pages.into_iter().map(MentionMenuItem::Page);
@@ -122,10 +231,13 @@ impl Editor {
             }
         }
         let dates = dates.into_iter().map(MentionMenuItem::Date);
-        if typed_date.is_some() {
+        // From three letters, `rem` means a reminder more than a page.
+        if query.len() >= 3 && !reminders.is_empty() {
+            reminders.into_iter().chain(pages).chain(dates).collect()
+        } else if typed_date.is_some() {
             dates.chain(pages).collect()
         } else {
-            pages.chain(dates).collect()
+            pages.chain(dates).chain(reminders).collect()
         }
     }
 
@@ -202,9 +314,13 @@ impl Editor {
         else {
             return false;
         };
-        let Some(&MentionMenuItem::Date(chosen_date)) = items.get(mention_menu.highlighted_item)
-        else {
-            return false;
+        let chosen_date = match items.get(mention_menu.highlighted_item) {
+            Some(&MentionMenuItem::Date(date)) => date,
+            // Tab on a reminder opens the date panel on it.
+            Some(MentionMenuItem::Reminder { .. } | MentionMenuItem::CustomReminder(_)) => {
+                return self.choose_in_mention_menu(None, PanelAfter::DateField, cx);
+            }
+            _ => return false,
         };
         let typed = query.trim();
         let lowercase_typed = typed.to_lowercase();
@@ -234,6 +350,30 @@ impl Editor {
         clicked_item: Option<usize>,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.choose_in_mention_menu(clicked_item, PanelAfter::AsTheItemAsks, cx)
+    }
+
+    /// Cmd+Enter on a reminder of the `@` menu: takes it without opening
+    /// the date panel. Returns whether it did.
+    pub(super) fn take_mention_reminder(&mut self, cx: &mut Context<Self>) -> bool {
+        let highlighted = self.mention_menu.as_ref().map(|menu| menu.highlighted_item);
+        let is_reminder = highlighted.is_some_and(|highlighted| {
+            matches!(
+                self.mention_menu_items().get(highlighted),
+                Some(MentionMenuItem::Reminder { .. })
+            )
+        });
+        is_reminder && self.choose_in_mention_menu(None, PanelAfter::No, cx)
+    }
+
+    /// Puts the chosen item in the text, then opens the date panel on it
+    /// when `panel_after` and the item say so.
+    fn choose_in_mention_menu(
+        &mut self,
+        clicked_item: Option<usize>,
+        panel_after: PanelAfter,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let items = self.mention_menu_items();
         let Some(mention_menu) = self.mention_menu.take() else {
             return false;
@@ -252,9 +392,25 @@ impl Editor {
             match chosen_item {
                 MentionMenuItem::Page(chosen_page) => page.insert_mention(at_caret, chosen_page),
                 MentionMenuItem::Date(chosen_date) => page.insert_date(at_caret, chosen_date),
+                MentionMenuItem::Reminder { date, .. } | MentionMenuItem::CustomReminder(date) => {
+                    page.insert_date(at_caret, date)
+                }
             }
         });
         self.set_caret(caret_after_mention.unwrap_or(at_caret), cx);
+        let (opens_panel, on_time) = match (panel_after, chosen_item) {
+            (PanelAfter::No, _) => (false, false),
+            (_, MentionMenuItem::CustomReminder(_)) => (true, false),
+            (PanelAfter::DateField, MentionMenuItem::Reminder { .. }) => (true, false),
+            (_, MentionMenuItem::Reminder { asks_time, .. }) => (asks_time, asks_time),
+            _ => (false, false),
+        };
+        if opens_panel {
+            self.open_date_editor_on(block_index, at_caret.offset, cx);
+            if on_time {
+                self.focus_date_panel_time();
+            }
+        }
         true
     }
 
@@ -289,27 +445,26 @@ impl Editor {
                 )
             })
             .children(items.iter().enumerate().map(|(item_index, &item)| {
-                let starts_a_section = item_index == 0
-                    || matches!(
-                        (items[item_index - 1], item),
-                        (MentionMenuItem::Page(_), MentionMenuItem::Date(_))
-                            | (MentionMenuItem::Date(_), MentionMenuItem::Page(_))
-                    );
+                let starts_a_section =
+                    item_index == 0 || section_of(items[item_index - 1]) != section_of(item);
                 let (icon, label) = match item {
                     MentionMenuItem::Page(page) => {
                         let info = self.workspace.info(page);
                         let title = displayed_title(info.map_or("", |info| info.title.as_str()));
                         (displayed_icon(info), title.to_string())
                     }
-                    MentionMenuItem::Date(date) => (
-                        DisplayedIcon::Emoji(DATE_ICON.into()),
-                        date.label(self.today),
+                    MentionMenuItem::Date(date) => {
+                        (DisplayedIcon::Symbol(DATE_ICON), date.label(self.today))
+                    }
+                    MentionMenuItem::Reminder { name, date, .. } => (
+                        DisplayedIcon::Symbol(REMINDER_ICON),
+                        format!("{name} · {}", date.label(self.today)),
                     ),
+                    MentionMenuItem::CustomReminder(_) => {
+                        (DisplayedIcon::Symbol(REMINDER_ICON), "Custom…".to_string())
+                    }
                 };
-                let section_heading = match item {
-                    MentionMenuItem::Page(_) => "Mention a page",
-                    MentionMenuItem::Date(_) => "Date",
-                };
+                let section_heading = section_of(item);
                 div()
                     .when(starts_a_section, |item_element| {
                         item_element.child(
@@ -506,6 +661,70 @@ mod ui_tests {
         editor.read_with(cx, |editor, _| assert!(editor.slash_menu.is_none()));
         cx.simulate_keystrokes("backspace backspace");
         editor.read_with(cx, |editor, _| assert!(editor.slash_menu.is_some()));
+    }
+
+    fn journal_reminder(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> Option<TextDate> {
+        editor.read_with(cx, |editor, _| {
+            editor.page().date_at(1, 0).map(|(_, date)| date)
+        })
+    }
+
+    #[gpui::test]
+    fn remind_with_a_day_goes_on_to_the_time(cx: &mut TestAppContext) {
+        let (editor, cx, _) = journal(cx);
+        type_mention_query("remind me 2027-03-02", cx);
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("14:30");
+        cx.simulate_keystrokes("secondary-enter");
+        let date = journal_reminder(&editor, cx).unwrap();
+        assert_eq!(date.start.to_string(), "2027-03-02 14:30");
+        assert_eq!(date.reminder, Some(Reminder::AtTime));
+        editor.read_with(cx, |editor, _| assert!(editor.date_editor.is_none()));
+    }
+
+    #[gpui::test]
+    fn remind_with_a_time_or_command_enter_needs_no_panel(cx: &mut TestAppContext) {
+        let (editor, cx, _) = journal(cx);
+        type_mention_query("remind 2027-03-02 9am", cx);
+        cx.simulate_keystrokes("enter");
+        editor.read_with(cx, |editor, _| assert!(editor.date_editor.is_none()));
+        assert!(journal_reminder(&editor, cx).unwrap().reminder.is_some());
+        cx.simulate_keystrokes("secondary-z");
+        cx.simulate_keystrokes("secondary-a backspace");
+        type_mention_query("remind", cx);
+        cx.simulate_keystrokes("secondary-enter");
+        editor.read_with(cx, |editor, _| assert!(editor.date_editor.is_none()));
+    }
+
+    #[gpui::test]
+    fn tab_on_a_reminder_opens_the_panel_on_it(cx: &mut TestAppContext) {
+        let (editor, cx, _) = journal(cx);
+        type_mention_query("remind", cx);
+        cx.simulate_keystrokes("tab");
+        editor.read_with(cx, |editor, _| assert!(editor.date_editor.is_some()));
+        assert!(journal_reminder(&editor, cx).unwrap().reminder.is_some());
+    }
+
+    #[test]
+    fn an_evening_already_gone_is_not_offered() {
+        let eight = TimeOfDay::new(8, 0).unwrap();
+        let day = CalendarDate::new(2026, 12, 8).unwrap();
+        let names = |hour| {
+            reminder_items("", day.with_time(TimeOfDay::new(hour, 0)), eight)
+                .into_iter()
+                .filter_map(|item| match item {
+                    MentionMenuItem::Reminder { name, .. } => Some(name),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(9), ["This evening", "Tomorrow", "Next Monday"]);
+        assert_eq!(names(19), ["Tomorrow", "Next Monday"]);
+        assert_eq!(
+            reminder_words("remind me friday").as_deref(),
+            Some("friday")
+        );
+        assert_eq!(reminder_words("kyoto"), None);
     }
 
     #[gpui::test]

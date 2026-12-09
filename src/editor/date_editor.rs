@@ -599,6 +599,13 @@ impl Editor {
         }
     }
 
+    /// Puts the keyboard of the open panel on the time.
+    pub(super) fn focus_date_panel_time(&mut self) {
+        if let Some(date_editor) = &mut self.date_editor {
+            date_editor.focus_on(PanelFocus::TimeField);
+        }
+    }
+
     /// Escape, or the cursor going elsewhere: the date panel closes without
     /// changing anything more. Returns `false` when it wasn't open.
     pub(super) fn close_date_editor(&mut self, cx: &mut Context<Self>) -> bool {

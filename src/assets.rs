@@ -38,8 +38,16 @@ const ICONS: &[(&str, &[u8])] = &[
         "icons/baseline.svg",
         include_bytes!("../assets/icons/baseline.svg"),
     ),
+    (
+        "icons/bell-plus.svg",
+        include_bytes!("../assets/icons/bell-plus.svg"),
+    ),
     ("icons/bell.svg", include_bytes!("../assets/icons/bell.svg")),
     ("icons/bold.svg", include_bytes!("../assets/icons/bold.svg")),
+    (
+        "icons/calendar-1.svg",
+        include_bytes!("../assets/icons/calendar-1.svg"),
+    ),
     (
         "icons/calendar.svg",
         include_bytes!("../assets/icons/calendar.svg"),

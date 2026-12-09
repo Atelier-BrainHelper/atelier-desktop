@@ -41,6 +41,7 @@ mod newer_workspace_screen;
 mod page_icons;
 mod perf;
 mod preferences;
+mod reminders;
 mod sample;
 mod startup;
 mod stress_databases;
@@ -238,6 +239,7 @@ fn open_editor_window_after_update(
                         editor.use_preferences_file(preferences_file);
                     }
                     editor.start_backups(cx);
+                    editor.use_reminder_scheduler(std::rc::Rc::new(reminders::SystemReminders));
                     if std::env::args().any(|arg| arg == "--typing-test") {
                         editor.start_typing_test(cx);
                     }
@@ -254,6 +256,13 @@ fn open_editor_window_after_update(
             cx.activate(true);
         })
         .expect("the main window closed during startup");
+    // A click on a reminder's notification opens its page.
+    cx.on_system_notification_response(move |response, cx| {
+        cx.activate(true);
+        window
+            .update(cx, |editor, _, cx| editor.open_reminder(&response.tag, cx))
+            .ok();
+    });
 }
 
 /// The version that ran on this device before this one, if Atelier was
