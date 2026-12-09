@@ -485,6 +485,7 @@ impl Editor {
                             .py(px(4.))
                             .rounded(px(4.))
                             .flex()
+                            .items_center()
                             .gap(px(8.))
                             .cursor(CursorStyle::PointingHand)
                             .when(item_index == highlighted_item, |item| {
