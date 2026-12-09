@@ -33,9 +33,9 @@ The three repositories are cloned side by side: the app builds the core from
 
 ```bash
 mkdir Atelier && cd Atelier
-git clone git@github.com:Atelier-BrainHelper/atelier-core.git
-git clone git@github.com:Atelier-BrainHelper/atelier-desktop.git
-git clone git@github.com:Atelier-BrainHelper/atelier-docs.git
+git clone git@github.com:atelier-workspace/atelier-core.git
+git clone git@github.com:atelier-workspace/atelier-desktop.git
+git clone git@github.com:atelier-workspace/atelier-docs.git
 cd atelier-desktop
 git -C ../atelier-core switch proto && git -C ../atelier-docs switch proto && git switch proto
 ```

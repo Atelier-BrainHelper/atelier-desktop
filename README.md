@@ -10,9 +10,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Atelier-BrainHelper/atelier-desktop/releases">Download</a>
+  <a href="https://github.com/atelier-workspace/atelier-desktop/releases">Download</a>
   ·
-  <a href="https://github.com/Atelier-BrainHelper/atelier-desktop/issues">Report a problem</a>
+  <a href="https://github.com/atelier-workspace/atelier-desktop/issues">Report a problem</a>
   ·
   <a href="DEVELOPING.md">Build it yourself</a>
 </p>
@@ -55,7 +55,7 @@ them in databases, and lay them out on whiteboards. Its principles:
 ## Install
 
 Download the latest version from the
-[Releases](https://github.com/Atelier-BrainHelper/atelier-desktop/releases):
+[Releases](https://github.com/atelier-workspace/atelier-desktop/releases):
 
 - **macOS** (Apple silicon): the `.dmg`. The app is not
   notarised yet: the first time, open it with a right-click › Open.

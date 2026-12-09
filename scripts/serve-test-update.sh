@@ -95,7 +95,7 @@ feed_path, version, platform, path, size, signature_path = sys.argv[1:]
 feed = {
     "version": version,
     "date": "2026-12-03",
-    "notes": "https://github.com/Atelier-BrainHelper/atelier-desktop/releases",
+    "notes": "https://github.com/atelier-workspace/atelier-desktop/releases",
     # The same workspace format as the running app: nothing to make ready.
     "format": int(open("../atelier-core/src/storage/sqlite.rs").read().split("pub const SCHEMA_VERSION: u32 = ")[1].split(";")[0]),
     "downloads": {

@@ -22,12 +22,12 @@ const LAST_VERSION_FILE_NAME: &str = "last-version.txt";
 /// Where the release notes of each version are read, until the website has
 /// its own page: the GitHub Release of its tag.
 const RELEASE_NOTES_ADDRESS: &str =
-    "https://github.com/Atelier-BrainHelper/atelier-desktop/releases/tag/v";
+    "https://github.com/atelier-workspace/atelier-desktop/releases/tag/v";
 
 /// Where the newest version of Atelier is downloaded: what "Update
 /// Atelier" opens when the updater can't get it.
 pub const LATEST_RELEASE_ADDRESS: &str =
-    "https://github.com/Atelier-BrainHelper/atelier-desktop/releases/latest";
+    "https://github.com/atelier-workspace/atelier-desktop/releases/latest";
 
 /// The address of the release notes of `version` ("What's new").
 pub fn release_notes_address(version: &str) -> String {
