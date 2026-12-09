@@ -202,12 +202,7 @@ fn open_folder(folder: &Path, mut vault: Box<dyn KeyVault>) -> Startup {
         Err(StoreError::WrongDatabase) => return Startup::WrongDatabase(folder.to_path_buf()),
         Err(error) => return Startup::Failed(error.to_string().into()),
     };
-    let failed_in_folder = |failure: OpenFailure| {
-        Startup::Failed(OpenFailure {
-            folder: Some(folder.to_path_buf()),
-            ..failure
-        })
-    };
+    let failed_in_folder = |failure: OpenFailure| failure_in_folder(failure, folder);
     match opened {
         OpenedFolder::Unlocked(workspace) => match ready_to_show(workspace) {
             Ok((workspace, start_page)) => Startup::Ready(Box::new(workspace), start_page),
@@ -224,8 +219,20 @@ fn open_folder(folder: &Path, mut vault: Box<dyn KeyVault>) -> Startup {
             Startup::DatabaseMissing(Box::new(missing), vault)
         }
         OpenedFolder::NeedsUpgrade(pending) => Startup::NeedsUpgrade(Box::new(pending)),
-        OpenedFolder::Newer(newer) => open_newer(newer),
+        OpenedFolder::Newer(newer) => match open_newer(newer) {
+            Startup::Failed(failure) => failed_in_folder(failure),
+            other => other,
+        },
     }
+}
+
+/// `failure` as a startup result that knows the workspace's `folder`, so
+/// its window can offer to open it.
+fn failure_in_folder(failure: OpenFailure, folder: &Path) -> Startup {
+    Startup::Failed(OpenFailure {
+        folder: Some(folder.to_path_buf()),
+        ..failure
+    })
 }
 
 /// A workspace a newer Atelier updated: opened read-only when this
@@ -483,6 +490,18 @@ mod tests {
             detail("This version reads format"),
             Some(PAGE_FORMAT_VERSION.to_string())
         );
+    }
+
+    #[test]
+    fn a_failure_keeps_the_workspace_folder_so_the_window_can_open_it() {
+        let folder = Path::new("/somewhere/workspace");
+        let Startup::Failed(failure) =
+            failure_in_folder(OpenFailure::from("broken".to_string()), folder)
+        else {
+            panic!("a failure stays a failure");
+        };
+        assert_eq!(failure.folder.as_deref(), Some(folder));
+        assert_eq!(failure.message, "broken");
     }
 
     /// Keys kept in plain files of the test folder, so they survive between
