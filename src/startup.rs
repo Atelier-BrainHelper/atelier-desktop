@@ -200,7 +200,7 @@ fn open_folder(folder: &Path, mut vault: Box<dyn KeyVault>) -> Startup {
         Ok(opened) => opened,
         Err(StoreError::AlreadyOpen(_)) => return Startup::AlreadyOpen,
         Err(StoreError::WrongDatabase) => return Startup::WrongDatabase(folder.to_path_buf()),
-        Err(error) => return Startup::Failed(error.to_string().into()),
+        Err(error) => return open_error(error, folder),
     };
     let failed_in_folder = |failure: OpenFailure| failure_in_folder(failure, folder);
     match opened {
@@ -224,6 +224,12 @@ fn open_folder(folder: &Path, mut vault: Box<dyn KeyVault>) -> Startup {
             other => other,
         },
     }
+}
+
+/// The startup result for a workspace folder that can't be opened (a
+/// layout this version refuses, a damaged database…), with its folder.
+fn open_error(error: StoreError, folder: &Path) -> Startup {
+    failure_in_folder(error.to_string().into(), folder)
 }
 
 /// `failure` as a startup result that knows the workspace's `folder`, so
@@ -530,6 +536,20 @@ mod tests {
             }
             _ => panic!("this computer has the key now"),
         }
+    }
+
+    #[test]
+    fn a_workspace_refused_for_its_layout_keeps_its_folder_for_the_window() {
+        let folder = Path::new("/somewhere/workspace");
+        let refused = StoreError::OlderPrototypeDatabase {
+            found: 10,
+            supported: 11,
+        };
+        let Startup::Failed(failure) = open_error(refused, folder) else {
+            panic!("a refused workspace is a failure");
+        };
+        assert_eq!(failure.folder.as_deref(), Some(folder));
+        assert!(failure.message.contains("layout 10"), "{}", failure.message);
     }
 
     #[test]
