@@ -52,8 +52,8 @@ fn add_sub_page(
 }
 
 /// Writes the welcome pages into `workspace` (a new, empty one): a short
-/// tour of what the prototype can do, as editable pages. Returns the
-/// welcome page.
+/// tour of what Atelier can do, as editable pages. Returns the welcome
+/// page.
 pub fn fill_welcome(workspace: &mut Workspace) -> DocumentId {
     use BlockKind::*;
 
@@ -65,23 +65,96 @@ pub fn fill_welcome(workspace: &mut Workspace) -> DocumentId {
         &[
             (
                 Paragraph,
-                "Phase 0 prototype: a native block editor, written in Rust with GPUI. Everything you see can be edited with the keyboard, and is saved as you type.",
+                "Atelier is a native workspace for notes, databases and whiteboards. Your pages are saved on this computer, encrypted, as you type, and everything works from the keyboard.",
             ),
             (Heading2, "Try it"),
-            (
-                Todo { checked: true },
-                "Type text, with accents, emoji 👍🏽 and Japanese input (IME)",
-            ),
             (Todo { checked: false }, "Type \"/\" to open the block menu"),
             (
                 Todo { checked: false },
-                "Type \"/page\" to create a sub-page, then rename it",
+                "Type \"@\" to mention a page, or to add a date: try \"@tomorrow\" or \"@remind me at 5pm\"",
             ),
             (
                 Todo { checked: false },
-                "Open the pages below, then go back with ← or ⌘[",
+                "Press ⌘K to search every page, database and whiteboard by title and by content",
+            ),
+            (
+                Todo { checked: false },
+                "Open the pages below, then go back with ⌘[ or a two-finger swipe",
+            ),
+            (
+                Todo { checked: false },
+                "Open the Settings with ⌘, and search them: Appearance, colours, backups…",
+            ),
+            (Heading2, "What you can do"),
+            (
+                Bulleted,
+                "Write with blocks: headings, lists, to-dos, toggles, callouts, code, images, files and equations",
+            ),
+            (
+                Bulleted,
+                "Nest pages in pages, and move, duplicate or delete anything, with undo for all of it",
+            ),
+            (
+                Bulleted,
+                "Keep databases as a table, a gallery or a board, with sorts, filters, many kinds of properties, and views you can show inside any page",
+            ),
+            (
+                Bulleted,
+                "Copy rows and paste them into another database, or lock a database so its properties and views stay as they are",
+            ),
+            (
+                Bulleted,
+                "Lay out ideas freely on whiteboards, with cards you can move around",
+            ),
+            (
+                Bulleted,
+                "Put dates in your text: click one to change it, give it an end date, or add a reminder that rings",
+            ),
+            (
+                Bulleted,
+                "Bring your notes from Notion: Settings › Import takes an HTML export (.zip), with pages, databases, rows, sorts and column widths",
+            ),
+            (
+                Bulleted,
+                "Back up automatically, and export every page as Markdown or HTML to read it without Atelier",
             ),
             (Heading2, "Pages"),
+        ],
+    );
+    add_sub_page(
+        workspace,
+        welcome_page,
+        "✨",
+        "What's new",
+        &[
+            (
+                Bulleted,
+                "A date panel: a calendar, an optional time, an end date and a reminder, opened by a click on any date",
+            ),
+            (
+                Bulleted,
+                "Reminders: \"@remind me tomorrow at 9am\", or add one from the date panel. They show as notifications on macOS; Linux doesn't ring yet",
+            ),
+            (
+                Bulleted,
+                "A better Notion import: sorts, the order of the columns and their widths come with each database",
+            ),
+            (
+                Bulleted,
+                "Settings and the list of keyboard shortcuts have a search field, and the shortcuts are sorted in clearer sections",
+            ),
+            (
+                Bulleted,
+                "The search shows what you are searching in a coloured chip: blue for pages, green for databases, purple for whiteboards",
+            ),
+            (
+                Bulleted,
+                "Copy rows into another database, and lock a database against changes to its properties and views",
+            ),
+            (
+                Bulleted,
+                "Two-finger swipes on the trackpad go back and forward between pages (macOS)",
+            ),
         ],
     );
     add_sub_page(
@@ -91,85 +164,33 @@ pub fn fill_welcome(workspace: &mut Workspace) -> DocumentId {
         "Keyboard shortcuts",
         &[
             (
+                Paragraph,
+                "Every shortcut is listed, as you type it on your keyboard, in Settings › Keyboard shortcuts. Type a word in its search field to find one.",
+            ),
+            (Heading3, "The ones to start with"),
+            (
                 Bulleted,
-                "Enter splits the block; on an empty list item, it turns back into text",
+                "⌘K searches, and runs commands (type \"cmd\", then Tab)",
+            ),
+            (Bulleted, "⌘/ opens the block menu on the selected blocks"),
+            (
+                Bulleted,
+                "⌘⌥1 to ⌘⌥7 turn a block into a heading, a list, a to-do or a toggle",
             ),
             (
                 Bulleted,
-                "Backspace at the start of a block: removes its type, then merges it with the block above",
+                "⌘B, ⌘I, ⌘U, ⌘E style the selected text; ⌘K links it",
             ),
             (
                 Bulleted,
-                "Backspace under a page block jumps over it: pages are never deleted by accident",
+                "Tab nests a block under the one above, ⇧Tab moves it back",
             ),
-            (
-                Bulleted,
-                "⌘⌥0 to ⌘⌥7: Text, Heading 1-3, To-do, Bullets, Numbers, Toggle",
-            ),
-            (
-                Bulleted,
-                "⌘Enter ticks a to-do, or opens and closes a toggle",
-            ),
-            (
-                Bulleted,
-                "Tab nests a list item or toggle under the block above, ⇧Tab moves it back",
-            ),
-            (
-                Bulleted,
-                "Esc selects the block, ⇧↑ / ⇧↓ select more, or drag from the margin",
-            ),
-            (
-                Bulleted,
-                "On selected blocks: Delete, Tab, ⌘D duplicates, ⌘C copies, Enter edits",
-            ),
-            (
-                Bulleted,
-                "Drag the ⋮⋮ handle left of a block to move it; drag right to nest it",
-            ),
-            (
-                Bulleted,
-                "⌘⇧↑ / ⌘⇧↓ move a block (or the selected ones) up or down",
-            ),
-            (
-                Bulleted,
-                "Click the ⋮⋮ handle, or right-click a block: Turn into, Duplicate, Copy, Delete",
-            ),
-            (
-                Bulleted,
-                "Copy blocks and paste them anywhere; paste Markdown and it becomes blocks",
-            ),
-            (
-                Bulleted,
-                "```  starts a code block: Enter adds a line, Enter on an empty line leaves it",
-            ),
-            (
-                Bulleted,
-                "⌘B bold, ⌘I italic, ⌘U underline, ⌘⇧S strikethrough, ⌘E inline code",
-            ),
-            (
-                Bulleted,
-                "Type **bold**, *italic*, ~~strikethrough~~ or `code`; ⌘K links the selected text",
-            ),
-            (
-                Bulleted,
-                "Block menu › Font › Serif draws a block in a serif font",
-            ),
+            (Bulleted, "⌘⇧↑ and ⌘⇧↓ move the selected blocks"),
             (Bulleted, "⌘[ and ⌘] go back and forward between pages"),
+            (Bulleted, "⌘, opens the Settings, and ⌘S hides the sidebar"),
             (
-                Bulleted,
-                "\"…\" on a page in the sidebar moves it to the Bin, at the bottom: restore it from there",
-            ),
-            (
-                Bulleted,
-                "⌘Z / ⌘⇧Z undo and redo, even a page moved to the Bin",
-            ),
-            (
-                Bulleted,
-                "⌥← / ⌥→ by word, ⌘← / ⌘→ start and end of block, double and triple click",
-            ),
-            (
-                Bulleted,
-                "⌥⌫ deletes the previous word, ⌘⌫ everything before the cursor in the block",
+                Paragraph,
+                "Markdown shortcuts work as you type: \"# \", \"- \", \"1. \", \"[] \", \"> \" or \"---\" at the start of a line, and **bold**, *italic*, ~~strikethrough~~ or `code` around text.",
             ),
         ],
     );
@@ -243,10 +264,10 @@ pub fn fill_welcome(workspace: &mut Workspace) -> DocumentId {
     workspace.edit_page(welcome_page, |page| {
         page.blocks.extend([
             Block::new(Heading3, "Not there yet"),
-            Block::new(Numbered, "Selection across blocks, a Bin for deleted pages"),
-            Block::new(Numbered, "Drag and drop blocks"),
-            Block::new(Numbered, "Inline formatting (bold, italic, links)"),
+            Block::new(Numbered, "Favourites in the sidebar"),
+            Block::new(Numbered, "Syncing between your devices"),
             Block::new(Numbered, "Unlocking with Touch ID (needs a signed app)"),
+            Block::new(Numbered, "Reminders that ring on Linux"),
         ]);
     });
 
@@ -602,4 +623,53 @@ pub fn stress() -> (Workspace, DocumentId) {
         build_started.elapsed(),
     );
     (workspace, start_page)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn titles_under(workspace: &mut Workspace, page: DocumentId) -> Vec<String> {
+        let sub_pages: Vec<DocumentId> = workspace
+            .open_page(page)
+            .unwrap()
+            .blocks
+            .iter()
+            .filter_map(|block| match block.kind {
+                BlockKind::Page { page } => Some(page),
+                _ => None,
+            })
+            .collect();
+        sub_pages
+            .into_iter()
+            .filter_map(|page| workspace.info(page).map(|info| info.title.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn the_welcome_page_leads_to_whats_new_the_shortcuts_and_the_block_types() {
+        let mut workspace = Workspace::new();
+        let welcome = fill_welcome(&mut workspace);
+        let titles = titles_under(&mut workspace, welcome);
+        for expected in ["What's new", "Keyboard shortcuts", "Block types"] {
+            assert!(titles.iter().any(|title| title == expected), "{expected}");
+        }
+        assert_eq!(workspace.validate(), Ok(()));
+    }
+
+    #[test]
+    fn the_welcome_page_no_longer_calls_the_app_a_prototype() {
+        let mut workspace = Workspace::new();
+        let welcome = fill_welcome(&mut workspace);
+        let text: String = workspace
+            .open_page(welcome)
+            .unwrap()
+            .blocks
+            .iter()
+            .map(|block| block.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(!text.contains("prototype"));
+        assert!(text.contains("reminder"), "the reminders are introduced");
+    }
 }
