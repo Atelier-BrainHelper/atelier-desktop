@@ -59,8 +59,14 @@ pub(crate) struct Command {
 /// The sections of the list of shortcuts, in their order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CommandGroup {
-    /// Typing, moving the cursor and selecting text.
+    /// Typing: new blocks and lines, symbols.
     Writing,
+    /// Moving the cursor.
+    Moving,
+    /// Selecting text.
+    Selecting,
+    /// Deleting text.
+    Deleting,
     /// The clipboard and the history.
     Editing,
     /// Blocks: their type, their place, the block menu.
@@ -75,8 +81,11 @@ pub(crate) enum CommandGroup {
 
 impl CommandGroup {
     /// Every group, in the order of the list of shortcuts.
-    pub(crate) const ALL: [CommandGroup; 6] = [
+    pub(crate) const ALL: [CommandGroup; 9] = [
         CommandGroup::Writing,
+        CommandGroup::Moving,
+        CommandGroup::Selecting,
+        CommandGroup::Deleting,
         CommandGroup::Editing,
         CommandGroup::Blocks,
         CommandGroup::TextStyle,
@@ -88,6 +97,9 @@ impl CommandGroup {
     pub(crate) fn name(self) -> &'static str {
         match self {
             CommandGroup::Writing => "Writing",
+            CommandGroup::Moving => "Moving",
+            CommandGroup::Selecting => "Selecting",
+            CommandGroup::Deleting => "Deleting",
             CommandGroup::Editing => "Editing",
             CommandGroup::Blocks => "Blocks",
             CommandGroup::TextStyle => "Text style",
@@ -213,20 +225,29 @@ impl Command {
     /// or of its group's name ("turn h1" finds nothing, "turn head"
     /// finds the headings). Case is ignored.
     pub(crate) fn matches(&self, query: &str) -> bool {
-        let words: Vec<String> = format!("{} {}", self.name, self.group.name())
-            .to_lowercase()
-            .split(|character: char| !character.is_alphanumeric())
-            .filter(|word| !word.is_empty())
-            .map(str::to_string)
-            .collect();
-        query
-            .to_lowercase()
-            .split_whitespace()
-            .all(|typed| words.iter().any(|word| word.starts_with(typed)))
+        words_match(&format!("{} {}", self.name, self.group.name()), query)
     }
 }
 
-use CommandGroup::{App as AppGroup, Blocks, Editing, Navigation, TextStyle, Writing};
+/// Whether every word of `query` starts a word of `text`. Case is
+/// ignored, and an empty query matches everything. The rule of the
+/// palette's commands, of the Settings search and of the shortcuts search.
+pub(crate) fn words_match(text: &str, query: &str) -> bool {
+    let words: Vec<String> = text
+        .to_lowercase()
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_string)
+        .collect();
+    query
+        .to_lowercase()
+        .split_whitespace()
+        .all(|typed| words.iter().any(|word| word.starts_with(typed)))
+}
+
+use CommandGroup::{
+    App as AppGroup, Blocks, Deleting, Editing, Moving, Navigation, Selecting, TextStyle, Writing,
+};
 
 /// Every command of the app.
 ///
@@ -236,28 +257,28 @@ use CommandGroup::{App as AppGroup, Blocks, Editing, Navigation, TextStyle, Writ
 pub(crate) static COMMANDS: &[Command] = &[
     // Typing and moving the cursor.
     editor(
-        Writing,
+        Deleting,
         "Delete the previous character",
         || Box::new(editor::Backspace),
         &[all("backspace")],
     )
     .changes_workspace(),
     editor(
-        Writing,
+        Deleting,
         "Delete the next character",
         || Box::new(editor::Delete),
         &[all("delete")],
     )
     .changes_workspace(),
     editor(
-        Writing,
+        Deleting,
         "Delete the previous word",
         || Box::new(editor::DeleteWordBackward),
         &[mac("alt-backspace"), linux("ctrl-backspace")],
     )
     .changes_workspace(),
     editor(
-        Writing,
+        Deleting,
         "Delete the next word",
         || Box::new(editor::DeleteWordForward),
         &[mac("alt-delete"), linux("ctrl-delete")],
@@ -265,93 +286,93 @@ pub(crate) static COMMANDS: &[Command] = &[
     .changes_workspace(),
     // As in every macOS text field.
     editor(
-        Writing,
+        Deleting,
         "Delete to the start of the block",
         || Box::new(editor::DeleteToBlockStart),
         &[mac("cmd-backspace")],
     )
     .changes_workspace(),
     editor(
-        Writing,
+        Moving,
         "Move left",
         || Box::new(editor::Left),
         &[all("left")],
     ),
     editor(
-        Writing,
+        Moving,
         "Move right",
         || Box::new(editor::Right),
         &[all("right")],
     ),
-    editor(Writing, "Move up", || Box::new(editor::Up), &[all("up")]),
+    editor(Moving, "Move up", || Box::new(editor::Up), &[all("up")]),
     editor(
-        Writing,
+        Moving,
         "Move down",
         || Box::new(editor::Down),
         &[all("down")],
     ),
     editor(
-        Writing,
+        Selecting,
         "Select left",
         || Box::new(editor::SelectLeft),
         &[all("shift-left")],
     ),
     editor(
-        Writing,
+        Selecting,
         "Select right",
         || Box::new(editor::SelectRight),
         &[all("shift-right")],
     ),
     editor(
-        Writing,
+        Moving,
         "Previous word",
         || Box::new(editor::WordLeft),
         &[mac("alt-left"), linux("ctrl-left")],
     ),
     editor(
-        Writing,
+        Moving,
         "Next word",
         || Box::new(editor::WordRight),
         &[mac("alt-right"), linux("ctrl-right")],
     ),
     editor(
-        Writing,
+        Selecting,
         "Select the previous word",
         || Box::new(editor::SelectWordLeft),
         &[mac("alt-shift-left"), linux("ctrl-shift-left")],
     ),
     editor(
-        Writing,
+        Selecting,
         "Select the next word",
         || Box::new(editor::SelectWordRight),
         &[mac("alt-shift-right"), linux("ctrl-shift-right")],
     ),
     editor(
-        Writing,
+        Moving,
         "Start of the block",
         || Box::new(editor::BlockStart),
         &[mac("cmd-left"), all("home")],
     ),
     editor(
-        Writing,
+        Moving,
         "End of the block",
         || Box::new(editor::BlockEnd),
         &[mac("cmd-right"), all("end")],
     ),
     editor(
-        Writing,
+        Selecting,
         "Select to the start of the block",
         || Box::new(editor::SelectToBlockStart),
         &[mac("cmd-shift-left"), all("shift-home")],
     ),
     editor(
-        Writing,
+        Selecting,
         "Select to the end of the block",
         || Box::new(editor::SelectToBlockEnd),
         &[mac("cmd-shift-right"), all("shift-end")],
     ),
     editor(
-        Writing,
+        Selecting,
         "Select all",
         || Box::new(editor::SelectAll),
         &[all("secondary-a")],
@@ -761,6 +782,15 @@ pub(crate) fn french_azerty(os: OperatingSystem) -> KeyboardLayout {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn every_typed_word_must_start_a_word_of_the_text() {
+        assert!(words_match("Show or hide the sidebar", "side"));
+        assert!(words_match("Show or hide the sidebar", "HIDE show"));
+        assert!(words_match("Show or hide the sidebar", ""));
+        assert!(!words_match("Show or hide the sidebar", "bar"));
+        assert!(!words_match("Show or hide the sidebar", "side zzz"));
+    }
+
     use std::collections::HashMap;
 
     use gpui::{OperatingSystem, TestAppContext};

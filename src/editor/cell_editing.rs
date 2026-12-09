@@ -129,6 +129,7 @@ impl Editor {
             || self.equation_editor.is_some()
             || self.date_editor.is_some()
             || self.settings_panel.is_some()
+            || self.shortcuts_list.is_some()
             || self.icon_picker.is_some()
     }
 
@@ -172,7 +173,14 @@ impl Editor {
             return Some(date_editor.field());
         }
         if let Some(settings_panel) = &self.settings_panel {
-            return Some(&settings_panel.reminder_time_field);
+            return Some(if settings_panel.reminder_time_has_focus {
+                &settings_panel.reminder_time_field
+            } else {
+                &settings_panel.search_field
+            });
+        }
+        if let Some(shortcuts_list) = &self.shortcuts_list {
+            return Some(&shortcuts_list.search_field);
         }
         if let Some(icon_picker) = &self.icon_picker {
             return Some(&icon_picker.search_field);
@@ -217,7 +225,14 @@ impl Editor {
             return Some(date_editor.field_mut());
         }
         if let Some(settings_panel) = &mut self.settings_panel {
-            return Some(&mut settings_panel.reminder_time_field);
+            return Some(if settings_panel.reminder_time_has_focus {
+                &mut settings_panel.reminder_time_field
+            } else {
+                &mut settings_panel.search_field
+            });
+        }
+        if let Some(shortcuts_list) = &mut self.shortcuts_list {
+            return Some(&mut shortcuts_list.search_field);
         }
         if let Some(icon_picker) = &mut self.icon_picker {
             return Some(&mut icon_picker.search_field);
@@ -433,6 +448,7 @@ impl Editor {
         self.save_equation_field();
         self.close_date_editor(cx);
         self.close_settings(cx);
+        self.close_shortcuts_list(cx);
         self.close_icon_picker(cx);
         self.close_cover_picker(cx);
         self.close_property_menu(cx);

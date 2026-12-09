@@ -25,8 +25,49 @@ use crate::window_frame::WindowButtonsSide;
 
 /// The Settings panel, while open.
 pub(super) struct SettingsPanel {
+    /// What is typed in "Search settings": it has the keyboard when the
+    /// panel opens.
+    pub(super) search_field: TextField,
     /// The default reminder time, as typed.
     pub(super) reminder_time_field: TextField,
+    /// Whether the reminder time field has the keyboard (a click on it
+    /// gives it), instead of the search.
+    pub(super) reminder_time_has_focus: bool,
+}
+
+/// The sections of the Settings panel, each found by its name and the
+/// words people may look it up by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SettingsSection {
+    Tint,
+    Appearance,
+    WindowButtons,
+    ReminderTime,
+    Import,
+    Shortcuts,
+    Export,
+    Backups,
+    Updates,
+    About,
+}
+
+impl SettingsSection {
+    /// What the search matches: the section's name, then other words for
+    /// it.
+    fn search_words(self) -> &'static str {
+        match self {
+            SettingsSection::Tint => "Tint accent colour color theme swatch",
+            SettingsSection::Appearance => "Appearance light dark mode theme system",
+            SettingsSection::WindowButtons => "Window buttons minimise maximise close side",
+            SettingsSection::ReminderTime => "Default reminder time notification remind date alarm",
+            SettingsSection::Import => "Import Notion workspace HTML zip",
+            SettingsSection::Shortcuts => "Keyboard shortcuts keys hotkeys commands",
+            SettingsSection::Export => "Export workspace Markdown HTML",
+            SettingsSection::Backups => "Backups backup restore encrypted folder",
+            SettingsSection::Updates => "Updates update version automatic release",
+            SettingsSection::About => "About version Atelier workspace format",
+        }
+    }
 }
 
 impl Editor {
@@ -39,9 +80,30 @@ impl Editor {
         self.close_fields(cx);
         let reminder_time = self.workspace.settings().default_reminder_time;
         self.settings_panel = Some(SettingsPanel {
+            search_field: TextField::new(""),
             reminder_time_field: TextField::all_selected(reminder_time.label()),
+            reminder_time_has_focus: false,
         });
         cx.notify();
+    }
+
+    /// Whether the search leaves `section` in the list: every typed word
+    /// starts a word of the section's name or of its other words.
+    fn settings_show(&self, section: SettingsSection) -> bool {
+        self.settings_panel.as_ref().is_some_and(|panel| {
+            crate::commands::words_match(section.search_words(), panel.search_field.text())
+        })
+    }
+
+    /// A click on the reminder time field: it takes the keyboard, with its
+    /// time selected.
+    fn focus_reminder_time(&mut self, cx: &mut Context<Self>) {
+        if let Some(panel) = &mut self.settings_panel {
+            let text = panel.reminder_time_field.text().to_string();
+            panel.reminder_time_field = TextField::all_selected(text);
+            panel.reminder_time_has_focus = true;
+            cx.notify();
+        }
     }
 
     /// The time typed in the default reminder time field, `None` when it
@@ -110,6 +172,14 @@ impl Editor {
     /// Enter in the settings: applies the typed time and closes the panel.
     /// Text that isn't a time keeps the panel open.
     pub(super) fn apply_settings(&mut self, cx: &mut Context<Self>) {
+        // Enter in the search applies nothing.
+        if !self
+            .settings_panel
+            .as_ref()
+            .is_some_and(|panel| panel.reminder_time_has_focus)
+        {
+            return;
+        }
         let Some(default_reminder_time) = self.typed_reminder_time() else {
             return;
         };
@@ -162,23 +232,66 @@ impl Editor {
     /// too short for them.
     pub(super) fn render_settings_screen(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let panel = self.settings_panel.as_ref()?;
-        let field = panel.reminder_time_field.render(
+        let field_container = div()
+            .flex()
+            .items_center()
+            .w(px(120.))
+            .h(px(30.))
+            .px(px(8.))
+            .rounded(px(4.))
+            .bg(theme::palette(cx).hover)
+            .overflow_hidden();
+        // Only the field that has the keyboard shows a cursor.
+        let field = if panel.reminder_time_has_focus {
+            panel
+                .reminder_time_field
+                .render(field_container, "8:00 AM", cx)
+        } else {
+            field_container
+                .cursor(CursorStyle::IBeam)
+                .child(panel.reminder_time_field.text().to_string())
+                .into_any_element()
+        };
+        let field = div()
+            .id("settings-reminder-time")
+            .debug_selector(|| "settings-reminder-time".to_string())
+            .child(field)
+            .on_click(cx.listener(|editor, _, _, cx| editor.focus_reminder_time(cx)));
+        let hint = match self.typed_reminder_time() {
+            _ if !panel.reminder_time_has_focus => "Click the time to change it",
+            Some(_) => "Enter to apply · Esc to close",
+            None => "Not a time: try 8am or 7:30 pm",
+        };
+        let search_field = panel.search_field.render(
             div()
+                .debug_selector(|| "settings-search".to_string())
                 .flex()
                 .items_center()
-                .w(px(120.))
                 .h(px(30.))
+                .mx(px(theme::SETTINGS_PADDING))
+                .mb(px(8.))
                 .px(px(8.))
                 .rounded(px(4.))
                 .bg(theme::palette(cx).hover)
                 .overflow_hidden(),
-            "8:00 AM",
+            "Search settings",
             cx,
         );
-        let hint = match self.typed_reminder_time() {
-            Some(_) => "Enter to apply · Esc to close",
-            None => "Not a time: try 8am or 7:30 pm",
-        };
+        let show = |section| self.settings_show(section);
+        let nothing_found = [
+            SettingsSection::Tint,
+            SettingsSection::Appearance,
+            SettingsSection::WindowButtons,
+            SettingsSection::ReminderTime,
+            SettingsSection::Import,
+            SettingsSection::Shortcuts,
+            SettingsSection::Export,
+            SettingsSection::Backups,
+            SettingsSection::Updates,
+            SettingsSection::About,
+        ]
+        .into_iter()
+        .all(|section| !show(section));
         let rows = div()
             .id("settings-rows")
             .flex_1()
@@ -186,45 +299,72 @@ impl Editor {
             .overflow_y_scroll()
             .px(px(theme::SETTINGS_PADDING))
             .pb(px(theme::SETTINGS_PADDING))
-            .child(self.render_tint_row(cx))
-            .child(self.render_appearance_row(cx))
-            // Elsewhere, the system draws the window buttons.
-            .when(cfg!(target_os = "linux"), |panel| {
-                panel.child(self.render_window_buttons_row(cx))
+            .when(nothing_found, |rows| {
+                rows.child(
+                    div()
+                        .debug_selector(|| "settings-no-results".to_string())
+                        .text_color(theme::palette(cx).text_muted)
+                        .child("No results"),
+                )
             })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(12.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child("Default reminder time")
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(theme::palette(cx).text_muted)
-                                    .child("For reminders on a date without a time"),
-                            ),
-                    )
-                    .child(field),
+            .when(show(SettingsSection::Tint), |rows| {
+                rows.child(self.render_tint_row(cx))
+            })
+            .when(show(SettingsSection::Appearance), |rows| {
+                rows.child(self.render_appearance_row(cx))
+            })
+            // Elsewhere, the system draws the window buttons.
+            .when(
+                cfg!(target_os = "linux") && show(SettingsSection::WindowButtons),
+                |rows| rows.child(self.render_window_buttons_row(cx)),
             )
-            .child(
-                div()
-                    .pt(px(8.))
-                    .text_size(px(12.))
-                    .text_color(theme::palette(cx).text_muted)
-                    .child(hint),
-            )
-            .child(self.render_import_row(cx))
-            .child(self.render_shortcuts_row(cx))
-            .child(self.render_export_row(cx))
-            .children(self.render_backups_rows(cx))
-            .children(self.render_updates_rows(cx))
-            .child(self.render_about_row(cx));
+            .when(show(SettingsSection::ReminderTime), |rows| {
+                rows.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child("Default reminder time")
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(theme::palette(cx).text_muted)
+                                        .child("For reminders on a date without a time"),
+                                ),
+                        )
+                        .child(field),
+                )
+                .child(
+                    div()
+                        .pt(px(8.))
+                        .text_size(px(12.))
+                        .text_color(theme::palette(cx).text_muted)
+                        .child(hint),
+                )
+            })
+            .when(show(SettingsSection::Import), |rows| {
+                rows.child(self.render_import_row(cx))
+            })
+            .when(show(SettingsSection::Shortcuts), |rows| {
+                rows.child(self.render_shortcuts_row(cx))
+            })
+            .when(show(SettingsSection::Export), |rows| {
+                rows.child(self.render_export_row(cx))
+            })
+            .when(show(SettingsSection::Backups), |rows| {
+                rows.children(self.render_backups_rows(cx))
+            })
+            .when(show(SettingsSection::Updates), |rows| {
+                rows.children(self.render_updates_rows(cx))
+            })
+            .when(show(SettingsSection::About), |rows| {
+                rows.child(self.render_about_row(cx))
+            });
         let header = div()
             .flex()
             .items_center()
@@ -273,6 +413,7 @@ impl Editor {
                             editor.close_settings(cx);
                         }))
                         .child(header)
+                        .child(search_field)
                         .child(rows),
                 )
                 .into_any_element(),
@@ -720,7 +861,7 @@ mod tests {
     use atelier_core::{BlockKind, Caret};
     use gpui::{Entity, TestAppContext, VisualTestContext};
 
-    use crate::editor::test_support::{click, open_editor};
+    use crate::editor::test_support::{click, is_drawn, open_editor};
 
     const PAGE: &[(BlockKind, &str, usize)] = &[
         (BlockKind::Title, "T", 0),
@@ -911,6 +1052,7 @@ mod tests {
     fn typing_a_time_then_enter_changes_the_default_reminder_time(cx: &mut TestAppContext) {
         let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
         cx.simulate_keystrokes("secondary-,");
+        click("settings-reminder-time", cx);
         cx.simulate_input("7:30 pm");
         cx.simulate_keystrokes("enter");
         assert_eq!(reminder_time(&editor, cx), TimeOfDay::new(19, 30).unwrap());
@@ -928,11 +1070,60 @@ mod tests {
     fn text_that_is_not_a_time_changes_nothing(cx: &mut TestAppContext) {
         let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
         cx.simulate_keystrokes("secondary-,");
+        click("settings-reminder-time", cx);
         cx.simulate_input("early");
         cx.simulate_keystrokes("enter");
         editor.read_with(cx, |editor, _| assert!(editor.settings_panel.is_some()));
         cx.simulate_keystrokes("escape");
         editor.read_with(cx, |editor, _| assert!(editor.settings_panel.is_none()));
         assert_eq!(reminder_time(&editor, cx), TimeOfDay::new(8, 0).unwrap());
+    }
+
+    #[gpui::test]
+    fn the_search_has_the_keyboard_when_the_settings_open(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
+        cx.simulate_keystrokes("secondary-,");
+        cx.simulate_input("dark");
+        editor.read_with(cx, |editor, _| {
+            let panel = editor.settings_panel.as_ref().unwrap();
+            assert_eq!(panel.search_field.text(), "dark");
+            assert_eq!(panel.reminder_time_field.text(), "8:00 AM", "untouched");
+            assert_eq!(editor.page().blocks[1].text, "text");
+        });
+        cx.simulate_keystrokes("enter");
+        editor.read_with(cx, |editor, _| {
+            assert!(
+                editor.settings_panel.is_some(),
+                "Enter in the search keeps it open"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn the_search_keeps_the_sections_it_matches(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
+        cx.simulate_keystrokes("secondary-,");
+        assert!(is_drawn("settings-about", cx));
+        assert!(is_drawn("tint-system", cx));
+        cx.simulate_input("remind");
+        assert!(is_drawn("settings-reminder-time", cx));
+        assert!(!is_drawn("settings-about", cx));
+        assert!(!is_drawn("tint-system", cx));
+        assert!(!is_drawn("settings-no-results", cx));
+        cx.simulate_input("zzz");
+        assert!(is_drawn("settings-no-results", cx));
+        assert!(!is_drawn("settings-reminder-time", cx));
+        editor.read_with(cx, |editor, _| {
+            assert!(!editor.settings_show(SettingsSection::ReminderTime));
+        });
+    }
+
+    #[gpui::test]
+    fn other_words_find_a_section(cx: &mut TestAppContext) {
+        let (_editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
+        cx.simulate_keystrokes("secondary-,");
+        cx.simulate_input("notion");
+        assert!(is_drawn("settings-import-workspace", cx), "Import");
+        assert!(!is_drawn("settings-shortcuts", cx));
     }
 }

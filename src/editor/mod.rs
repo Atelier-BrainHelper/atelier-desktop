@@ -590,7 +590,7 @@ pub struct Editor {
     export_dialog: Option<export_screen::ExportDialog>,
     /// Whether the list of keyboard shortcuts is open (see
     /// `shortcuts_screen`).
-    shortcuts_list_open: bool,
+    shortcuts_list: Option<shortcuts_screen::ShortcutsList>,
     /// The export running, if any.
     export: Option<export_screen::ExportRun>,
     /// What the last export wrote, until the user dismisses it.
@@ -839,7 +839,7 @@ impl Editor {
             import: None,
             backups: None,
             export_dialog: None,
-            shortcuts_list_open: false,
+            shortcuts_list: None,
             export: None,
             export_report: None,
             import_report: None,
@@ -4152,10 +4152,11 @@ impl Editor {
 }
 
 impl EntityInputHandler for Editor {
-    /// No text goes in while a screen covers the page: keys then only
-    /// reach that screen.
+    /// No text goes in while a screen covers the page, unless the screen
+    /// has a field (the shortcuts' search): keys then only reach that
+    /// screen.
     fn accepts_text_input(&self, _: &mut Window, _: &mut Context<Self>) -> bool {
-        !self.screen_covers_the_page()
+        !self.screen_covers_the_page() || self.typing_goes_to_field()
     }
 
     fn text_for_range(
@@ -4216,12 +4217,12 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.screen_covers_the_page() {
-            return;
-        }
         if self.typing_goes_to_field() {
             let range = range_utf16.map(|utf16_range| self.field_range_from_utf16(&utf16_range));
             return self.field_replace_text(range, new_text, false, cx);
+        }
+        if self.screen_covers_the_page() {
+            return;
         }
         // Typing does nothing while blocks are selected, while a
         // confirmation waits, on a whiteboard (outside its title), or in a
@@ -4507,10 +4508,15 @@ impl Render for Editor {
             )
             .when(self.screen_covers_the_page(), |root| {
                 root.on_key_down(cx.listener(|editor, event: &gpui::KeyDownEvent, _, cx| {
-                    if event.keystroke.key == "escape" {
+                    let is_escape = event.keystroke.key == "escape";
+                    if is_escape {
                         editor.close_covering_screen(cx);
                     }
-                    cx.stop_propagation();
+                    // A screen with a field (the shortcuts' search) lets
+                    // the typing through to it.
+                    if is_escape || !editor.typing_goes_to_field() {
+                        cx.stop_propagation();
+                    }
                 }))
             })
             // Delete and Backspace also reach a whiteboard: they move its
