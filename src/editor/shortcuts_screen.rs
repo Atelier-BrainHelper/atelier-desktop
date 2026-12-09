@@ -182,20 +182,14 @@ impl Editor {
         let shortcuts_list = self.shortcuts_list.as_ref()?;
         let layout_name = commands::layout_name(cx);
         let sections = shortcut_sections(shortcuts_list.search_field.text(), cx);
-        let search_field = shortcuts_list.search_field.render(
-            div()
-                .debug_selector(|| "shortcuts-search".to_string())
-                .flex()
-                .items_center()
-                .h(px(30.))
-                .px(px(8.))
-                .mt(px(10.))
-                .rounded(px(4.))
-                .bg(theme::palette(cx).hover)
-                .overflow_hidden(),
-            "Search shortcuts",
-            cx,
-        );
+        let search_field = div()
+            .flex_none()
+            .mt(px(10.))
+            .child(shortcuts_list.search_field.render(
+                super::menu::search_box(cx).debug_selector(|| "shortcuts-search".to_string()),
+                "Search shortcuts",
+                cx,
+            ));
         let nothing_found = sections.is_empty();
         let section = |(section, lines): (ShortcutSection, Vec<ShortcutLine>)| {
             div()
@@ -420,6 +414,15 @@ mod tests {
                 "a command without a shortcut isn't listed"
             );
         });
+    }
+
+    #[gpui::test]
+    fn the_search_bar_has_the_height_of_the_menus_search_bars(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
+        editor.update(cx, |editor, cx| editor.open_shortcuts_list(cx));
+        cx.run_until_parked();
+        let search = cx.debug_bounds("shortcuts-search").expect("drawn");
+        assert_eq!(search.size.height, px(theme::MENU_SEARCH_HEIGHT));
     }
 
     #[gpui::test]

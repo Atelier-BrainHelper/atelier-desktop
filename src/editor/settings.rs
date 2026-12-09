@@ -262,21 +262,15 @@ impl Editor {
             Some(_) => "Enter to apply · Esc to close",
             None => "Not a time: try 8am or 7:30 pm",
         };
-        let search_field = panel.search_field.render(
-            div()
-                .debug_selector(|| "settings-search".to_string())
-                .flex()
-                .items_center()
-                .h(px(30.))
-                .mx(px(theme::SETTINGS_PADDING))
-                .mb(px(8.))
-                .px(px(8.))
-                .rounded(px(4.))
-                .bg(theme::palette(cx).hover)
-                .overflow_hidden(),
-            "Search settings",
-            cx,
-        );
+        let search_field = div()
+            .flex_none()
+            .px(px(theme::SETTINGS_PADDING))
+            .pb(px(8.))
+            .child(panel.search_field.render(
+                super::menu::search_box(cx).debug_selector(|| "settings-search".to_string()),
+                "Search settings",
+                cx,
+            ));
         let show = |section| self.settings_show(section);
         let nothing_found = [
             SettingsSection::Tint,
@@ -928,6 +922,15 @@ mod tests {
         cx.simulate_keystrokes("secondary-,");
         cx.run_until_parked();
         assert!(cx.debug_bounds("settings-about").is_some());
+    }
+
+    #[gpui::test]
+    fn the_search_bar_has_the_height_of_the_menus_search_bars(cx: &mut TestAppContext) {
+        let (_editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
+        cx.simulate_keystrokes("secondary-,");
+        cx.run_until_parked();
+        let search = cx.debug_bounds("settings-search").expect("drawn");
+        assert_eq!(search.size.height, px(theme::MENU_SEARCH_HEIGHT));
     }
 
     #[gpui::test]
