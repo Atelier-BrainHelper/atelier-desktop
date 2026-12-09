@@ -15,13 +15,19 @@
 //!   views.
 //! - **View** (after an existing database was chosen): the block starts
 //!   from a copy of the chosen view, or from "New view", a new table.
+//! - **Change source** (a view block's menus): choosing a database goes
+//!   on to its views; the block then shows that database through a copy
+//!   of the chosen view, or a new table, alone
+//!   (`Workspace::change_view_block_source`).
 //!
 //! It takes the keyboard like the other fields: typing filters, Up and Down
 //! move the highlight, Enter chooses, Escape or a click outside closes. The
 //! other purposes look at titles only, through
 //! `Workspace::documents_matching`.
 
-use atelier_core::{DocumentId, DocumentKind, PagePlace, ViewId, ViewSource, ViewStart};
+use atelier_core::{
+    BlockId, DocumentId, DocumentKind, EditKind, PagePlace, ViewId, ViewSource, ViewStart,
+};
 use gpui::{
     AnyElement, Context, CursorStyle, Div, MouseButton, Pixels, Point, SharedString, Window, div,
     point, prelude::*, px,
@@ -56,6 +62,25 @@ pub(super) enum PalettePurpose {
     DataSource {
         /// Where the block goes in the open page.
         block_index: usize,
+    },
+    /// Chooses another database for a view block to show.
+    ChangeSource {
+        /// The page holding the block.
+        page: DocumentId,
+        /// The view block.
+        block: BlockId,
+        /// The database it shows now, left out of the list.
+        database: DocumentId,
+    },
+    /// Chooses the view a view block keeps once it shows `database`
+    /// instead (after "Change source").
+    SourceView {
+        /// The page holding the block.
+        page: DocumentId,
+        /// The view block.
+        block: BlockId,
+        /// The database it will show.
+        database: DocumentId,
     },
     /// Chooses the view a new view block showing `database` starts with.
     View {
@@ -259,7 +284,17 @@ impl Editor {
                     .map(PaletteChoice::Page);
                 new_source.into_iter().chain(databases).collect()
             }
-            PalettePurpose::View { database, .. } => {
+            PalettePurpose::ChangeSource { database, .. } => matching_pages()
+                .filter(|&document| {
+                    document != database
+                        && self
+                            .workspace
+                            .info(document)
+                            .is_some_and(|info| info.kind == DocumentKind::Database)
+                })
+                .map(PaletteChoice::Page)
+                .collect(),
+            PalettePurpose::View { database, .. } | PalettePurpose::SourceView { database, .. } => {
                 let views = self
                     .workspace
                     .database(database)
@@ -279,7 +314,9 @@ impl Editor {
     /// The database whose views the palette lists, when choosing a view.
     fn palette_database(&self) -> Option<DocumentId> {
         match self.page_palette.as_ref()?.purpose {
-            PalettePurpose::View { database, .. } => Some(database),
+            PalettePurpose::View { database, .. } | PalettePurpose::SourceView { database, .. } => {
+                Some(database)
+            }
             _ => None,
         }
     }
@@ -427,9 +464,58 @@ impl Editor {
                 let source = ViewSource::Existing { database, start };
                 self.create_inline_database(block_index, source, cx);
             }
+            (PalettePurpose::ChangeSource { page, block, .. }, PaletteChoice::Page(database)) => {
+                // Its views are listed from the database itself.
+                self.workspace.open_database(database);
+                self.open_page_palette(
+                    PalettePurpose::SourceView {
+                        page,
+                        block,
+                        database,
+                    },
+                    None,
+                    cx,
+                );
+            }
+            (
+                PalettePurpose::SourceView {
+                    page,
+                    block,
+                    database,
+                },
+                PaletteChoice::View(view),
+            ) => self.change_view_block_source(page, block, database, ViewStart::CopyOf(view), cx),
+            (
+                PalettePurpose::SourceView {
+                    page,
+                    block,
+                    database,
+                },
+                PaletteChoice::NewView,
+            ) => self.change_view_block_source(page, block, database, ViewStart::NewView, cx),
             // Lines that a purpose never lists.
             _ => {}
         }
+    }
+
+    /// "Change source", once the view is chosen: the block shows
+    /// `database` through that view alone, as one undo step.
+    fn change_view_block_source(
+        &mut self,
+        page: DocumentId,
+        block: BlockId,
+        database: DocumentId,
+        start: ViewStart,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_undo_step(EditKind::Other);
+        if let Err(error) = self
+            .workspace
+            .change_view_block_source(page, block, database, start)
+        {
+            self.show_notice(error.to_string());
+        }
+        cx.notify();
     }
 
     // --- Drawing ------------------------------------------------------------
@@ -447,12 +533,12 @@ impl Editor {
                 omnisearch::placeholder(&palette.omnisearch),
                 theme::PAGE_PALETTE_WIDTH,
             ),
-            PalettePurpose::DataSource { .. } => (
+            PalettePurpose::DataSource { .. } | PalettePurpose::ChangeSource { .. } => (
                 Some("Show data from".to_string()),
                 "Search a database",
                 theme::MOVE_PALETTE_WIDTH,
             ),
-            PalettePurpose::View { database, .. } => {
+            PalettePurpose::View { database, .. } | PalettePurpose::SourceView { database, .. } => {
                 let database_title = self
                     .workspace
                     .info(database)
@@ -506,7 +592,10 @@ impl Editor {
                 .text_color(theme::palette(cx).text_muted)
                 .child(match palette.purpose {
                     PalettePurpose::DataSource { .. } => "No databases found",
-                    PalettePurpose::View { .. } => "No views found",
+                    PalettePurpose::ChangeSource { .. } => "No other databases found",
+                    PalettePurpose::View { .. } | PalettePurpose::SourceView { .. } => {
+                        "No views found"
+                    }
                     PalettePurpose::Search if palette.omnisearch.lists_commands => {
                         "No commands found"
                     }

@@ -3,11 +3,42 @@
 //! frame on Linux, and the full-window screens (Settings, shortcuts).
 //! Every size is in pixels (macOS points).
 
+/// Room left after the widest value when a table's column is fitted to
+/// its content (a double click on its edge).
+pub const COLUMN_FIT_ROOM: f32 = 12.;
+
 /// Space left and right of a database's table, which is wider than a page.
 pub const DATABASE_SIDE_PADDING: f32 = 96.;
 
 /// Width of the text column in pixels (the default page width).
 pub const PAGE_WIDTH: f32 = 708.;
+/// The widest the centred panel gets (a view's "Open pages in: Centre").
+pub const CENTRED_PANEL_MAX_WIDTH: f32 = 900.;
+/// Space around the centred panel, to the page area's edges.
+pub const CENTRED_PANEL_MARGIN: f32 = 48.;
+/// Rounding of the centred panel's corners.
+pub const CENTRED_PANEL_RADIUS: f32 = 12.;
+/// How far below its place the centred panel starts as it fades in.
+pub const CENTRED_PANEL_RISE: f32 = 16.;
+/// The share of the page the side panel covers until its edge is dragged.
+pub const PANEL_WIDTH_SHARE: f32 = 0.5;
+/// The narrowest the side panel gets: twenty steps of the dot grid.
+pub const PANEL_MIN_WIDTH: f32 = 20. * DOT_PITCH;
+/// How much of the page the side panel always leaves to its left: twelve
+/// steps of the dot grid.
+pub const PANEL_MIN_PAGE_SHOWN: f32 = 12. * DOT_PITCH;
+/// Width of the strip along the side panel's left edge that drags it.
+pub const PANEL_EDGE_GRAB_WIDTH: f32 = 8.;
+/// Height of the side panel's top bar, with its buttons.
+pub const PANEL_BAR_HEIGHT: f32 = 40.;
+/// Size of the side panel's buttons.
+pub const PANEL_BUTTON_SIZE: f32 = 28.;
+/// Size of the icons in the side panel's buttons.
+pub const PANEL_BUTTON_ICON_SIZE: f32 = 16.;
+/// Space left and right of the page's column in the side panel, two dots
+/// of the grid: it keeps the block handles inside the panel's list, which
+/// clips at its edges, when the panel is narrower than the column.
+pub const PANEL_PAGE_INSET: f32 = 24.;
 /// Width of the pinned sidebar. It sits [`PAGE_INSET`] from the window's
 /// edges, like the page, so both start on a line of the dot grid.
 pub const SIDEBAR_WIDTH: f32 = 208.;

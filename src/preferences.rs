@@ -22,6 +22,7 @@ const TINT_NAME: &str = "tint";
 const APPEARANCE_NAME: &str = "appearance";
 const WINDOW_BUTTONS_SIDE_NAME: &str = "window_buttons_side";
 const AUTOMATIC_UPDATES_NAME: &str = "automatic_updates";
+const SIDE_PANEL_WIDTH_NAME: &str = "side_panel_width";
 
 /// What the user chose for this device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,6 +37,9 @@ pub struct DevicePreferences {
     /// itself ("Update automatically", on by default, ADR 0038). Off, it
     /// sends no request unless asked ("Check now").
     pub automatic_updates: bool,
+    /// The side panel's width in pixels, as it was last dragged to (ADR
+    /// 0048); `None` until then, when it covers half of the page.
+    pub side_panel_width: Option<u32>,
 }
 
 impl Default for DevicePreferences {
@@ -45,6 +49,7 @@ impl Default for DevicePreferences {
             appearance: Appearance::default(),
             window_buttons_side: WindowButtonsSide::default(),
             automatic_updates: true,
+            side_panel_width: None,
         }
     }
 }
@@ -79,6 +84,11 @@ impl DevicePreferences {
                     "off" => preferences.automatic_updates = false,
                     _ => {}
                 },
+                SIDE_PANEL_WIDTH_NAME => {
+                    if let Ok(width) = value.trim().parse() {
+                        preferences.side_panel_width = Some(width);
+                    }
+                }
                 _ => {}
             }
         }
@@ -86,14 +96,18 @@ impl DevicePreferences {
     }
 
     fn to_text(self) -> String {
-        format!(
+        let mut text = format!(
             "{TINT_NAME} = {}\n{APPEARANCE_NAME} = {}\n{WINDOW_BUTTONS_SIDE_NAME} = {}\n\
              {AUTOMATIC_UPDATES_NAME} = {}\n",
             self.tint.storage_key(),
             self.appearance.storage_key(),
             self.window_buttons_side.storage_key(),
             if self.automatic_updates { "on" } else { "off" },
-        )
+        );
+        if let Some(width) = self.side_panel_width {
+            text.push_str(&format!("{SIDE_PANEL_WIDTH_NAME} = {width}\n"));
+        }
+        text
     }
 }
 
@@ -276,6 +290,19 @@ mod tests {
             DevicePreferences::default().window_buttons_side,
             WindowButtonsSide::Left
         );
+    }
+
+    #[test]
+    fn the_side_panel_width_is_kept_once_dragged() {
+        assert_eq!(DevicePreferences::default().side_panel_width, None);
+        let folder = tempfile::tempdir().unwrap();
+        let file = PreferencesFile::at(folder.path().join("preferences.txt"));
+        let dragged = DevicePreferences {
+            side_panel_width: Some(612),
+            ..sage()
+        };
+        file.save(dragged).unwrap();
+        assert_eq!(file.load(), dragged);
     }
 
     #[test]

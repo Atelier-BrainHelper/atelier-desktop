@@ -14,6 +14,19 @@ pub const PAPER_OPACITY_DARK: f32 = 0.78;
 /// How much a menu's tracing paper covers what is under it (light mode):
 /// nearly opaque, so what lies under it only shows as a pale shadow.
 pub const TRACING_PAPER_OPACITY: f32 = 0.92;
+/// How long a gallery or board card takes to lift under the pointer, or
+/// to settle back, in milliseconds.
+pub const CARD_LIFT_MS: u64 = 150;
+/// How far a lifted card rises.
+pub const CARD_LIFT_HEIGHT: f32 = 3.;
+/// How far a lifted card's colour moves from a menu's neutral surface
+/// toward the Paper's tint: a hint of colour under the pointer.
+pub const CARD_LIFTED_TINT: f32 = 0.45;
+/// A lifted card's shadow: how far it falls, and how soft it is. Smaller
+/// than the overlay shadow, so it stays inside the gap between cards
+/// (wider, the neighbouring cards would cut it off).
+pub const CARD_SHADOW_OFFSET: f32 = 2.;
+pub const CARD_SHADOW_BLUR: f32 = 8.;
 /// The one shadow of the app, under what floats: how far it falls, and
 /// how soft it is.
 pub const OVERLAY_SHADOW_OFFSET: f32 = 6.;
@@ -49,6 +62,11 @@ pub const PAPER_SHEEN_REACH: f32 = 0.42;
 /// text's smudges. Only macOS makes that copy for now.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub const COVER_BLUR_SOURCE_SIZE: u32 = 80;
+/// How strongly the veil over the side panel's cover is blurred while
+/// the panel is resized, as the Gaussian's standard deviation in pixels
+/// of the cover's tiny copy: a very strong blur, saying the image is still
+/// there, waiting for its new width.
+pub const COVER_VEIL_BLUR_SIGMA: f32 = 7.;
 /// The height of the fade at a scrolling edge (the sidebar's list).
 pub const SCROLL_FADE_HEIGHT: f32 = 28.;
 /// How many pixels must be hidden for that fade to reach full strength.

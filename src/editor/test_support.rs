@@ -137,6 +137,7 @@ pub(super) fn point_in_row(
     cx.run_until_parked();
     editor.read_with(cx, |editor, _| {
         let row = editor
+            .pane
             .block_list
             .bounds_for_item(block_index)
             .expect("the row is drawn in the test window");
@@ -155,6 +156,7 @@ pub(super) fn margin_point(
     cx.run_until_parked();
     editor.read_with(cx, |editor, _| {
         let row = editor
+            .pane
             .block_list
             .bounds_for_item(block_index)
             .expect("the row is drawn in the test window");

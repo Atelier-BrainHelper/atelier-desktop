@@ -22,6 +22,8 @@ pub const MENU_PADDING_Y: f32 = 8.;
 pub const MENU_SECTION_GAP: f32 = 2.;
 /// Space between two buttons of a group.
 pub const MENU_BUTTON_GAP: f32 = 1.;
+/// Space between a table's column header and its property menu, under it.
+pub const HEADER_MENU_GAP: f32 = 4.;
 /// Rounding of a menu's corners.
 pub const MENU_RADIUS: f32 = 12.;
 /// Height of a menu button.
@@ -35,6 +37,8 @@ pub const MENU_BUTTON_RADIUS: f32 = 6.;
 pub const MENU_SHORTCUT_GAP: f32 = 12.;
 /// Size of a button's icon, and the space after it.
 pub const MENU_ICON_SIZE: f32 = 16.;
+/// Space between a property line's drag handle and its icon.
+pub const MENU_HANDLE_GAP: f32 = 6.;
 pub const MENU_ICON_GAP: f32 = 10.;
 /// Size of the hand drawn in a "Cmd+click" shortcut.
 pub const MENU_SHORTCUT_ICON_SIZE: f32 = 15.;
@@ -50,6 +54,9 @@ pub const MENU_SEARCH_RADIUS: f32 = 4.;
 pub const MENU_SEARCH_TEXT_SIZE: f32 = 14.;
 pub const MENU_SEARCH_LINE_HEIGHT: f32 = 16.;
 pub const MENU_SEARCH_GAP: f32 = 6.;
+/// Height of a name field in a menu (a property's, a view's, a filter's
+/// value), and of the icon square beside it: the app's standard field.
+pub const MENU_FIELD_HEIGHT: f32 = 28.;
 /// The block menu's padding, the same on every side (the page menu's is
 /// narrower left and right), and the left and right padding of its title.
 pub const BLOCK_MENU_PADDING: f32 = 8.;
@@ -112,6 +119,8 @@ pub const TEXT_MENU_HEIGHT: f32 = 2. * TEXT_MENU_PADDING
     + TEXT_MENU_GRID_ROW_GAP;
 /// How long a menu takes to fade in when it opens.
 pub const MENU_FADE_IN_MS: u64 = 120;
+/// How long a menu's next page takes to slide in.
+pub const MENU_SLIDE_MS: u64 = 220;
 /// How long a notification card stays before it goes by itself, if the
 /// pointer never came on it.
 pub const NOTIFICATION_CARD_SHOWN_FOR_MS: u64 = 30_000;

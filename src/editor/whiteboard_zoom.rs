@@ -139,7 +139,7 @@ impl Camera {
 impl Editor {
     /// The board centre of the board shown, `None` without a board.
     pub(super) fn board_centre(&self) -> Option<CanvasPoint> {
-        let view = self.whiteboard.as_ref()?;
+        let view = self.pane.whiteboard.as_ref()?;
         let board = self.workspace.whiteboard(view.id)?;
         Some(board.centre(CanvasOffset::new(
             theme::WHITEBOARD_CARD_WIDTH,
@@ -162,6 +162,7 @@ impl Editor {
     /// view where it is. Stops a glide.
     fn set_whiteboard_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
         let Some(view_size) = self
+            .pane
             .whiteboard
             .as_ref()
             .and_then(|view| view.canvas_bounds())
@@ -170,7 +171,7 @@ impl Editor {
             return;
         };
         let focus = self.whiteboard_focus(view_size);
-        let Some(view) = &mut self.whiteboard else {
+        let Some(view) = &mut self.pane.whiteboard else {
             return;
         };
         let focus_point = view.camera.canvas_point_at(focus);
@@ -185,6 +186,7 @@ impl Editor {
             return;
         };
         let Some(view_size) = self
+            .pane
             .whiteboard
             .as_ref()
             .and_then(|view| view.canvas_bounds())
@@ -193,7 +195,7 @@ impl Editor {
             return;
         };
         let focus = self.whiteboard_focus(view_size);
-        let Some(view) = &mut self.whiteboard else {
+        let Some(view) = &mut self.pane.whiteboard else {
             return;
         };
         view.zoom_menu.glide = Some(CameraGlide {
@@ -208,7 +210,7 @@ impl Editor {
     /// Moves a glide on by one frame, and asks for the next one until it
     /// arrives.
     pub(super) fn advance_whiteboard_glide(&mut self, window: &mut Window) {
-        let Some(view) = &mut self.whiteboard else {
+        let Some(view) = &mut self.pane.whiteboard else {
             return;
         };
         let Some(glide) = &mut view.zoom_menu.glide else {
@@ -234,7 +236,7 @@ impl Editor {
         mouse: Point<Pixels>,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(view) = &self.whiteboard else {
+        let Some(view) = &self.pane.whiteboard else {
             return false;
         };
         if !view.zoom_menu.slider_is_held {
@@ -246,7 +248,7 @@ impl Editor {
 
     /// Lets go of the slider's knob.
     pub(super) fn release_zoom_slider(&mut self, cx: &mut Context<Self>) {
-        if let Some(view) = &mut self.whiteboard
+        if let Some(view) = &mut self.pane.whiteboard
             && view.zoom_menu.slider_is_held
         {
             view.zoom_menu.slider_is_held = false;
@@ -257,6 +259,7 @@ impl Editor {
     /// Sets the zoom to the slider's value under `mouse`.
     fn set_zoom_from_slider(&mut self, mouse: Point<Pixels>, cx: &mut Context<Self>) {
         let Some(slider) = self
+            .pane
             .whiteboard
             .as_ref()
             .and_then(|view| view.zoom_menu.slider_bounds.get())
@@ -273,7 +276,7 @@ impl Editor {
     /// or, with the pointer on it, the button back to the centre, the
     /// slider and the zoom.
     pub(super) fn render_zoom_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let view = self.whiteboard.as_ref()?;
+        let view = self.pane.whiteboard.as_ref()?;
         let zoom = view.camera.zoom;
         let is_open = view.zoom_menu.is_open();
         let menu = div()
@@ -296,7 +299,7 @@ impl Editor {
             // The canvas under it never hears these presses.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_hover(cx.listener(|editor, hovered: &bool, _, cx| {
-                if let Some(view) = &mut editor.whiteboard {
+                if let Some(view) = &mut editor.pane.whiteboard {
                     view.zoom_menu.is_hovered = *hovered;
                     cx.notify();
                 }
@@ -352,6 +355,7 @@ impl Editor {
     /// The zoom's slider: a track, filled up to the knob.
     fn render_zoom_slider(&self, zoom: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let slider_bounds = self
+            .pane
             .whiteboard
             .as_ref()
             .map(|view| view.zoom_menu.slider_bounds.clone())
@@ -414,7 +418,7 @@ impl Editor {
                 MouseButton::Left,
                 cx.listener(|editor, event: &gpui::MouseDownEvent, _, cx| {
                     cx.stop_propagation();
-                    if let Some(view) = &mut editor.whiteboard {
+                    if let Some(view) = &mut editor.pane.whiteboard {
                         view.zoom_menu.slider_is_held = true;
                     }
                     editor.set_zoom_from_slider(event.position, cx);
@@ -553,7 +557,7 @@ mod tests {
         );
         click("whiteboard-zoom-reset", cx);
         editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.whiteboard.as_ref().unwrap().camera.zoom, 1.);
+            assert_eq!(editor.pane.whiteboard.as_ref().unwrap().camera.zoom, 1.);
         });
     }
 
@@ -567,13 +571,20 @@ mod tests {
         // Play the glide to its end.
         cx.run_until_parked();
         editor.update(cx, |editor, _| {
-            let glide = editor.whiteboard.as_mut().unwrap().zoom_menu.glide.take();
+            let glide = editor
+                .pane
+                .whiteboard
+                .as_mut()
+                .unwrap()
+                .zoom_menu
+                .glide
+                .take();
             if let Some(glide) = glide {
-                editor.whiteboard.as_mut().unwrap().camera = glide.camera_at(1.);
+                editor.pane.whiteboard.as_mut().unwrap().camera = glide.camera_at(1.);
             }
         });
         editor.read_with(cx, |editor, _| {
-            let view = editor.whiteboard.as_ref().unwrap();
+            let view = editor.pane.whiteboard.as_ref().unwrap();
             let size = view.canvas_bounds().unwrap().size;
             let shown = view.camera.canvas_point_at(editor.whiteboard_focus(size));
             // Between Kyoto and Osaka, not out towards Reykjavik.

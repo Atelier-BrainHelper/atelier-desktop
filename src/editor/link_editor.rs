@@ -38,16 +38,16 @@ impl Editor {
     /// text selected, or a block whose text can't have styles): Cmd+K then
     /// opens the search (see `page_palette`).
     pub(super) fn open_link_editor(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.has_focused_field() || self.block_selection.is_some() {
+        if self.has_focused_field() || self.pane.block_selection.is_some() {
             return false;
         }
-        let block_index = self.caret.block;
+        let block_index = self.pane.caret.block;
         if !self.page().blocks[block_index].kind.holds_styles() {
             return false;
         }
         let selected_range = self.selected_range();
         let (range, current_address) = if selected_range.is_empty() {
-            match self.page().link_at(block_index, self.caret.offset) {
+            match self.page().link_at(block_index, self.pane.caret.offset) {
                 Some((range, url)) => (range, url),
                 None => return false,
             }
@@ -84,7 +84,7 @@ impl Editor {
         self.edit_page(|page| page.set_link(block_index, range.clone(), url));
         // Back to the text, the linked words still selected.
         self.set_caret(Caret::new(block_index, range.end), cx);
-        self.selection_anchor = range.start;
+        self.pane.selection_anchor = range.start;
     }
 
     /// Escape, or the cursor going elsewhere: the link field closes without
@@ -107,7 +107,7 @@ impl Editor {
     ) -> bool {
         let address = pasted_text.trim();
         let selected_range = self.selected_range();
-        let block_index = self.caret.block;
+        let block_index = self.pane.caret.block;
         if selected_range.is_empty()
             || !is_openable_address(address)
             || !self.page().blocks[block_index].kind.holds_styles()

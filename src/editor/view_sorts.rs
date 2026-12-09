@@ -149,15 +149,6 @@ impl Editor {
         self.set_view_sort(owner, view_id, property, new_direction, cx);
     }
 
-    /// Whether a database's shown view sorts its rows. Its rows can't be
-    /// dragged then.
-    pub(super) fn view_is_sorted(&self, owner: ViewsOwner) -> bool {
-        let database_id = owner.database();
-        self.workspace
-            .database(database_id)
-            .is_some_and(|database| !self.shown_view(owner, database).sorts.is_empty())
-    }
-
     // --- Drawing --------------------------------------------------------------
 
     /// The view menu's "Sort" page, under its back line: the view's sorts,
@@ -406,13 +397,15 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_sorted_view_hides_the_drag_handles(cx: &mut TestAppContext) {
+    fn a_sorted_view_keeps_the_drag_handles(cx: &mut TestAppContext) {
         let (workspace, books, _) = books();
         let (_, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
-        assert!(is_drawn("row-handle-0", cx));
         click("header-cell-0", cx);
         click("sort-ascending", cx);
-        assert!(!is_drawn("row-handle-0", cx));
+        assert!(
+            is_drawn("row-handle-0", cx),
+            "moving a row by hand removes the sort"
+        );
     }
 
     #[gpui::test]

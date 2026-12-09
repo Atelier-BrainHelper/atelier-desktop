@@ -38,11 +38,23 @@ const ICONS: &[(&str, &[u8])] = &[
         "icons/baseline.svg",
         include_bytes!("../assets/icons/baseline.svg"),
     ),
+    (
+        "icons/bell-plus.svg",
+        include_bytes!("../assets/icons/bell-plus.svg"),
+    ),
     ("icons/bell.svg", include_bytes!("../assets/icons/bell.svg")),
     ("icons/bold.svg", include_bytes!("../assets/icons/bold.svg")),
     (
+        "icons/calendar-1.svg",
+        include_bytes!("../assets/icons/calendar-1.svg"),
+    ),
+    (
         "icons/calendar.svg",
         include_bytes!("../assets/icons/calendar.svg"),
+    ),
+    (
+        "icons/import.svg",
+        include_bytes!("../assets/icons/import.svg"),
     ),
     (
         "icons/toggle-heading-1.svg",
@@ -175,6 +187,10 @@ const ICONS: &[(&str, &[u8])] = &[
         include_bytes!("../assets/icons/list-todo.svg"),
     ),
     ("icons/list.svg", include_bytes!("../assets/icons/list.svg")),
+    (
+        "icons/lock-open.svg",
+        include_bytes!("../assets/icons/lock-open.svg"),
+    ),
     ("icons/lock.svg", include_bytes!("../assets/icons/lock.svg")),
     (
         "icons/message-square-text.svg",

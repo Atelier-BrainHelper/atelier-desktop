@@ -153,6 +153,13 @@ jobs:
     permissions:
       contents: write
     steps:
+      # Only the release notes (ADR 0050), in their own folder, beside the builds.
+      - name: Clone the release notes
+        uses: actions/checkout@v4
+        with:
+          path: source
+          sparse-checkout: release-notes
+
       - name: Download the builds
         uses: actions/download-artifact@v4
         with:
@@ -172,7 +179,12 @@ jobs:
           chmod +x ./*.AppImage
           sha256sum ./* | sed 's|\./||' > SHA256SUMS.txt
 
-          cat > ../notes.md << 'NOTES'
+          # What is new first (the notes without their title, which the
+          # release already has), then how to install.
+          tail -n +2 "../source/release-notes/${TAG#v}.md" > ../notes.md
+          printf '\n---\n\n' >> ../notes.md
+
+          cat >> ../notes.md << 'NOTES'
           Early test version of Atelier. Expect rough edges.
 
           **macOS (Apple Silicon)**: open the `.dmg` and drag Atelier to Applications.

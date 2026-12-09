@@ -145,7 +145,7 @@ impl Editor {
             .map(|block| block.kind.linked_page())
             .collect::<Option<_>>()
             .unwrap_or_default();
-        self.block_drag = Some(BlockDrag {
+        self.pane.block_drag = Some(BlockDrag {
             group,
             group_depth,
             start_x: event.position.x,
@@ -166,7 +166,7 @@ impl Editor {
     /// dragged over the sidebar would land in the tree instead, and over
     /// the middle of another page block, inside its document.
     pub(super) fn update_block_drag(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        let Some(drag) = &self.block_drag else {
+        let Some(drag) = &self.pane.block_drag else {
             return;
         };
         let to_tree = !drag.documents.is_empty() && self.pointer_is_on_sidebar(position);
@@ -182,7 +182,7 @@ impl Editor {
         } else {
             (self.drop_place_at(drag, position), None)
         };
-        if let Some(drag) = &mut self.block_drag {
+        if let Some(drag) = &mut self.pane.block_drag {
             let distance = position - drag.start_position;
             if distance.x.abs() > px(CLICK_TOLERANCE) || distance.y.abs() > px(CLICK_TOLERANCE) {
                 drag.moved = true;
@@ -219,7 +219,7 @@ impl Editor {
     /// line was, and keeps them selected. Returns `false` when no drag was
     /// going on.
     pub(super) fn finish_block_drag(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(drag) = self.block_drag.take() else {
+        let Some(drag) = self.pane.block_drag.take() else {
             return false;
         };
         self.pending_unfold = None;
@@ -246,7 +246,7 @@ impl Editor {
     /// Escape during a drag: the blocks stay where they are (and selected).
     /// Returns `false` when no drag was going on.
     pub(super) fn cancel_block_drag(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.block_drag.take().is_none() {
+        if self.pane.block_drag.take().is_none() {
             return false;
         }
         self.pending_unfold = None;
@@ -268,8 +268,15 @@ impl Editor {
         }
         let page = self.page();
         let (index, bounds) = (1..page.blocks.len())
-            .filter(|index| !self.hidden_blocks.get(*index).copied().unwrap_or(false))
-            .filter_map(|index| Some((index, self.block_list.bounds_for_item(index)?)))
+            .filter(|index| {
+                !self
+                    .pane
+                    .hidden_blocks
+                    .get(*index)
+                    .copied()
+                    .unwrap_or(false)
+            })
+            .filter_map(|index| Some((index, self.pane.block_list.bounds_for_item(index)?)))
             .find(|(_, bounds)| bounds.top() <= position.y && position.y < bounds.bottom())?;
         if drag.group.contains(&index) {
             return None;
@@ -287,7 +294,12 @@ impl Editor {
     /// Whether the block at `block_index` is the page block that the
     /// dragged page blocks would go inside (it lights up).
     pub(super) fn is_page_block_drop_target(&self, block_index: usize) -> bool {
-        let Some(target) = self.block_drag.as_ref().and_then(|drag| drag.into_document) else {
+        let Some(target) = self
+            .pane
+            .block_drag
+            .as_ref()
+            .and_then(|drag| drag.into_document)
+        else {
             return false;
         };
         self.page().blocks[block_index].kind.linked_page() == Some(target)
@@ -326,10 +338,10 @@ impl Editor {
         // upper half. Rows off screen have no bounds and are skipped.
         let mut target: Option<(usize, bool)> = None;
         for index in 0..block_count {
-            if self.hidden_blocks.get(index).copied().unwrap_or(false) {
+            if self.pane.hidden_blocks.get(index).copied().unwrap_or(false) {
                 continue;
             }
-            let Some(bounds) = self.block_list.bounds_for_item(index) else {
+            let Some(bounds) = self.pane.block_list.bounds_for_item(index) else {
                 continue;
             };
             if position.y < bounds.top() {
@@ -357,7 +369,7 @@ impl Editor {
     /// During a drag, near the top or bottom edge of the page: scrolls it,
     /// faster closer to the edge.
     pub(super) fn scroll_near_edges(&mut self, mouse_y: Pixels, cx: &mut Context<Self>) {
-        let viewport = self.block_list.viewport_bounds();
+        let viewport = self.pane.block_list.viewport_bounds();
         let edge = px(DRAG_SCROLL_EDGE);
         let distance = if mouse_y < viewport.top() + edge {
             -(viewport.top() + edge - mouse_y)
@@ -366,7 +378,7 @@ impl Editor {
         } else {
             return;
         };
-        self.block_list.scroll_by(distance / 2.);
+        self.pane.block_list.scroll_by(distance / 2.);
         cx.notify();
     }
 
@@ -382,7 +394,7 @@ impl Editor {
 
     /// Whether a block is being dragged (it fades).
     pub(super) fn is_dragged(&self, block_index: usize) -> bool {
-        self.block_drag.as_ref().is_some_and(|drag| {
+        self.pane.block_drag.as_ref().is_some_and(|drag| {
             (drag.drop.is_some() || drag.over_sidebar || drag.into_document.is_some())
                 && drag.group.contains(&block_index)
         })
@@ -395,7 +407,7 @@ impl Editor {
     pub(super) fn drop_line_depth(&self, item_index: usize) -> Option<usize> {
         let drop = match self.sidebar_drag_drop() {
             Some(DocumentDrop::Page(place)) => place,
-            _ => self.block_drag.as_ref()?.drop?,
+            _ => self.pane.block_drag.as_ref()?.drop?,
         };
         (drop.before == item_index).then_some(drop.depth)
     }
@@ -403,7 +415,8 @@ impl Editor {
     /// The page blocks' documents carried toward the tree, once the mouse
     /// moved; empty for a group that can't leave the page.
     pub(super) fn block_drag_documents(&self) -> Vec<DocumentId> {
-        self.block_drag
+        self.pane
+            .block_drag
             .as_ref()
             .filter(|drag| drag.moved)
             .map(|drag| drag.documents.clone())
@@ -412,13 +425,17 @@ impl Editor {
 
     /// Where the dragged page blocks' documents would land in the tree.
     pub(super) fn block_drag_tree_place(&self) -> Option<PagePlace> {
-        self.block_drag.as_ref()?.tree_drop
+        self.pane.block_drag.as_ref()?.tree_drop
     }
 
     /// Over the sidebar, the dragged page blocks' documents and the
     /// pointer, for their label.
     pub(super) fn block_drag_label_place(&self) -> Option<(Vec<DocumentId>, Point<Pixels>)> {
-        let drag = self.block_drag.as_ref().filter(|drag| drag.over_sidebar)?;
+        let drag = self
+            .pane
+            .block_drag
+            .as_ref()
+            .filter(|drag| drag.over_sidebar)?;
         (!drag.documents.is_empty()).then(|| (drag.documents.clone(), drag.position))
     }
 }
@@ -506,7 +523,7 @@ mod tests {
         release(handle, cx);
         editor.read_with(cx, |editor, _| {
             assert_eq!(editor.selected_group(), Some(1..3), "\"a\" with its child");
-            assert_eq!(editor.block_drag, None);
+            assert_eq!(editor.pane.block_drag, None);
         });
     }
 
@@ -574,7 +591,7 @@ mod tests {
         let above_b = point_in_row(&editor, 3, UPPER_HALF, handle, INDENT_WIDTH, cx);
         move_to(above_b, cx);
         editor.read_with(cx, |editor, _| {
-            let drop = editor.block_drag.as_ref().and_then(|drag| drag.drop);
+            let drop = editor.pane.block_drag.as_ref().and_then(|drag| drag.drop);
             assert_eq!(
                 drop,
                 Some(BlockPlace {
@@ -656,7 +673,7 @@ mod tests {
         move_to(on_itself, cx);
         editor.read_with(cx, |editor, _| {
             assert_eq!(
-                editor.block_drag.as_ref().and_then(|drag| drag.drop),
+                editor.pane.block_drag.as_ref().and_then(|drag| drag.drop),
                 None,
                 "no line"
             );

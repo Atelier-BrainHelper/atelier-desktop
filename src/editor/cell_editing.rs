@@ -19,7 +19,7 @@ use std::ops::Range;
 
 use atelier_core::{
     CalendarDate, DocumentId, EditKind, OptionColor, Property, PropertyId, PropertyType,
-    PropertyValue, SelectOptionId,
+    PropertyValue, SelectOptionId, ViewsOwner,
 };
 use gpui::{AnyElement, ClipboardItem, Context, CursorStyle, Div, Window, div, prelude::*, px};
 
@@ -34,6 +34,10 @@ pub(super) struct CellEditor {
     pub(super) row: DocumentId,
     /// The property (column) edited.
     pub(super) property: PropertyId,
+    /// Whether the cell is in the side panel: a row open in the panel can
+    /// also be shown by the page beside it, and only the cell clicked is
+    /// edited.
+    in_panel: bool,
     /// For a text cell, its text; for an options cell, the menu's filter.
     field: TextField,
     /// The highlighted choice of an options menu.
@@ -125,6 +129,7 @@ impl Editor {
             || self.equation_editor.is_some()
             || self.date_editor.is_some()
             || self.settings_panel.is_some()
+            || self.shortcuts_list.is_some()
             || self.icon_picker.is_some()
     }
 
@@ -165,10 +170,17 @@ impl Editor {
             return Some(&equation_editor.field);
         }
         if let Some(date_editor) = &self.date_editor {
-            return Some(&date_editor.field);
+            return Some(date_editor.field());
         }
         if let Some(settings_panel) = &self.settings_panel {
-            return Some(&settings_panel.reminder_time_field);
+            return Some(if settings_panel.reminder_time_has_focus {
+                &settings_panel.reminder_time_field
+            } else {
+                &settings_panel.search_field
+            });
+        }
+        if let Some(shortcuts_list) = &self.shortcuts_list {
+            return Some(&shortcuts_list.search_field);
         }
         if let Some(icon_picker) = &self.icon_picker {
             return Some(&icon_picker.search_field);
@@ -193,6 +205,7 @@ impl Editor {
             return Some(workspace_name_field);
         }
         if let Some(title_field) = self
+            .pane
             .whiteboard
             .as_mut()
             .and_then(|view| view.title_field.as_mut())
@@ -209,10 +222,17 @@ impl Editor {
             return Some(&mut equation_editor.field);
         }
         if let Some(date_editor) = &mut self.date_editor {
-            return Some(&mut date_editor.field);
+            return Some(date_editor.field_mut());
         }
         if let Some(settings_panel) = &mut self.settings_panel {
-            return Some(&mut settings_panel.reminder_time_field);
+            return Some(if settings_panel.reminder_time_has_focus {
+                &mut settings_panel.reminder_time_field
+            } else {
+                &mut settings_panel.search_field
+            });
+        }
+        if let Some(shortcuts_list) = &mut self.shortcuts_list {
+            return Some(&mut shortcuts_list.search_field);
         }
         if let Some(icon_picker) = &mut self.icon_picker {
             return Some(&mut icon_picker.search_field);
@@ -245,9 +265,11 @@ impl Editor {
         if key == FieldKey::Backspace && self.remove_omnisearch_filter(cx) {
             return true;
         }
+        self.date_panel_before_typing();
         if let Some(field) = self.focused_field_mut() {
             field.apply(key);
         }
+        self.date_panel_after_typing();
         if let Some(cell_editor) = &mut self.cell_editor {
             cell_editor.highlighted_choice = 0;
         }
@@ -278,7 +300,7 @@ impl Editor {
             return self.apply_equation(cx);
         }
         if self.date_editor.is_some() {
-            return self.apply_date(cx);
+            return self.date_panel_enter(cx);
         }
         if self.settings_panel.is_some() {
             return self.apply_settings(cx);
@@ -289,7 +311,11 @@ impl Editor {
         if self.property_menu.is_some() {
             return self.close_property_menu(cx);
         }
-        if self.view_menu.is_some() {
+        if let Some(menu) = &self.view_menu {
+            // Enter in the menu that adds a view adds the highlighted layout.
+            if menu.page == super::view_menu::ViewMenuPage::NewView {
+                return self.add_highlighted_view(cx);
+            }
             return self.close_view_menu(cx);
         }
         let highlighted = self
@@ -299,8 +325,30 @@ impl Editor {
         let choices = self.option_choices();
         match choices.get(highlighted).or(choices.first()) {
             Some(choice) => self.pick_choice(choice.clone(), cx),
-            None => self.finish_cell_edit(cx),
+            None => {
+                let next_row_owner = self.owner_adding_after_edited_title();
+                self.finish_cell_edit(cx);
+                // Typing rows one after another under a view block.
+                if let Some(owner) = next_row_owner {
+                    self.add_table_row_in_place(owner, cx);
+                }
+            }
         }
+    }
+
+    /// The view block whose new row's title is being typed: Enter there
+    /// adds another row. `None` for any other cell.
+    fn owner_adding_after_edited_title(&self) -> Option<ViewsOwner> {
+        let cell_editor = self.cell_editor.as_ref()?;
+        let (_, definition) = self.row_property(cell_editor.row, cell_editor.property)?;
+        if definition.kind != PropertyType::Title {
+            return None;
+        }
+        self.pane
+            .kept_new_rows
+            .iter()
+            .find(|(_, rows)| rows.contains(&cell_editor.row))
+            .map(|(&owner, _)| owner)
     }
 
     /// Escape in a field: saves it and closes it.
@@ -318,9 +366,11 @@ impl Editor {
     /// Up and Down while a field has the focus: move the highlight of an
     /// options menu.
     pub(super) fn field_move_highlight(&mut self, down: bool, cx: &mut Context<Self>) {
-        if self.move_page_palette_highlight(down, cx)
+        if self.move_in_date_calendar(if down { 7 } else { -7 }, cx)
+            || self.move_page_palette_highlight(down, cx)
             || self.move_icon_highlight(down, cx)
             || self.move_block_menu_highlight(down, cx)
+            || self.move_new_view_highlight(down, cx)
         {
             return;
         }
@@ -371,9 +421,11 @@ impl Editor {
         marked: bool,
         cx: &mut Context<Self>,
     ) {
+        self.date_panel_before_typing();
         if let Some(field) = self.focused_field_mut() {
             field.replace(range, new_text, marked);
         }
+        self.date_panel_after_typing();
         if let Some(cell_editor) = &mut self.cell_editor {
             cell_editor.highlighted_choice = 0;
         }
@@ -396,6 +448,7 @@ impl Editor {
         self.save_equation_field();
         self.close_date_editor(cx);
         self.close_settings(cx);
+        self.close_shortcuts_list(cx);
         self.close_icon_picker(cx);
         self.close_cover_picker(cx);
         self.close_property_menu(cx);
@@ -450,11 +503,13 @@ impl Editor {
 
     // --- Editing a cell -----------------------------------------------------------
 
-    /// Whether this cell is the one being edited.
+    /// Whether this cell, in the pane in place, is the one being edited.
     pub(super) fn is_editing(&self, row: DocumentId, property: PropertyId) -> bool {
-        self.cell_editor
-            .as_ref()
-            .is_some_and(|editor| editor.row == row && editor.property == property)
+        self.cell_editor.as_ref().is_some_and(|editor| {
+            editor.row == row
+                && editor.property == property
+                && editor.in_panel == self.panel_in_place
+        })
     }
 
     /// The database of a row and the definition of one of its properties.
@@ -514,6 +569,7 @@ impl Editor {
         self.cell_editor = Some(CellEditor {
             row,
             property,
+            in_panel: self.panel_in_place,
             field,
             highlighted_choice: 0,
         });

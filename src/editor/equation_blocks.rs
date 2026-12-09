@@ -46,7 +46,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         // No text is laid out for this block in this frame.
-        if let Some(layout) = self.block_layouts.borrow_mut().get_mut(block_index) {
+        if let Some(layout) = self.pane.block_layouts.borrow_mut().get_mut(block_index) {
             *layout = None;
         }
         div()
@@ -129,7 +129,7 @@ mod tests {
         assert!(!is_drawn("equation-formula-2", cx));
         assert!(is_drawn("equation-preview-2", cx));
         editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.caret, Caret::new(2, r"\sum_{i=1}^{n} i".len()));
+            assert_eq!(editor.pane.caret, Caret::new(2, r"\sum_{i=1}^{n} i".len()));
         });
     }
 

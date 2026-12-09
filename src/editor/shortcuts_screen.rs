@@ -10,8 +10,84 @@
 use gpui::{AnyElement, Context, CursorStyle, FontWeight, SharedString, div, prelude::*, px};
 
 use super::Editor;
-use crate::commands::{self, COMMANDS, CommandGroup};
+use super::text_field::TextField;
+use crate::commands::{self, COMMANDS, CommandGroup, words_match};
 use crate::theme;
+
+/// A section of the list: a group of commands, or one of the shortcuts
+/// that aren't commands (typed text, the pointer).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ShortcutSection {
+    /// The commands of a group, with their keys.
+    Group(CommandGroup),
+    /// What is typed in the page to make blocks and styles.
+    Typing,
+    /// The mouse and the trackpad.
+    Pointer,
+}
+
+impl ShortcutSection {
+    /// The heading of the section.
+    fn name(self) -> &'static str {
+        match self {
+            ShortcutSection::Group(group) => group.name(),
+            ShortcutSection::Typing => "Typing shortcuts",
+            ShortcutSection::Pointer => "Mouse and trackpad",
+        }
+    }
+
+    /// A line under the heading, when the section needs one.
+    fn hint(self) -> Option<&'static str> {
+        match self {
+            ShortcutSection::Typing => {
+                Some("Type them at the start of a line, then Space (or around the text)")
+            }
+            ShortcutSection::Group(_) | ShortcutSection::Pointer => None,
+        }
+    }
+}
+
+/// What is typed to make blocks, styles and menus: name, what to type.
+/// These are not commands, so the registry doesn't know them.
+const TYPING_SHORTCUTS: &[(&str, &[&str])] = &[
+    ("Heading 1", &["#"]),
+    ("Heading 2", &["##"]),
+    ("Heading 3", &["###"]),
+    ("Heading 4", &["####"]),
+    ("Bulleted list", &["-", "*"]),
+    ("Numbered list", &["1."]),
+    ("To-do", &["[]"]),
+    ("Quote", &["\""]),
+    ("Toggle list", &[">"]),
+    ("Callout", &["|"]),
+    ("Divider", &["---"]),
+    ("Code block", &["```"]),
+    ("Block menu", &["/"]),
+    ("Mention a page or add a date", &["@"]),
+    ("Bold", &["**text**"]),
+    ("Italic", &["*text*", "_text_"]),
+    ("Strikethrough", &["~~text~~"]),
+    ("Inline code", &["`text`"]),
+    ("Inline equation", &["$$x^2$$"]),
+];
+
+/// The mouse and the trackpad: name, gesture.
+const POINTER_SHORTCUTS: &[(&str, &[&str])] = &[
+    (
+        "Go back",
+        &["Swipe right with two fingers", "Mouse back button"],
+    ),
+    (
+        "Go forward",
+        &["Swipe left with two fingers", "Mouse forward button"],
+    ),
+];
+
+/// The list of shortcuts, while open.
+pub(super) struct ShortcutsList {
+    /// What is typed in "Search shortcuts".
+    pub(super) search_field: TextField,
+}
 
 /// One line of the list: a command's name and its shortcuts.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,24 +99,45 @@ pub(super) struct ShortcutLine {
 }
 
 /// The sections of the list, in order, without the commands that have no
-/// shortcut on this system, nor the empty groups.
-pub(super) fn shortcut_sections(cx: &gpui::App) -> Vec<(CommandGroup, Vec<ShortcutLine>)> {
-    CommandGroup::ALL
-        .into_iter()
-        .map(|group| {
-            let lines: Vec<ShortcutLine> = COMMANDS
-                .iter()
-                .filter(|command| command.group == group)
-                .filter_map(|command| {
-                    let keys = commands::shortcut_labels((command.action)().as_ref(), cx);
-                    (!keys.is_empty()).then_some(ShortcutLine {
-                        name: command.name,
-                        keys,
-                    })
+/// shortcut on this system, nor the empty groups. Only the lines matching
+/// `query` stay (every typed word starts a word of the command's name or
+/// of its group's name).
+pub(super) fn shortcut_sections(
+    query: &str,
+    cx: &gpui::App,
+) -> Vec<(ShortcutSection, Vec<ShortcutLine>)> {
+    let commands = CommandGroup::ALL.into_iter().map(|group| {
+        let lines: Vec<ShortcutLine> = COMMANDS
+            .iter()
+            .filter(|command| command.group == group)
+            .filter(|command| words_match(&format!("{} {}", command.name, group.name()), query))
+            .filter_map(|command| {
+                let keys = commands::shortcut_labels((command.action)().as_ref(), cx);
+                (!keys.is_empty()).then_some(ShortcutLine {
+                    name: command.name,
+                    keys,
                 })
-                .collect();
-            (group, lines)
-        })
+            })
+            .collect();
+        (ShortcutSection::Group(group), lines)
+    });
+    let fixed = |section: ShortcutSection,
+                 shortcuts: &'static [(&'static str, &'static [&'static str])]| {
+        let lines: Vec<ShortcutLine> = shortcuts
+            .iter()
+            .filter(|(name, _)| words_match(&format!("{name} {}", section.name()), query))
+            .map(|(name, keys)| ShortcutLine {
+                name,
+                keys: keys.iter().map(|key| SharedString::from(*key)).collect(),
+            })
+            .collect();
+        (section, lines)
+    };
+    commands
+        .chain([
+            fixed(ShortcutSection::Typing, TYPING_SHORTCUTS),
+            fixed(ShortcutSection::Pointer, POINTER_SHORTCUTS),
+        ])
         .filter(|(_, lines)| !lines.is_empty())
         .collect()
 }
@@ -49,7 +146,9 @@ impl Editor {
     /// Opens the list of shortcuts, closing the Settings panel.
     pub(super) fn open_shortcuts_list(&mut self, cx: &mut Context<Self>) {
         self.close_settings(cx);
-        self.shortcuts_list_open = true;
+        self.shortcuts_list = Some(ShortcutsList {
+            search_field: TextField::new(""),
+        });
         cx.notify();
     }
 
@@ -57,7 +156,7 @@ impl Editor {
     /// export window (later the Settings page too). The page then takes no
     /// typing and no shortcut; Escape closes the screen.
     pub(super) fn screen_covers_the_page(&self) -> bool {
-        self.shortcuts_list_open || self.export_dialog.is_some()
+        self.shortcuts_list.is_some() || self.export_dialog.is_some()
     }
 
     /// Escape on a screen covering the page: closes it.
@@ -69,10 +168,9 @@ impl Editor {
 
     /// Closes the list. Returns `false` when it wasn't open.
     pub(super) fn close_shortcuts_list(&mut self, cx: &mut Context<Self>) -> bool {
-        if !self.shortcuts_list_open {
+        if self.shortcuts_list.take().is_none() {
             return false;
         }
-        self.shortcuts_list_open = false;
         cx.notify();
         true
     }
@@ -81,12 +179,19 @@ impl Editor {
 
     /// The list, over everything, when open.
     pub(super) fn render_shortcuts_list(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.shortcuts_list_open {
-            return None;
-        }
+        let shortcuts_list = self.shortcuts_list.as_ref()?;
         let layout_name = commands::layout_name(cx);
-        let sections = shortcut_sections(cx);
-        let section = |(group, lines): (CommandGroup, Vec<ShortcutLine>)| {
+        let sections = shortcut_sections(shortcuts_list.search_field.text(), cx);
+        let search_field = div()
+            .flex_none()
+            .mt(px(10.))
+            .child(shortcuts_list.search_field.render(
+                super::menu::search_box(cx).debug_selector(|| "shortcuts-search".to_string()),
+                "Search shortcuts",
+                cx,
+            ));
+        let nothing_found = sections.is_empty();
+        let section = |(section, lines): (ShortcutSection, Vec<ShortcutLine>)| {
             div()
                 .flex()
                 .flex_col()
@@ -97,8 +202,15 @@ impl Editor {
                         .text_size(px(12.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme::palette(cx).text_muted)
-                        .child(group.name()),
+                        .child(section.name()),
                 )
+                .children(section.hint().map(|hint| {
+                    div()
+                        .pb(px(4.))
+                        .text_size(px(12.))
+                        .text_color(theme::palette(cx).text_muted)
+                        .child(hint)
+                }))
                 .children(lines.into_iter().map(|line| {
                     div()
                         .h(px(theme::SHORTCUTS_LINE_HEIGHT))
@@ -159,6 +271,16 @@ impl Editor {
                                     .child(format!("For your keyboard: {layout_name}")),
                             )
                         })
+                        .child(search_field)
+                        .when(nothing_found, |list| {
+                            list.child(
+                                div()
+                                    .debug_selector(|| "shortcuts-no-results".to_string())
+                                    .pt(px(12.))
+                                    .text_color(theme::palette(cx).text_muted)
+                                    .child("No results"),
+                            )
+                        })
                         .child(
                             div()
                                 .id("shortcuts-list-sections")
@@ -213,7 +335,7 @@ mod tests {
         assert!(is_drawn("shortcuts-list", cx));
         cx.simulate_keystrokes("escape");
         assert!(!is_drawn("shortcuts-list", cx));
-        editor.read_with(cx, |editor, _| assert!(!editor.shortcuts_list_open));
+        editor.read_with(cx, |editor, _| assert!(editor.shortcuts_list.is_none()));
     }
 
     #[gpui::test]
@@ -238,7 +360,7 @@ mod tests {
             assert_eq!(blocks[1].text, "text");
             assert_eq!(blocks[1].kind, BlockKind::Paragraph);
             assert_eq!(blocks[1].depth, 0);
-            assert!(editor.shortcuts_list_open, "still open");
+            assert!(editor.shortcuts_list.is_some(), "still open");
         });
         cx.simulate_keystrokes("escape");
         assert!(!is_drawn("shortcuts-list", cx));
@@ -261,10 +383,10 @@ mod tests {
         cx.update(|cx| {
             let layout = commands::french_azerty(cx.platform_info().os);
             commands::bind_keys_for(&layout, cx);
-            let sections = shortcut_sections(cx);
+            let sections = shortcut_sections("", cx);
             let blocks = &sections
                 .iter()
-                .find(|(group, _)| *group == CommandGroup::Blocks)
+                .find(|(section, _)| *section == ShortcutSection::Group(CommandGroup::Blocks))
                 .unwrap()
                 .1;
             let menu = blocks
@@ -277,7 +399,11 @@ mod tests {
                 "Ctrl+:"
             };
             assert_eq!(menu.keys, [expected]);
-            let app = &sections.last().unwrap().1;
+            let app = &sections
+                .iter()
+                .find(|(section, _)| *section == ShortcutSection::Group(CommandGroup::App))
+                .unwrap()
+                .1;
             let sidebar = app
                 .iter()
                 .find(|line| line.name == "Show or hide the sidebar")
@@ -287,6 +413,101 @@ mod tests {
                 app.iter().all(|line| line.name != "Keyboard shortcuts"),
                 "a command without a shortcut isn't listed"
             );
+        });
+    }
+
+    #[gpui::test]
+    fn the_search_bar_has_the_height_of_the_menus_search_bars(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
+        editor.update(cx, |editor, cx| editor.open_shortcuts_list(cx));
+        cx.run_until_parked();
+        let search = cx.debug_bounds("shortcuts-search").expect("drawn");
+        assert_eq!(search.size.height, px(theme::MENU_SEARCH_HEIGHT));
+    }
+
+    #[gpui::test]
+    fn typing_in_the_search_keeps_the_matching_shortcuts(cx: &mut TestAppContext) {
+        let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
+        editor.update(cx, |editor, cx| editor.open_shortcuts_list(cx));
+        cx.run_until_parked();
+        cx.simulate_input("sidebar");
+        editor.read_with(cx, |editor, _| {
+            let query = editor.shortcuts_list.as_ref().unwrap().search_field.text();
+            assert_eq!(query, "sidebar");
+        });
+        cx.update(|_, cx| {
+            let sections = shortcut_sections("sidebar", cx);
+            assert_eq!(sections.len(), 1, "one group");
+            assert_eq!(sections[0].1.len(), 1, "one line");
+            assert_eq!(sections[0].1[0].name, "Show or hide the sidebar");
+            let by_group = shortcut_sections("navigation back", cx);
+            assert_eq!(by_group[0].1[0].name, "Go back");
+        });
+        assert!(!is_drawn("shortcuts-no-results", cx));
+        cx.simulate_input("zzz");
+        assert!(is_drawn("shortcuts-no-results", cx));
+        assert_eq!(
+            editor.read_with(cx, |editor, _| editor.page().blocks[1].text.clone()),
+            "text",
+            "the page took nothing"
+        );
+    }
+
+    #[test]
+    fn the_typing_shortcuts_list_every_markdown_shortcut_of_the_core() {
+        use atelier_core::BlockKind;
+        let listed = |typed: &str| {
+            TYPING_SHORTCUTS
+                .iter()
+                .any(|(_, shortcuts)| shortcuts.contains(&typed))
+        };
+        for kind in [
+            BlockKind::Heading1,
+            BlockKind::Heading2,
+            BlockKind::Heading3,
+            BlockKind::Heading4,
+            BlockKind::Bulleted,
+            BlockKind::Numbered,
+            BlockKind::Todo { checked: false },
+            BlockKind::Quote,
+            BlockKind::Divider,
+            BlockKind::Toggle { open: true },
+            BlockKind::Callout,
+            BlockKind::Code,
+        ] {
+            let typed = kind.markdown_shortcut().unwrap();
+            assert!(listed(typed), "{typed} is not in the typing shortcuts");
+        }
+    }
+
+    #[gpui::test]
+    fn the_list_has_typing_and_pointer_sections_and_splits_writing(cx: &mut TestAppContext) {
+        let (_editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
+        cx.update(|_, cx| {
+            let sections = shortcut_sections("", cx);
+            let names: Vec<&str> = sections.iter().map(|(section, _)| section.name()).collect();
+            for expected in [
+                "Moving",
+                "Selecting",
+                "Deleting",
+                "Typing shortcuts",
+                "Mouse and trackpad",
+            ] {
+                assert!(names.contains(&expected), "{expected} in {names:?}");
+            }
+            let typing = shortcut_sections("heading", cx);
+            assert!(
+                typing
+                    .iter()
+                    .any(|(section, lines)| *section == ShortcutSection::Typing
+                        && lines.len() == 4)
+            );
+            assert!(
+                shortcut_sections("swipe", cx).is_empty(),
+                "only names and groups are searched"
+            );
+            let trackpad = shortcut_sections("trackpad", cx);
+            assert_eq!(trackpad.len(), 1);
         });
     }
 }

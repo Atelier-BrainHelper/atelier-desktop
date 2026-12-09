@@ -41,6 +41,7 @@ mod newer_workspace_screen;
 mod page_icons;
 mod perf;
 mod preferences;
+mod reminders;
 mod sample;
 mod startup;
 mod stress_databases;
@@ -176,12 +177,7 @@ fn main() {
                     None,
                     cx,
                 ),
-                Startup::Failed(reason) => open_message_window(
-                    "Atelier can't open your workspace",
-                    format!("{} Nothing was changed.", key_screens::sentence(&reason)),
-                    None,
-                    cx,
-                ),
+                Startup::Failed(failure) => open_failure_window(failure, cx),
             }
         });
 }
@@ -243,6 +239,7 @@ fn open_editor_window_after_update(
                         editor.use_preferences_file(preferences_file);
                     }
                     editor.start_backups(cx);
+                    editor.use_reminder_scheduler(std::rc::Rc::new(reminders::SystemReminders));
                     if std::env::args().any(|arg| arg == "--typing-test") {
                         editor.start_typing_test(cx);
                     }
@@ -259,6 +256,13 @@ fn open_editor_window_after_update(
             cx.activate(true);
         })
         .expect("the main window closed during startup");
+    // A click on a reminder's notification opens its page.
+    cx.on_system_notification_response(move |response, cx| {
+        cx.activate(true);
+        window
+            .update(cx, |editor, _, cx| editor.open_reminder(&response.tag, cx))
+            .ok();
+    });
 }
 
 /// The version that ran on this device before this one, if Atelier was
@@ -315,8 +319,57 @@ fn open_message_window(
         title: SharedString::from(title.to_string()),
         explanation: explanation.into(),
         folder,
+        details: Vec::new(),
+        open_folder: None,
     };
     open_small_window(size(px(520.), px(260.)), cx, |_, cx| cx.new(|_| message));
+}
+
+/// Opens the window saying why the workspace can't be opened, with the
+/// saved format and the versions of Atelier behind it, and a button that
+/// opens its folder.
+fn open_failure_window(failure: startup::OpenFailure, cx: &mut App) {
+    let mut details = failure.details;
+    if !details.is_empty() {
+        details.push((
+            "This version",
+            format!("Atelier {}", build_kind::APP_VERSION),
+        ));
+        let last_run = last_version::LastVersionFile::in_app_data_folder()
+            .ok()
+            .and_then(|file| file.last_run());
+        if let Some(last_run) = last_run {
+            details.push(("Last opened here with", format!("Atelier {last_run}")));
+        }
+    }
+    let height = 260. + DETAIL_LINE_HEIGHT * details.len() as f32;
+    let message = StartupMessage {
+        title: "Atelier can't open your workspace".into(),
+        explanation: format!(
+            "{} Nothing was changed.",
+            key_screens::sentence(&failure.message)
+        )
+        .into(),
+        folder: None,
+        details,
+        open_folder: failure.folder,
+    };
+    open_small_window(size(px(560.), px(height)), cx, |_, cx| cx.new(|_| message));
+}
+
+/// The height of one line of a message window's details.
+const DETAIL_LINE_HEIGHT: f32 = 20.;
+
+/// The button that opens a folder in the system's file manager, named
+/// after it.
+fn open_folder_label() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Open in Finder"
+    } else if cfg!(target_os = "windows") {
+        "Open in File Explorer"
+    } else {
+        "Open in file manager"
+    }
 }
 
 /// Opens the short window that makes a workspace saved by an older release
@@ -360,8 +413,13 @@ struct StartupMessage {
     title: SharedString,
     explanation: SharedString,
     /// The workspace folder, when showing it helps (a "Show the folder in
-    /// Finder" button).
+    /// Finder" button, its keys file selected).
     folder: Option<std::path::PathBuf>,
+    /// Facts under the explanation, label then value, in a fixed width
+    /// font (see `startup::OpenFailure`).
+    details: Vec<(&'static str, String)>,
+    /// A folder the "Open in Finder" button opens.
+    open_folder: Option<std::path::PathBuf>,
 }
 
 impl Render for StartupMessage {
@@ -392,11 +450,55 @@ impl Render for StartupMessage {
                     .text_color(theme::palette(cx).text_muted)
                     .child(self.explanation.clone()),
             )
+            .when(!self.details.is_empty(), |message| {
+                message.child(
+                    div()
+                        .debug_selector(|| "failure-details".to_string())
+                        .flex()
+                        .flex_col()
+                        .px(px(10.))
+                        .py(px(8.))
+                        .rounded(px(6.))
+                        .bg(theme::palette(cx).field)
+                        .font_family(theme::CODE_FONT_FAMILY)
+                        .text_size(px(12.))
+                        .line_height(px(DETAIL_LINE_HEIGHT))
+                        .children(self.details.iter().map(|(label, value)| {
+                            div()
+                                .flex()
+                                .gap(px(12.))
+                                .child(
+                                    div()
+                                        .w(px(200.))
+                                        .flex_none()
+                                        .text_color(theme::palette(cx).text_muted)
+                                        .child(*label),
+                                )
+                                .child(value.clone())
+                        })),
+                )
+            })
             .child(
                 div()
                     .pt(px(8.))
                     .flex()
                     .gap(px(10.))
+                    .when_some(self.open_folder.clone(), |buttons, folder| {
+                        buttons.child(
+                            div()
+                                .id("open-folder")
+                                .debug_selector(|| "open-folder".to_string())
+                                .px(px(14.))
+                                .py(px(6.))
+                                .rounded(px(6.))
+                                .border_1()
+                                .border_color(theme::palette(cx).stroke)
+                                .text_size(px(14.))
+                                .cursor_pointer()
+                                .child(open_folder_label())
+                                .on_click(move |_, _, cx| cx.open_with_system(&folder)),
+                        )
+                    })
                     .when_some(self.folder.clone(), |buttons, folder| {
                         buttons.child(
                             div()

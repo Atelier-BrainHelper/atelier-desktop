@@ -567,7 +567,7 @@ pub(crate) fn open_workspace_and_close(
             crate::open_editor_window(workspace, start_page, cx);
             window.remove_window();
         }
-        Err(message) => log::error!("opening: {message}"),
+        Err(failure) => log::error!("opening: {}", failure.message),
     }
 }
 

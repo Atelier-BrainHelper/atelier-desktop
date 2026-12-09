@@ -35,8 +35,8 @@ use std::path::{Path, PathBuf};
 
 use atelier_core::{
     DocumentId, InsecureFileKeyVault, KeyVault, LockedFolder, MissingDatabase, NewerWorkspace,
-    OpenedFolder, PendingUpgrade, RecoveryPhrase, StoreError, SystemKeyVault, Workspace,
-    open_workspace_folder,
+    OpenedFolder, PAGE_FORMAT_VERSION, PageFormatError, PendingUpgrade, RecoveryPhrase, StoreError,
+    SystemKeyVault, Workspace, open_workspace_folder,
 };
 
 use crate::build_kind::BUILD_KIND;
@@ -73,7 +73,29 @@ pub enum Startup {
     /// The workspace is already open in another copy of the app.
     AlreadyOpen,
     /// The workspace could not be opened: what went wrong, for the user.
-    Failed(String),
+    Failed(OpenFailure),
+}
+
+/// Why a workspace can't be opened, as its message window shows it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OpenFailure {
+    /// What went wrong, in a sentence for the user.
+    pub message: String,
+    /// Facts that help understand it, label then value, shown in a fixed
+    /// width font: the saved format, the versions of Atelier behind the
+    /// workspace.
+    pub details: Vec<(&'static str, String)>,
+    /// The workspace's folder, when known: its window offers to open it.
+    pub folder: Option<PathBuf>,
+}
+
+impl From<String> for OpenFailure {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            ..Self::default()
+        }
+    }
 }
 
 /// Reads the command line and opens the workspace to show.
@@ -120,7 +142,7 @@ pub fn open_from_args() -> Startup {
         Some(folder) => folder,
         None => match default_workspace_folder() {
             Ok(folder) => folder,
-            Err(message) => return Startup::Failed(message),
+            Err(message) => return Startup::Failed(message.into()),
         },
     };
     let vault: Box<dyn KeyVault> = if insecure_dev_keys {
@@ -140,7 +162,7 @@ pub fn open_from_args() -> Startup {
                 Simulation::NewerWorkspace => Startup::SimulatedNewer(workspace, start_page),
                 Simulation::ReadOnlyWorkspace => match workspace.into_read_only() {
                     Ok(workspace) => Startup::Ready(Box::new(workspace), start_page),
-                    Err(error) => Startup::Failed(error.to_string()),
+                    Err(error) => Startup::Failed(error.to_string().into()),
                 },
             }
         }
@@ -178,26 +200,45 @@ fn open_folder(folder: &Path, mut vault: Box<dyn KeyVault>) -> Startup {
         Ok(opened) => opened,
         Err(StoreError::AlreadyOpen(_)) => return Startup::AlreadyOpen,
         Err(StoreError::WrongDatabase) => return Startup::WrongDatabase(folder.to_path_buf()),
-        Err(error) => return Startup::Failed(error.to_string()),
+        Err(error) => return open_error(error, folder),
     };
+    let failed_in_folder = |failure: OpenFailure| failure_in_folder(failure, folder);
     match opened {
         OpenedFolder::Unlocked(workspace) => match ready_to_show(workspace) {
             Ok((workspace, start_page)) => Startup::Ready(Box::new(workspace), start_page),
-            Err(message) => Startup::Failed(message),
+            Err(failure) => failed_in_folder(failure),
         },
         OpenedFolder::Created { workspace, phrase } => match ready_to_show(workspace) {
             Ok((workspace, start_page)) => {
                 Startup::ShowPhrase(Box::new(workspace), start_page, phrase)
             }
-            Err(message) => Startup::Failed(message),
+            Err(failure) => failed_in_folder(failure),
         },
         OpenedFolder::Locked(locked) => Startup::AskPhrase(Box::new(locked), vault),
         OpenedFolder::DatabaseMissing(missing) => {
             Startup::DatabaseMissing(Box::new(missing), vault)
         }
         OpenedFolder::NeedsUpgrade(pending) => Startup::NeedsUpgrade(Box::new(pending)),
-        OpenedFolder::Newer(newer) => open_newer(newer),
+        OpenedFolder::Newer(newer) => match open_newer(newer) {
+            Startup::Failed(failure) => failed_in_folder(failure),
+            other => other,
+        },
     }
+}
+
+/// The startup result for a workspace folder that can't be opened (a
+/// layout this version refuses, a damaged database…), with its folder.
+fn open_error(error: StoreError, folder: &Path) -> Startup {
+    failure_in_folder(error.to_string().into(), folder)
+}
+
+/// `failure` as a startup result that knows the workspace's `folder`, so
+/// its window can offer to open it.
+fn failure_in_folder(failure: OpenFailure, folder: &Path) -> Startup {
+    Startup::Failed(OpenFailure {
+        folder: Some(folder.to_path_buf()),
+        ..failure
+    })
 }
 
 /// A workspace a newer Atelier updated: opened read-only when this
@@ -212,24 +253,24 @@ fn open_newer(mut newer: NewerWorkspace) -> Startup {
     );
     match newer
         .open_read_only()
-        .map_err(|error| error.to_string())
+        .map_err(|error| OpenFailure::from(error.to_string()))
         .and_then(ready_to_show)
     {
         Ok((workspace, start_page)) => Startup::Ready(Box::new(workspace), start_page),
-        Err(message) => Startup::Failed(message),
+        Err(failure) => Startup::Failed(failure),
     }
 }
 
 /// Gets an opened workspace ready to show: a new, empty one receives the
 /// welcome pages (saved at once). Returns it with the page to show first,
 /// the first top-level page.
-pub fn ready_to_show(mut workspace: Workspace) -> Result<(Workspace, DocumentId), String> {
+pub fn ready_to_show(mut workspace: Workspace) -> Result<(Workspace, DocumentId), OpenFailure> {
     // A read-only workspace takes nothing, not even the welcome pages.
     if workspace.document_count() == 0 && !workspace.is_read_only() {
         sample::fill_welcome(&mut workspace);
         workspace
             .save_changes()
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| OpenFailure::from(error.to_string()))?;
     }
     // Nothing to tidy up here: images no page uses any more go when the app
     // quits (`Workspace::close`, ADR 0022), so opening stays instant.
@@ -237,25 +278,51 @@ pub fn ready_to_show(mut workspace: Workspace) -> Result<(Workspace, DocumentId)
     // prototype can't (ADR 0009), and the editor needs a page to show.
     let top_level_pages = workspace.root_documents().to_vec();
     if top_level_pages.is_empty() {
-        return Err("the workspace has no top-level page".to_string());
+        return Err("the workspace has no top-level page".to_string().into());
     }
     let start_page = top_level_pages
         .into_iter()
         .find(|&page_id| workspace.open_page(page_id).is_some());
     match start_page {
         Some(start_page) => Ok((workspace, start_page)),
-        None => {
-            let reason = workspace
-                .take_load_errors()
-                .first()
-                .map(|error| format!(": {error}"))
-                .unwrap_or_default();
-            Err(format!(
-                "none of the top-level pages of this workspace can be opened{reason}. \
-                 Pages saved by an older prototype of Atelier can't be read: create a new \
-                 workspace"
-            ))
+        None => Err(unreadable_workspace(&mut workspace)),
+    }
+}
+
+/// Why none of the workspace's top-level pages can be opened, with what
+/// helps understand it: the format its pages were saved in, and the
+/// versions of Atelier behind it.
+fn unreadable_workspace(workspace: &mut Workspace) -> OpenFailure {
+    let load_errors = workspace.take_load_errors();
+    let older_format = load_errors.iter().find_map(|error| match error {
+        StoreError::DamagedPage(_, PageFormatError::OlderPrototype(version)) => Some(*version),
+        _ => None,
+    });
+    let message = match (older_format, load_errors.first()) {
+        (Some(_), _) => "the pages of this workspace were saved by an older prototype of \
+                         Atelier, which this version no longer reads: create a new workspace"
+            .to_string(),
+        (None, Some(error)) => {
+            format!("none of the top-level pages of this workspace can be opened: {error}")
         }
+        (None, None) => "none of the top-level pages of this workspace can be opened".to_string(),
+    };
+    let mut details = Vec::new();
+    if let Some(version) = older_format {
+        details.push(("Pages saved in format", version.to_string()));
+        details.push(("This version reads format", PAGE_FORMAT_VERSION.to_string()));
+    }
+    let versions = workspace.versions();
+    if let Some(created_by) = &versions.created_by {
+        details.push(("Workspace created by", format!("Atelier {created_by}")));
+    }
+    if let Some(upgrade) = &versions.last_upgrade {
+        details.push(("Last upgraded by", format!("Atelier {}", upgrade.by)));
+    }
+    OpenFailure {
+        message,
+        details,
+        folder: None,
     }
 }
 
@@ -404,10 +471,43 @@ mod tests {
     fn a_workspace_whose_pages_all_come_from_an_older_prototype_says_so() {
         let (workspace, _) =
             crate::editor::test_support::workspace_with_old_pages(&["Old", "Older"], &[0, 1]);
-        let Err(message) = ready_to_show(workspace) else {
+        let Err(failure) = ready_to_show(workspace) else {
             panic!("no page can be read, so the workspace can't be shown");
         };
-        assert!(message.contains("older prototype"), "{message}");
+        assert!(
+            failure.message.contains("older prototype"),
+            "{}",
+            failure.message
+        );
+        // The formats, apart, for the window's fixed width lines.
+        let detail = |label: &str| {
+            failure
+                .details
+                .iter()
+                .find(|(detail_label, _)| *detail_label == label)
+                .map(|(_, value)| value.clone())
+        };
+        assert!(detail("Pages saved in format").is_some_and(|format| {
+            format
+                .parse::<u16>()
+                .is_ok_and(|format| format < PAGE_FORMAT_VERSION)
+        }));
+        assert_eq!(
+            detail("This version reads format"),
+            Some(PAGE_FORMAT_VERSION.to_string())
+        );
+    }
+
+    #[test]
+    fn a_failure_keeps_the_workspace_folder_so_the_window_can_open_it() {
+        let folder = Path::new("/somewhere/workspace");
+        let Startup::Failed(failure) =
+            failure_in_folder(OpenFailure::from("broken".to_string()), folder)
+        else {
+            panic!("a failure stays a failure");
+        };
+        assert_eq!(failure.folder.as_deref(), Some(folder));
+        assert_eq!(failure.message, "broken");
     }
 
     /// Keys kept in plain files of the test folder, so they survive between
@@ -436,6 +536,20 @@ mod tests {
             }
             _ => panic!("this computer has the key now"),
         }
+    }
+
+    #[test]
+    fn a_workspace_refused_for_its_layout_keeps_its_folder_for_the_window() {
+        let folder = Path::new("/somewhere/workspace");
+        let refused = StoreError::OlderPrototypeDatabase {
+            found: 10,
+            supported: 11,
+        };
+        let Startup::Failed(failure) = open_error(refused, folder) else {
+            panic!("a refused workspace is a failure");
+        };
+        assert_eq!(failure.folder.as_deref(), Some(folder));
+        assert!(failure.message.contains("layout 10"), "{}", failure.message);
     }
 
     #[test]

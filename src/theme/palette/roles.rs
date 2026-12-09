@@ -38,6 +38,12 @@ impl Palette {
         self.accent.opacity(0.1)
     }
 
+    /// Rows a Shift+click would select, while Shift is held over a row's
+    /// box: half as strong as selected rows.
+    pub fn accent_preview_wash(&self) -> Hsla {
+        self.accent.opacity(0.05)
+    }
+
     /// What a dragged page or block would go inside.
     pub fn drop_target(&self) -> Hsla {
         self.accent.opacity(0.18)
@@ -122,6 +128,25 @@ impl Palette {
             color: self.shadow.opacity(strength),
             offset: point(px(0.), px(paper::OVERLAY_SHADOW_OFFSET)),
             blur_radius: px(paper::OVERLAY_SHADOW_BLUR),
+            spread_radius: px(0.),
+            inset: false,
+        }
+    }
+
+    /// A gallery's or a board's card, lifted by `lift` (0 resting, 1
+    /// under the pointer): the neutral surface of the menus, taking a hint
+    /// of the Paper's tint as it lifts. Always opaque: a see-through card
+    /// would show its own shadow through it.
+    pub fn card_surface(&self, lift: f32) -> Hsla {
+        mix(self.surface, self.paper, lift * paper::CARD_LIFTED_TINT)
+    }
+
+    /// The shadow under a lifted card, at `lift` (1 when fully lifted).
+    pub fn card_shadow(&self, lift: f32) -> BoxShadow {
+        BoxShadow {
+            color: self.shadow.opacity(lift),
+            offset: point(px(0.), px(paper::CARD_SHADOW_OFFSET)),
+            blur_radius: px(paper::CARD_SHADOW_BLUR),
             spread_radius: px(0.),
             inset: false,
         }

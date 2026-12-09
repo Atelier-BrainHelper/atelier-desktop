@@ -3,14 +3,16 @@
 //! the rows without a value. The core makes the columns
 //! (`Workspace::board_columns`); this module draws them.
 //!
-//! Each column shows its option's pill (or "No Status"), how many cards it
+//! Each column sits on its option's colour, much lighter than the pill
+//! (a grey for the rows without a value), and shows its option's pill (or
+//! "No Status"), how many cards it
 //! holds, its cards (the same as a gallery's, see `gallery`), then "+ New
 //! page", which adds a page already in that column and opens it. A board
 //! grouping by nothing says so, with a button to the view menu's "Group
 //! by" page.
 //!
 //! A card is dragged to another column, or another place, by its body (see
-//! `card_drag`); a press without a drag opens its page.
+//! `card_drag`); a press without a drag opens its page in the side panel.
 //!
 //! A board is drawn in one item of the page's list. It scrolls sideways
 //! when its columns are wider than the window, like a table. So that a big
@@ -18,8 +20,8 @@
 //! [`BOARD_CARDS_PER_LOAD`] cards, then "Load more" adds as many again.
 
 use atelier_core::{
-    BoardColumn, CalendarDate, EditKind, Property, PropertyType, SelectOptionId, ViewLayout,
-    ViewsOwner,
+    BoardColumn, CalendarDate, DocumentId, EditKind, OptionColor, Property, PropertyType,
+    SelectOptionId, ViewLayout, ViewsOwner,
 };
 use gpui::{
     AnyElement, Context, CursorStyle, MouseButton, MouseDownEvent, Pixels, canvas, div, prelude::*,
@@ -28,7 +30,7 @@ use gpui::{
 
 use super::Editor;
 use super::card_drag::card_drop_line;
-use super::gallery::{CardRole, load_more_button, new_page_card};
+use super::gallery::{CardRole, hidden_cards_gap, load_more_button, new_page_card};
 use super::table::{find_option, option_pill};
 use crate::theme;
 
@@ -36,6 +38,10 @@ use crate::theme;
 const COLUMN_WIDTH: f32 = 260.;
 /// The space between two columns.
 const COLUMN_GAP: f32 = 12.;
+/// The space between a column's coloured background and its cards.
+const COLUMN_PADDING: f32 = 8.;
+/// Rounding of a column's coloured background.
+const COLUMN_RADIUS: f32 = 12.;
 
 /// Cards a board's column shows at first, and adds at each "Load more".
 pub(super) const BOARD_CARDS_PER_LOAD: usize = 25;
@@ -92,16 +98,43 @@ impl Editor {
         hasher.finish()
     }
 
+    /// How many cards a board's column shows at first, and adds at each
+    /// "Load more": [`BOARD_CARDS_PER_LOAD`] in full page, the view's
+    /// "Rows shown" in a view block.
+    fn board_cards_per_load(&self, owner: ViewsOwner) -> usize {
+        match owner {
+            ViewsOwner::Database(_) => BOARD_CARDS_PER_LOAD,
+            ViewsOwner::Block { .. } => self.view_block_rows_per_load(owner),
+        }
+    }
+
+    /// The colour of a board column's background: its option's colour,
+    /// or `None` (the plain background of the rows without a value) when
+    /// the view's "Colour columns" is off.
+    pub(super) fn board_column_colour(
+        &self,
+        owner: ViewsOwner,
+        option_colour: Option<OptionColor>,
+    ) -> Option<OptionColor> {
+        let colours_columns = self
+            .workspace
+            .database(owner.database())
+            .is_none_or(|database| self.shown_view(owner, database).colours_board_columns);
+        option_colour.filter(|_| colours_columns)
+    }
+
     /// How many cards a board's column shows, before its "Load more".
     fn board_column_limit(&self, owner: ViewsOwner, option: Option<SelectOptionId>) -> usize {
-        self.board_card_limits
+        self.pane
+            .board_card_limits
             .get(&(owner, option))
             .copied()
-            .unwrap_or(BOARD_CARDS_PER_LOAD)
+            .unwrap_or_else(|| self.board_cards_per_load(owner))
     }
 
     /// "Load more" under a board's column: it shows
-    /// [`BOARD_CARDS_PER_LOAD`] more cards. Kept until the window closes.
+    /// [`Editor::board_cards_per_load`] more cards. Kept until the window
+    /// closes, or in a view block until its "Rows shown" changes.
     fn load_more_cards(
         &mut self,
         owner: ViewsOwner,
@@ -109,8 +142,9 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         let limit = self.board_column_limit(owner, option);
-        self.board_card_limits
-            .insert((owner, option), limit + BOARD_CARDS_PER_LOAD);
+        self.pane
+            .board_card_limits
+            .insert((owner, option), limit + self.board_cards_per_load(owner));
         cx.notify();
     }
 
@@ -154,6 +188,7 @@ impl Editor {
             return;
         };
         self.give_new_row_its_filter_values(owner, row);
+        self.keep_new_row_in_view_block(owner, row);
         let result = match option.and_then(|option| kind.option_value(option)) {
             Some(value) => self.workspace.set_property_value(row, group_by, value),
             None => self.workspace.clear_property_value(row, group_by),
@@ -161,18 +196,13 @@ impl Editor {
         if let Err(error) = result {
             self.show_notice(error.to_string());
         }
-        self.open_document(row, cx);
+        self.open_row_from(Some(owner), row, cx);
     }
 
-    /// A database's board: its columns side by side, each showing its first
-    /// `limit` cards (all of them for `None`). When it groups by nothing, a
-    /// line saying so instead.
-    pub(super) fn render_board(
-        &self,
-        owner: ViewsOwner,
-        limit: Option<usize>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    /// A database's board: its columns side by side, each showing its
+    /// first cards, then "Load more". When it groups by nothing, a line
+    /// saying so instead.
+    pub(super) fn render_board(&self, owner: ViewsOwner, cx: &mut Context<Self>) -> AnyElement {
         let database_id = owner.database();
         let Some(database) = self.workspace.database(database_id) else {
             return div().into_any_element();
@@ -189,11 +219,18 @@ impl Editor {
         };
         let shown_properties: Vec<&Property> = database.source().shown_properties(view).collect();
         let drop_target = self.card_drop_target(owner);
+        let kept_rows = self.kept_new_rows(owner);
         let column_elements: Vec<AnyElement> = columns
             .iter()
             .enumerate()
             .map(|(column_index, column)| {
                 let option = column.option;
+                let option_color = self.board_column_colour(
+                    owner,
+                    option
+                        .and_then(|id| find_option(&group_by.kind, id))
+                        .map(|(_, color)| color),
+                );
                 let header = match option.and_then(|id| find_option(&group_by.kind, id)) {
                     Some((name, color)) => {
                         let is_status = matches!(group_by.kind, PropertyType::Status { .. });
@@ -206,18 +243,28 @@ impl Editor {
                 };
                 // The cards, with the line showing where a dragged card
                 // would land above one of them.
+                // The first cards up to the column's limit; then, after
+                // "…" when cards are hidden in between, those just added
+                // in a view block.
+                let (listed_rows, kept_in_column): (Vec<DocumentId>, Vec<DocumentId>) =
+                    column.rows.iter().partition(|row| !kept_rows.contains(row));
                 let column_limit = self.board_column_limit(owner, option);
-                let shown_count = column
-                    .rows
-                    .len()
-                    .min(column_limit)
-                    .min(limit.unwrap_or(usize::MAX));
-                // Inside a page, the line under the database opens it in
-                // full page instead.
-                let loads_more = shown_count < column.rows.len()
-                    && limit.is_none_or(|limit| column_limit < limit);
+                let shown_count = listed_rows.len().min(column_limit);
+                let loads_more = shown_count < listed_rows.len();
+                let shows_gap = loads_more && !kept_in_column.is_empty();
+                let drawn_rows = listed_rows[..shown_count]
+                    .iter()
+                    .chain(&kept_in_column)
+                    .copied();
                 let mut cards: Vec<AnyElement> = Vec::new();
-                for (card_index, &row) in column.rows.iter().take(shown_count).enumerate() {
+                for (card_index, row) in drawn_rows.enumerate() {
+                    if shows_gap && card_index == shown_count {
+                        cards.push(
+                            hidden_cards_gap(cx)
+                                .debug_selector(move || format!("board-gap-{column_index}"))
+                                .into_any_element(),
+                        );
+                    }
                     let lands_above = drop_target.is_some_and(|target| {
                         target.column == column_index && target.before == Some(row)
                     });
@@ -225,10 +272,10 @@ impl Editor {
                         cards.push(card_drop_line(cx));
                     }
                     let card_number = column_index * 10_000 + card_index;
-                    let board_bounds = self.board_bounds.clone();
+                    let board_bounds = self.pane.board_bounds.clone();
                     cards.push(
                         self.render_row_card(
-                            database,
+                            owner,
                             &shown_properties,
                             row,
                             ("board-card", card_number),
@@ -271,11 +318,11 @@ impl Editor {
                     cards.push(card_drop_line(cx));
                 }
                 if loads_more {
-                    let hidden_count = column.rows.len() - shown_count;
+                    let hidden_count = listed_rows.len() - shown_count;
                     cards.push(
                         load_more_button(
                             ("board-load-more", column_index),
-                            hidden_count.min(BOARD_CARDS_PER_LOAD),
+                            hidden_count.min(self.board_cards_per_load(owner)),
                             cx,
                         )
                         .debug_selector(move || format!("board-load-more-{column_index}"))
@@ -286,7 +333,7 @@ impl Editor {
                         .into_any_element(),
                     );
                 }
-                let column_bounds = self.board_bounds.clone();
+                let column_bounds = self.pane.board_bounds.clone();
                 let new_card = new_page_card(("board-new-card", column_index), cx)
                     .debug_selector(move || format!("board-new-card-{column_index}"))
                     .w_full()
@@ -301,6 +348,11 @@ impl Editor {
                     .flex()
                     .flex_col()
                     .gap(px(8.))
+                    // Each group on its option's colour (a grey for the
+                    // rows without a value).
+                    .p(px(COLUMN_PADDING))
+                    .rounded(px(COLUMN_RADIUS))
+                    .bg(theme::palette(cx).option_group_background(option_color))
                     .child(
                         div()
                             .h(px(28.))
@@ -407,6 +459,7 @@ mod tests {
     use gpui::TestAppContext;
 
     use super::*;
+    use crate::editor::icon_picker::IconTarget;
     use crate::editor::test_support::{click, is_drawn, open_editor_on};
     use atelier_core::DocumentId;
 
@@ -478,6 +531,89 @@ mod tests {
     }
 
     #[gpui::test]
+    fn cards_sit_inside_their_coloured_column(cx: &mut TestAppContext) {
+        let (workspace, tasks, _) = tasks(true);
+        let (_, cx) = open_editor_on(cx, workspace, tasks, Caret::new(0, 0));
+        cx.run_until_parked();
+        let column = cx.debug_bounds("board-column-1").unwrap();
+        let card = cx.debug_bounds("board-card-1-0").unwrap();
+        assert_eq!(card.left() - column.left(), px(COLUMN_PADDING));
+        assert_eq!(column.right() - card.right(), px(COLUMN_PADDING));
+    }
+
+    #[gpui::test]
+    fn a_click_on_a_cards_icon_neither_opens_nor_drags_it(cx: &mut TestAppContext) {
+        let (workspace, tasks, _) = tasks(true);
+        let write = workspace.database(tasks).unwrap().source().rows()[0];
+        let (editor, cx) = open_editor_on(cx, workspace, tasks, Caret::new(0, 0));
+        click(format!("card-icon-{write:?}").leak(), cx);
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(
+                editor.history.current_document(),
+                tasks,
+                "still on the board"
+            );
+            assert!(!editor.is_card_dragged(write));
+            let picker = editor.icon_picker.as_ref().expect("the picker opens");
+            assert_eq!(picker.target, IconTarget::Page(write));
+        });
+    }
+
+    #[gpui::test]
+    fn a_click_on_a_cards_status_opens_its_options_without_opening_the_page(
+        cx: &mut TestAppContext,
+    ) {
+        let (workspace, tasks, status) = tasks(true);
+        let write = workspace.database(tasks).unwrap().source().rows()[0];
+        let (editor, cx) = open_editor_on(cx, workspace, tasks, Caret::new(0, 0));
+        // The status is the second shown property, after the title.
+        click(format!("card-value-{write:?}-1").leak(), cx);
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(
+                editor.history.current_document(),
+                tasks,
+                "still on the board"
+            );
+            assert!(!editor.is_card_dragged(write));
+            assert!(editor.is_editing(write, status), "its options are open");
+        });
+    }
+
+    #[gpui::test]
+    fn a_click_beside_a_cards_values_still_opens_its_page(cx: &mut TestAppContext) {
+        let (workspace, tasks, _) = tasks(true);
+        let write = workspace.database(tasks).unwrap().source().rows()[0];
+        let (editor, cx) = open_editor_on(cx, workspace, tasks, Caret::new(0, 0));
+        let card = cx.debug_bounds("board-card-1-0").unwrap();
+        let beside = card.bottom_right() - gpui::point(px(6.), px(6.));
+        cx.simulate_click(beside, gpui::Modifiers::none());
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.panel_page(), Some(write));
+        });
+    }
+
+    #[gpui::test]
+    fn a_dragged_card_stays_lifted(cx: &mut TestAppContext) {
+        let (workspace, tasks, _) = tasks(true);
+        let write = workspace.database(tasks).unwrap().source().rows()[0];
+        let (editor, cx) = open_editor_on(cx, workspace, tasks, Caret::new(0, 0));
+        cx.run_until_parked();
+        let start = cx.debug_bounds("board-card-1-0").unwrap().center();
+        cx.simulate_mouse_down(start, gpui::MouseButton::Left, gpui::Modifiers::none());
+        cx.simulate_mouse_move(
+            gpui::point(start.x + px(40.), start.y + px(40.)),
+            gpui::MouseButton::Left,
+            gpui::Modifiers::none(),
+        );
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.card_lift((ViewsOwner::Database(tasks), write)), 1.);
+        });
+        cx.simulate_keystrokes("escape");
+    }
+
+    #[gpui::test]
     fn layout_type_shows_a_board_with_a_column_per_status(cx: &mut TestAppContext) {
         let (workspace, tasks, _) = tasks(false);
         let (_, cx) = open_editor_on(cx, workspace, tasks, Caret::new(0, 0));
@@ -501,7 +637,7 @@ mod tests {
         editor.read_with(cx, |editor, _| {
             let database = editor.workspace.database(tasks).unwrap();
             let new_row = *database.source().rows().last().unwrap();
-            assert_eq!(editor.history.current_document(), new_row);
+            assert_eq!(editor.panel_page(), Some(new_row));
             let in_progress = database
                 .source()
                 .property(status)
@@ -598,5 +734,121 @@ mod tests {
         let (_, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
         assert!(is_drawn("inline-database-1", cx));
         assert!(is_drawn("board-card-0-0", cx), "Write has no status");
+    }
+
+    #[gpui::test]
+    fn a_board_view_block_shows_its_rows_shown_in_each_column(cx: &mut TestAppContext) {
+        let mut workspace = Workspace::new();
+        let notes = workspace.create_page("Notes");
+        let (tasks, block) = workspace
+            .create_database_view(
+                notes,
+                1,
+                atelier_core::ViewSource::New {
+                    title: "Tasks".into(),
+                },
+            )
+            .unwrap();
+        let owner = ViewsOwner::Block {
+            page: notes,
+            block,
+            database: tasks,
+        };
+        workspace
+            .add_property(tasks, "Status", PropertyType::status_with_default_options())
+            .unwrap();
+        for number in 0..30 {
+            workspace
+                .add_database_row(tasks, format!("Task {number}"))
+                .unwrap();
+        }
+        let view = workspace.views(owner).unwrap()[0].id;
+        workspace
+            .edit_views(owner, |views| {
+                views.set_view_layout(view, ViewLayout::Board { group_by: None })?;
+                views.set_row_limit(view, atelier_core::RowLimit::Ten)
+            })
+            .unwrap();
+        let (_, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        cx.simulate_resize(gpui::size(px(1200.), px(8000.)));
+        // Every task has no status: they are all in the first column.
+        assert!(is_drawn("board-card-0-9", cx));
+        assert!(!is_drawn("board-card-0-10", cx));
+        click("board-load-more-0", cx);
+        assert!(is_drawn("board-card-0-19", cx));
+        assert!(
+            !is_drawn("board-card-0-20", cx),
+            "10 more, as the view says"
+        );
+    }
+
+    #[gpui::test]
+    fn a_card_added_in_a_board_view_block_shows_after_a_gap(cx: &mut TestAppContext) {
+        let mut workspace = Workspace::new();
+        let notes = workspace.create_page("Notes");
+        let (tasks, block) = workspace
+            .create_database_view(
+                notes,
+                1,
+                atelier_core::ViewSource::New {
+                    title: "Tasks".into(),
+                },
+            )
+            .unwrap();
+        let owner = ViewsOwner::Block {
+            page: notes,
+            block,
+            database: tasks,
+        };
+        workspace
+            .add_property(tasks, "Status", PropertyType::status_with_default_options())
+            .unwrap();
+        for number in 0..30 {
+            workspace
+                .add_database_row(tasks, format!("Task {number}"))
+                .unwrap();
+        }
+        let view = workspace.views(owner).unwrap()[0].id;
+        workspace
+            .edit_views(owner, |views| {
+                views.set_view_layout(view, ViewLayout::Board { group_by: None })?;
+                views.set_row_limit(view, atelier_core::RowLimit::Ten)
+            })
+            .unwrap();
+        let (_, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        cx.simulate_resize(gpui::size(px(1200.), px(8000.)));
+        click("board-new-card-0", cx);
+        // The 10 cards shown, "…" for the 20 hidden, then the new one.
+        assert!(is_drawn("board-gap-0", cx));
+        assert!(is_drawn("board-card-0-10", cx));
+        assert!(!is_drawn("board-card-0-11", cx));
+        // "Load more" counts the hidden cards, not the new one.
+        click("board-load-more-0", cx);
+        assert!(
+            is_drawn("board-card-0-20", cx),
+            "20 cards, then the new one"
+        );
+        assert!(!is_drawn("board-card-0-21", cx));
+    }
+
+    #[gpui::test]
+    fn colour_columns_can_be_turned_off_in_the_view_menu(cx: &mut TestAppContext) {
+        let (workspace, tasks, _) = tasks(true);
+        let owner = ViewsOwner::Database(tasks);
+        let (editor, cx) = open_editor_on(cx, workspace, tasks, Caret::new(0, 0));
+        let red = Some(atelier_core::OptionColor::Red);
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.board_column_colour(owner, red), red);
+        });
+        editor.update(cx, |editor, cx| editor.toggle_view_menu(owner, cx));
+        cx.run_until_parked();
+        click("view-colour-columns", cx);
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(
+                editor.board_column_colour(owner, red),
+                None,
+                "every column on the plain background"
+            );
+        });
     }
 }

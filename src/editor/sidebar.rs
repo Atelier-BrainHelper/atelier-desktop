@@ -184,7 +184,7 @@ impl Editor {
             return;
         }
         if let Some(block_index) = self.page().blocks.iter().position(|each| each.id == block) {
-            self.block_list.scroll_to_reveal_item(block_index);
+            self.pane.block_list.scroll_to_reveal_item(block_index);
         }
         cx.notify();
     }
@@ -237,8 +237,8 @@ impl Editor {
             )
             .when(shows_the_page, |paper| {
                 paper.child(material::blurred_page_content(
-                    self.block_layouts.clone(),
-                    self.page_link_smudges.clone(),
+                    self.pane.block_layouts.clone(),
+                    self.pane.page_link_smudges.clone(),
                     corners,
                 ))
             })
@@ -251,8 +251,8 @@ impl Editor {
             )
             .when(shows_the_page, |paper| {
                 paper.child(material::emoji_glow(
-                    self.block_layouts.clone(),
-                    self.page_link_smudges.clone(),
+                    self.pane.block_layouts.clone(),
+                    self.pane.page_link_smudges.clone(),
                     corners,
                 ))
             })
@@ -1023,6 +1023,7 @@ impl Editor {
                     .children(breadcrumb),
             )
             .child(div().flex_1().h_full())
+            .children(self.render_lock_button(cx))
             .children(window_frame::window_buttons(
                 window_frame::TitleBarEnd::Right,
                 window,

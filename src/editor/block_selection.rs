@@ -79,7 +79,7 @@ impl Editor {
     /// The selected blocks, with their children, `None` when no block is
     /// selected (or the selection no longer fits the page).
     pub(super) fn selected_group(&self) -> Option<Range<usize>> {
-        let selection = self.block_selection?;
+        let selection = self.pane.block_selection?;
         let block_count = self.page().blocks.len();
         if selection.anchor >= block_count || selection.focus >= block_count {
             return None;
@@ -92,9 +92,9 @@ impl Editor {
     /// the IME composition and the `/` menu.
     pub(super) fn select_blocks(&mut self, anchor: usize, focus: usize, cx: &mut Context<Self>) {
         self.close_fields(cx);
-        self.block_selection = Some(BlockSelection { anchor, focus });
-        self.selection_anchor = self.caret.offset;
-        self.marked_range = None;
+        self.pane.block_selection = Some(BlockSelection { anchor, focus });
+        self.pane.selection_anchor = self.pane.caret.offset;
+        self.pane.marked_range = None;
         self.slash_menu = None;
         cx.notify();
     }
@@ -102,7 +102,7 @@ impl Editor {
     /// Escape with nothing else to close: selects the cursor's block (the
     /// title can't be selected).
     pub(super) fn select_caret_block(&mut self, cx: &mut Context<Self>) {
-        let caret_block = self.caret.block;
+        let caret_block = self.pane.caret.block;
         if caret_block > 0 {
             self.select_blocks(caret_block, caret_block, cx);
         }
@@ -113,9 +113,9 @@ impl Editor {
     /// a block selection, the first press selects the cursor's block and the
     /// one above or below it at once (a single block is what Escape is for).
     pub(super) fn extend_block_selection(&mut self, moving_down: bool, cx: &mut Context<Self>) {
-        let Some(selection) = self.block_selection else {
+        let Some(selection) = self.pane.block_selection else {
             self.select_caret_block(cx);
-            if self.block_selection.is_some() {
+            if self.pane.block_selection.is_some() {
                 self.extend_block_selection(moving_down, cx);
             }
             return;
@@ -178,7 +178,7 @@ impl Editor {
                 let end = page.blocks[index].text.len();
                 self.set_caret(Caret::new(index, end), cx);
             }
-            None => self.set_caret(self.caret, cx),
+            None => self.set_caret(self.pane.caret, cx),
         }
         true
     }
@@ -194,7 +194,7 @@ impl Editor {
         self.start_undo_step(EditKind::Other);
         // Text blocks go, and linked sub-pages go to the trash (the core's
         // rule), all in one undo step.
-        let page_id = self.shown_page;
+        let page_id = self.pane.shown_page;
         if let Some(new_caret) = self.workspace.delete_blocks(page_id, group) {
             self.set_caret(new_caret, cx);
         }
@@ -212,7 +212,7 @@ impl Editor {
             return false;
         };
         self.start_undo_step(EditKind::Other);
-        let page_id = self.shown_page;
+        let page_id = self.pane.shown_page;
         let Some(new_page) = self.workspace.collapse_blocks_to_page(page_id, group) else {
             return false;
         };
@@ -266,7 +266,7 @@ impl Editor {
             Some(group) => group,
             None => self
                 .page()
-                .group_between(self.caret.block, self.caret.block),
+                .group_between(self.pane.caret.block, self.pane.caret.block),
         };
         self.start_undo_step(EditKind::Other);
         // A link to a sub-page is duplicated by copying the sub-page (with
@@ -316,7 +316,7 @@ impl Editor {
             return;
         }
         let selected_group = self.selected_group();
-        let caret = self.caret;
+        let caret = self.pane.caret;
         let group = match &selected_group {
             Some(group) => group.clone(),
             None => self.page().group_between(caret.block, caret.block),
@@ -345,7 +345,7 @@ impl Editor {
     pub(super) fn select_all_blocks(&mut self, cx: &mut Context<Self>) -> bool {
         let text_all_selected = self.selected_range() == (0..self.caret_block_text().len());
         let last_block = self.page().blocks.len() - 1;
-        if (self.block_selection.is_none() && !text_all_selected) || last_block == 0 {
+        if (self.pane.block_selection.is_none() && !text_all_selected) || last_block == 0 {
             return false;
         }
         self.select_blocks(1, last_block, cx);
@@ -377,15 +377,15 @@ impl Editor {
     /// the first block at once. Blocks are selected with the rectangle
     /// instead, from the margin or any empty part of the page.
     pub(super) fn drag_across_blocks(&mut self, mouse_y: Pixels, cx: &mut Context<Self>) -> bool {
-        let start_block = self.caret.block;
+        let start_block = self.pane.caret.block;
         if start_block == 0 {
             return false;
         }
         let Some(hovered_block) = self.block_at_y(mouse_y) else {
-            return self.block_selection.is_some();
+            return self.pane.block_selection.is_some();
         };
         if hovered_block == start_block {
-            if self.block_selection.take().is_some() {
+            if self.pane.block_selection.take().is_some() {
                 cx.notify();
             }
             return false;
@@ -394,7 +394,7 @@ impl Editor {
             anchor: start_block,
             focus: hovered_block,
         };
-        if self.block_selection != Some(new_selection) {
+        if self.pane.block_selection != Some(new_selection) {
             self.select_blocks(start_block, hovered_block, cx);
         }
         true
@@ -409,8 +409,8 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus_handle, cx);
-        self.block_selection = None;
-        self.marquee = Some(Marquee {
+        self.pane.block_selection = None;
+        self.pane.marquee = Some(Marquee {
             start: event.position,
             end: event.position,
         });
@@ -427,8 +427,8 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         cx.stop_propagation();
-        self.press_became_marquee = false;
-        if self.pending_marquee.is_some() || self.block_drag.is_some() {
+        self.pane.press_became_marquee = false;
+        if self.pane.pending_marquee.is_some() || self.pane.block_drag.is_some() {
             return;
         }
         if event.click_count == 1
@@ -437,7 +437,7 @@ impl Editor {
             && self.press_is_outside_content(item_index, event.position)
         {
             window.focus(&self.focus_handle, cx);
-            self.pending_marquee = Some(PendingMarquee {
+            self.pane.pending_marquee = Some(PendingMarquee {
                 start: event.position,
                 is_page_tail: false,
             });
@@ -447,8 +447,8 @@ impl Editor {
     /// A press under the last block: nothing happens until the button is
     /// released (a click) or the mouse moves (a rectangle).
     pub(super) fn press_page_tail(&mut self, position: Point<Pixels>) {
-        self.press_became_marquee = false;
-        self.pending_marquee = Some(PendingMarquee {
+        self.pane.press_became_marquee = false;
+        self.pane.pending_marquee = Some(PendingMarquee {
             start: position,
             is_page_tail: true,
         });
@@ -473,6 +473,7 @@ impl Editor {
         }
         if matches!(block.kind, BlockKind::Page { .. }) {
             return self
+                .pane
                 .page_link_smudges
                 .borrow()
                 .get(&item_index)
@@ -492,11 +493,11 @@ impl Editor {
         button_is_held: bool,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(pending) = self.pending_marquee else {
+        let Some(pending) = self.pane.pending_marquee else {
             return false;
         };
         if !button_is_held {
-            self.pending_marquee = None;
+            self.pane.pending_marquee = None;
             return false;
         }
         let moved_x = f32::from(position.x - pending.start.x);
@@ -504,13 +505,13 @@ impl Editor {
         if moved_x.hypot(moved_y) < MARQUEE_DRAG_DISTANCE {
             return true;
         }
-        self.pending_marquee = None;
-        self.press_became_marquee = true;
-        self.is_selecting = false;
+        self.pane.pending_marquee = None;
+        self.pane.press_became_marquee = true;
+        self.pane.is_selecting = false;
         // The press put the cursor in the block: no text gets selected.
-        self.set_caret(self.caret, cx);
-        self.block_selection = None;
-        self.marquee = Some(Marquee {
+        self.set_caret(self.pane.caret, cx);
+        self.pane.block_selection = None;
+        self.pane.marquee = Some(Marquee {
             start: pending.start,
             end: pending.start,
         });
@@ -520,7 +521,7 @@ impl Editor {
     /// The mouse moved while drawing the rectangle: selects the visible
     /// blocks whose rows it crosses (never the title), or none.
     pub(super) fn update_marquee(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        let Some(marquee) = &mut self.marquee else {
+        let Some(marquee) = &mut self.pane.marquee else {
             return;
         };
         marquee.end = position;
@@ -528,10 +529,10 @@ impl Editor {
         let bottom = marquee.start.y.max(position.y);
         let mut crossed: Option<(usize, usize)> = None;
         for index in 1..self.page().blocks.len() {
-            if self.hidden_blocks.get(index).copied().unwrap_or(false) {
+            if self.pane.hidden_blocks.get(index).copied().unwrap_or(false) {
                 continue;
             }
-            let Some(row) = self.block_list.bounds_for_item(index) else {
+            let Some(row) = self.pane.block_list.bounds_for_item(index) else {
                 continue;
             };
             if row.top() >= bottom {
@@ -547,11 +548,11 @@ impl Editor {
                     anchor: first,
                     focus: last,
                 };
-                if self.block_selection != Some(selection) {
+                if self.pane.block_selection != Some(selection) {
                     self.select_blocks(first, last, cx);
                 }
             }
-            None => self.block_selection = None,
+            None => self.pane.block_selection = None,
         }
         cx.notify();
     }
@@ -560,7 +561,7 @@ impl Editor {
     /// the blocks stay selected. Returns `false` when no rectangle was
     /// drawn.
     pub(super) fn finish_marquee(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.marquee.take().is_none() {
+        if self.pane.marquee.take().is_none() {
             return false;
         }
         cx.notify();
@@ -570,7 +571,7 @@ impl Editor {
     /// The selection rectangle, drawn over everything while the mouse drags
     /// it.
     pub(super) fn render_marquee(&self, cx: &gpui::App) -> Option<AnyElement> {
-        let marquee = self.marquee?;
+        let marquee = self.pane.marquee?;
         let left = marquee.start.x.min(marquee.end.x);
         let top = marquee.start.y.min(marquee.end.y);
         Some(
@@ -592,7 +593,7 @@ impl Editor {
     /// text starts above `y`. Only blocks with text are laid out, so the
     /// mouse over a divider points at the block above it.
     fn block_at_y(&self, y: Pixels) -> Option<usize> {
-        let layouts = self.block_layouts.borrow();
+        let layouts = self.pane.block_layouts.borrow();
         let mut found = None;
         for (index, layout) in layouts.iter().enumerate() {
             let Some(layout) = layout else { continue };
@@ -638,14 +639,18 @@ mod tests {
             assert_eq!(editor.selected_group(), Some(3..4));
         });
         cx.simulate_keystrokes("escape");
-        editor.read_with(cx, |editor, _| assert_eq!(editor.block_selection, None));
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.pane.block_selection, None)
+        });
     }
 
     #[gpui::test]
     fn escape_in_the_title_selects_nothing(cx: &mut TestAppContext) {
         let (editor, cx) = open_editor(cx, PAGE, Caret::new(0, 1));
         cx.simulate_keystrokes("escape");
-        editor.read_with(cx, |editor, _| assert_eq!(editor.block_selection, None));
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.pane.block_selection, None)
+        });
     }
 
     #[gpui::test]
@@ -736,8 +741,12 @@ mod tests {
         cx.simulate_keystrokes("escape backspace");
         assert_eq!(texts(outline(&editor, cx)), ["T", "b", "c"]);
         editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.block_selection, None);
-            assert_eq!(editor.caret, Caret::new(0, 1), "end of the block above");
+            assert_eq!(editor.pane.block_selection, None);
+            assert_eq!(
+                editor.pane.caret,
+                Caret::new(0, 1),
+                "end of the block above"
+            );
         });
         cx.simulate_keystrokes("secondary-z");
         assert_eq!(outline(&editor, cx), before);
@@ -858,9 +867,9 @@ mod tests {
         let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
         cx.simulate_keystrokes("escape enter");
         editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.block_selection, None);
+            assert_eq!(editor.pane.block_selection, None);
             assert_eq!(
-                editor.caret,
+                editor.pane.caret,
                 Caret::new(2, 2),
                 "end of \"a1\", inside \"a\""
             );
@@ -874,8 +883,8 @@ mod tests {
         cx.simulate_keystrokes("secondary-shift-up");
         assert_eq!(texts(outline(&editor, cx)), ["T", "b", "a", "a1", "c"]);
         editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.caret, Caret::new(1, 1));
-            assert_eq!(editor.block_selection, None);
+            assert_eq!(editor.pane.caret, Caret::new(1, 1));
+            assert_eq!(editor.pane.block_selection, None);
         });
     }
 
@@ -905,7 +914,7 @@ mod tests {
         let (editor, cx) = open_editor(cx, PAGE, Caret::new(3, 0));
         cx.simulate_keystrokes("secondary-a");
         editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.block_selection, None);
+            assert_eq!(editor.pane.block_selection, None);
             assert_eq!(editor.selected_range(), 0..1, "first the block's text");
         });
         cx.simulate_keystrokes("secondary-a");
@@ -938,7 +947,9 @@ mod tests {
             assert_eq!(editor.selected_group(), Some(1..4))
         });
         cx.simulate_mouse_move(start, MouseButton::Left, Modifiers::none());
-        editor.read_with(cx, |editor, _| assert_eq!(editor.block_selection, None));
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.pane.block_selection, None)
+        });
         cx.simulate_mouse_up(start, MouseButton::Left, Modifiers::none());
     }
 
@@ -949,7 +960,7 @@ mod tests {
         cx.simulate_click(in_c, Modifiers::shift());
         editor.read_with(cx, |editor, _| {
             assert_eq!(
-                editor.block_selection,
+                editor.pane.block_selection,
                 Some(BlockSelection {
                     anchor: 3,
                     focus: 4
@@ -971,7 +982,7 @@ mod tests {
             });
         }
         editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.caret.block, 0, "still in the title");
+            assert_eq!(editor.pane.caret.block, 0, "still in the title");
             assert_eq!(
                 editor.selected_range(),
                 0..1,
@@ -988,7 +999,7 @@ mod tests {
         cx.simulate_mouse_down(beside_a, MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_move(beside_b, MouseButton::Left, Modifiers::none());
         editor.read_with(cx, |editor, _| {
-            assert!(editor.marquee.is_some(), "the rectangle is drawn");
+            assert!(editor.pane.marquee.is_some(), "the rectangle is drawn");
             assert_eq!(editor.selected_group(), Some(1..4));
         });
         cx.simulate_mouse_move(beside_a, MouseButton::Left, Modifiers::none());
@@ -997,7 +1008,7 @@ mod tests {
         });
         cx.simulate_mouse_up(beside_a, MouseButton::Left, Modifiers::none());
         editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.marquee, None);
+            assert_eq!(editor.pane.marquee, None);
             assert_eq!(
                 editor.selected_group(),
                 Some(1..3),
@@ -1019,8 +1030,8 @@ mod tests {
         let beside_c = margin_point(&editor, 4, 0.5, cx);
         cx.simulate_click(beside_c, Modifiers::none());
         editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.block_selection, None);
-            assert_eq!(editor.marquee, None);
+            assert_eq!(editor.pane.block_selection, None);
+            assert_eq!(editor.pane.marquee, None);
         });
     }
 
@@ -1030,8 +1041,11 @@ mod tests {
         let in_a = point_in_block(&editor, 1, 0., cx);
         cx.simulate_mouse_down(in_a, MouseButton::Left, Modifiers::none());
         editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.marquee, None);
-            assert_eq!(editor.caret.block, 1, "it places the cursor, as before");
+            assert_eq!(editor.pane.marquee, None);
+            assert_eq!(
+                editor.pane.caret.block, 1,
+                "it places the cursor, as before"
+            );
         });
         cx.simulate_mouse_up(in_a, MouseButton::Left, Modifiers::none());
     }
@@ -1044,7 +1058,7 @@ mod tests {
         cx.simulate_mouse_down(beside_a, MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_move(beside_b, MouseButton::Left, Modifiers::none());
         editor.read_with(cx, |editor, _| {
-            assert!(editor.marquee.is_some());
+            assert!(editor.pane.marquee.is_some());
             assert_eq!(editor.selected_group(), Some(1..4));
             assert_eq!(editor.selected_range().len(), 0, "no text is selected");
         });
@@ -1057,9 +1071,9 @@ mod tests {
         let beside_a1 = point_in_block(&editor, 2, 300., cx);
         cx.simulate_click(beside_a1, Modifiers::none());
         editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.marquee, None);
-            assert_eq!(editor.block_selection, None);
-            assert_eq!(editor.caret, Caret::new(2, 2));
+            assert_eq!(editor.pane.marquee, None);
+            assert_eq!(editor.pane.block_selection, None);
+            assert_eq!(editor.pane.caret, Caret::new(2, 2));
         });
     }
 
@@ -1070,9 +1084,9 @@ mod tests {
         let nearby = beside_a + gpui::point(gpui::px(2.), gpui::px(1.));
         cx.simulate_mouse_down(beside_a, MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_move(nearby, MouseButton::Left, Modifiers::none());
-        editor.read_with(cx, |editor, _| assert_eq!(editor.marquee, None));
+        editor.read_with(cx, |editor, _| assert_eq!(editor.pane.marquee, None));
         cx.simulate_mouse_up(nearby, MouseButton::Left, Modifiers::none());
-        editor.read_with(cx, |editor, _| assert_eq!(editor.caret.block, 1));
+        editor.read_with(cx, |editor, _| assert_eq!(editor.pane.caret.block, 1));
     }
 
     #[gpui::test]
@@ -1084,7 +1098,7 @@ mod tests {
         cx.simulate_mouse_down(on_text, MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_move(further, MouseButton::Left, Modifiers::none());
         editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.marquee, None);
+            assert_eq!(editor.pane.marquee, None);
             assert!(!editor.selected_range().is_empty());
         });
         cx.simulate_mouse_up(further, MouseButton::Left, Modifiers::none());
@@ -1095,7 +1109,7 @@ mod tests {
         let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
         cx.run_until_parked();
         let under_the_page = editor.read_with(cx, |editor, _| {
-            let tail = editor.block_list.bounds_for_item(PAGE.len()).unwrap();
+            let tail = editor.pane.block_list.bounds_for_item(PAGE.len()).unwrap();
             tail.origin + gpui::point(tail.size.width / 2., gpui::px(20.))
         });
         let beside_b = point_in_block(&editor, 3, 300., cx);
@@ -1113,13 +1127,13 @@ mod tests {
         let (editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
         cx.run_until_parked();
         let under_the_page = editor.read_with(cx, |editor, _| {
-            let tail = editor.block_list.bounds_for_item(PAGE.len()).unwrap();
+            let tail = editor.pane.block_list.bounds_for_item(PAGE.len()).unwrap();
             tail.origin + gpui::point(tail.size.width / 2., gpui::px(20.))
         });
         cx.simulate_click(under_the_page, Modifiers::none());
         editor.read_with(cx, |editor, _| {
             assert_eq!(editor.page().blocks.len(), PAGE.len() + 1);
-            assert_eq!(editor.caret, Caret::new(PAGE.len(), 0));
+            assert_eq!(editor.pane.caret, Caret::new(PAGE.len(), 0));
         });
     }
 
@@ -1165,7 +1179,7 @@ mod tests {
                 "after \"c\", the ticked to-do still ticked"
             );
             assert_eq!(
-                editor.caret,
+                editor.pane.caret,
                 Caret::new(6, 2),
                 "at the end of the pasted blocks"
             );
@@ -1214,7 +1228,9 @@ mod tests {
             texts(outline(&editor, cx)),
             ["T", "a", "a1", "x", "y", "b", "c"]
         );
-        editor.read_with(cx, |editor, _| assert_eq!(editor.block_selection, None));
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.pane.block_selection, None)
+        });
     }
 
     #[gpui::test]
@@ -1240,8 +1256,8 @@ mod tests {
         let in_a = point_in_block(&editor, 1, 0., cx);
         cx.simulate_click(in_a, Modifiers::none());
         editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.block_selection, None);
-            assert_eq!(editor.caret.block, 1);
+            assert_eq!(editor.pane.block_selection, None);
+            assert_eq!(editor.pane.caret.block, 1);
         });
     }
 }

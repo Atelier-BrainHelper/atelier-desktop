@@ -961,7 +961,9 @@ mod tests {
         workspace.create_sub_page(page, 1, "Sub-page").unwrap();
         let (editor, cx) = open_editor_on(cx, workspace, page, Caret::new(0, 0));
         let title = cx.debug_bounds("page-link-title-1").unwrap();
-        let patch = editor.read_with(cx, |editor, _| editor.page_link_smudges.borrow()[&1][1]);
+        let patch = editor.read_with(cx, |editor, _| {
+            editor.pane.page_link_smudges.borrow()[&1][1]
+        });
         let title_center = title.origin.y + title.size.height / 2.;
         let patch_center = patch.bounds.origin.y + patch.bounds.size.height / 2.;
         assert!(

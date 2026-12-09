@@ -166,8 +166,8 @@ impl Editor {
     /// drag still selecting, selected blocks, another menu or field).
     pub(super) fn text_menu_target(&self) -> Option<(usize, Range<usize>)> {
         let selected_range = self.selected_range();
-        let something_else_is_open = self.is_selecting
-            || self.block_selection.is_some()
+        let something_else_is_open = self.pane.is_selecting
+            || self.pane.block_selection.is_some()
             || self.has_focused_field()
             || self.slash_menu.is_some()
             || self.mention_menu.is_some()
@@ -176,7 +176,7 @@ impl Editor {
         if selected_range.is_empty() || something_else_is_open {
             return None;
         }
-        let block_index = self.caret.block;
+        let block_index = self.pane.caret.block;
         self.page().blocks[block_index]
             .kind
             .holds_styles()
@@ -347,7 +347,7 @@ impl Editor {
         let displayed_text = self.displayed_text(block_index);
         let start_offset = displayed_text.displayed_offset(selected_range.start);
         let end_offset = displayed_text.displayed_offset(selected_range.end);
-        let block_layouts = self.block_layouts.clone();
+        let block_layouts = self.pane.block_layouts.clone();
         let text_menu_place = self.text_menu_place.clone();
         deferred(
             canvas(
@@ -587,7 +587,7 @@ mod tests {
     fn the_menu_waits_for_the_end_of_a_mouse_selection(cx: &mut TestAppContext) {
         let (editor, cx) = hello_selected(cx);
         editor.update(cx, |editor, cx| {
-            editor.is_selecting = true;
+            editor.pane.is_selecting = true;
             cx.notify();
         });
         assert!(!is_drawn("text-menu", cx));

@@ -30,7 +30,7 @@ impl Editor {
             self.edit_page(|page| page.toggle_style_on_blocks(group, &style));
             return cx.notify();
         }
-        let caret_block = self.caret.block;
+        let caret_block = self.pane.caret.block;
         if !self.page().blocks[caret_block].kind.holds_styles() {
             return;
         }
@@ -44,11 +44,13 @@ impl Editor {
         let has_it_now = self.active_styles().contains(&style);
         let would_have_it_anyway = self
             .page()
-            .styles_at(caret_block, self.caret.offset)
+            .styles_at(caret_block, self.pane.caret.offset)
             .contains(&style);
-        self.pending_styles.retain(|(pending, _)| *pending != style);
+        self.pane
+            .pending_styles
+            .retain(|(pending, _)| *pending != style);
         if !has_it_now != would_have_it_anyway {
-            self.pending_styles.push((style, !has_it_now));
+            self.pane.pending_styles.push((style, !has_it_now));
         }
         cx.notify();
     }
@@ -56,8 +58,10 @@ impl Editor {
     /// The styles text typed at the cursor would take now: those of the
     /// text around it, changed by the pending ones.
     pub(super) fn active_styles(&self) -> Vec<TextStyle> {
-        let mut styles = self.page().styles_at(self.caret.block, self.caret.offset);
-        for (style, on) in &self.pending_styles {
+        let mut styles = self
+            .page()
+            .styles_at(self.pane.caret.block, self.pane.caret.offset);
+        for (style, on) in &self.pane.pending_styles {
             styles.retain(|active| active != style);
             if *on {
                 styles.push(style.clone());
@@ -70,10 +74,10 @@ impl Editor {
     /// After text was typed at `typed_range` of a block: the pending styles
     /// go on it (or off it).
     pub(super) fn apply_pending_styles(&mut self, block_index: usize, typed_range: Range<usize>) {
-        if self.pending_styles.is_empty() || typed_range.is_empty() {
+        if self.pane.pending_styles.is_empty() || typed_range.is_empty() {
             return;
         }
-        let pending = self.pending_styles.clone();
+        let pending = self.pane.pending_styles.clone();
         self.edit_page(|page| {
             for (style, on) in &pending {
                 page.set_style(block_index, typed_range.clone(), style, *on);

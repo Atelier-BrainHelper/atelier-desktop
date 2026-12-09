@@ -378,7 +378,7 @@ mod tests {
 
         editor.read_with(cx, |editor, _| {
             assert_eq!(editor.page().blocks.len(), 4, "no paragraph is added");
-            assert_eq!(editor.caret, Caret::new(3, "Third".len()));
+            assert_eq!(editor.pane.caret, Caret::new(3, "Third".len()));
         });
     }
 

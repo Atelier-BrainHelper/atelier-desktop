@@ -3,7 +3,8 @@
 //! for the whole app: every place that changes a page's icon calls
 //! [`Editor::open_icon_picker`] with the page and where to open (the page's
 //! icon, "Add icon" above a title, the "…" menu of the sidebar, the
-//! right-click menu of a sub-page in a page); the property and view menus
+//! right-click menu of a sub-page in a page, a row's icon in a table or on
+//! a card); the property and view menus
 //! call [`Editor::open_icon_picker_for`] from their icon square.
 //!
 //! The emoji are listed by category, each under a titled bar. The search
@@ -192,7 +193,7 @@ fn icon_one_row_away(
 /// The icon picker, while open.
 pub(super) struct IconPicker {
     /// What the icon is chosen for.
-    target: IconTarget,
+    pub(super) target: IconTarget,
     tab: IconPickerTab,
     /// What is typed to filter the icons.
     pub(super) search_field: TextField,
@@ -574,7 +575,7 @@ impl Editor {
     /// The page's icon above its title, a click on it opening the picker;
     /// `None` without one ("Add icon" is in `page_cover`'s header actions).
     pub(super) fn render_page_header_icon(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let page_id = self.shown_page;
+        let page_id = self.pane.shown_page;
         let info = self.workspace.info(page_id);
         info.and_then(|info| info.icon.as_ref())?;
         Some(
@@ -600,6 +601,42 @@ impl Editor {
         )
     }
 }
+
+impl Editor {
+    /// A database row's icon in a table's title cell or on a card: a click
+    /// changes it without opening the page. The press stays on the icon,
+    /// so it neither opens the page nor starts dragging the row. In a
+    /// read-only workspace it is only drawn.
+    pub(super) fn render_row_icon(
+        &self,
+        row: DocumentId,
+        id: impl Into<gpui::ElementId>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let icon = div()
+            .id(id)
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(ROW_ICON_RADIUS))
+            .child(displayed_icon(self.workspace.info(row)));
+        if self.is_read_only() {
+            return icon;
+        }
+        icon.cursor(CursorStyle::PointingHand)
+            .hover(|style| style.bg(theme::palette(cx).hover))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |editor, _, window, cx| {
+                cx.stop_propagation();
+                window.focus(&editor.focus_handle, cx);
+                editor.open_icon_picker(row, window.mouse_position(), cx);
+            }))
+    }
+}
+
+/// Rounding of the hover under a row's icon in a table or on a card.
+const ROW_ICON_RADIUS: f32 = 4.;
 
 /// A category's title, on a thin bar across the list.
 fn render_category_bar(label: &'static str, cx: &gpui::App) -> AnyElement {

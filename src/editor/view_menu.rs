@@ -5,10 +5,23 @@
 //!   also chooses the property its columns follow), "Property visibility"
 //!   (which columns this view shows), "Filter" (see `view_filters`),
 //!   "Sort" (see `view_sorts`), then "Conditional Colour", which doesn't
-//!   work yet.
-//! - **Data source**: "Data Source" (not yet), "Edit properties" (the list
-//!   of properties; one opens its property menu), then "Lock Database"
-//!   (not yet).
+//!   work yet. Every view has "Open pages in" (the side panel, the centre
+//!   or full page, ADR 0051). A gallery also has "Card size" (small, medium or large,
+//!   ADR 0051), a board "Colour columns" (ticked: each column on its
+//!   option's colour), and a view block's view "Rows shown" (10, 25, 50
+//!   or 100 at a time) and "Show database name" (ticked: its name above
+//!   the tabs).
+//! - **Data source**: "Data Source" (a view block's only: it changes the
+//!   database the block shows, see `page_palette`), "Edit properties" (the
+//!   list of properties; one opens its property menu), then "Lock
+//!   database" / "Unlock database" (ADR 0052).
+//!
+//! The "+" right of the view tabs opens the same menu on another page,
+//! [`ViewMenuPage::NewView`]: a name field (blank, the view takes its
+//! layout's name) then the layouts. Typing goes to the name; Up and Down
+//! highlight a layout (the first at opening); a click on one, or Enter
+//! for the highlighted one, adds the view and shows it. Closing it any
+//! other way adds nothing.
 //!
 //! At the bottom, "Delete view" removes the view, unless it is the
 //! database's last one. A right click on a view's tab opens a small menu
@@ -20,12 +33,20 @@
 //! step. The name is saved when the menu closes (Enter, Escape, a click
 //! outside), like the property menu's.
 
-use atelier_core::{EditKind, PropertyId, PropertyType, ViewId, ViewLayout, ViewsOwner};
-use gpui::{AnyElement, Context, Pixels, Point, div, prelude::*, px, svg};
+use atelier_core::{
+    CardSize, EditKind, PageOpening, Property, PropertyId, PropertyType, RowLimit, ViewId,
+    ViewLayout, ViewsOwner,
+};
+use gpui::{
+    AnyElement, Context, CursorStyle, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point,
+    canvas, div, prelude::*, px, svg,
+};
 
 use super::Editor;
+use super::column_drag::{ColumnDragSurface, DropPlace};
 use super::icon_picker::IconTarget;
 use super::menu::{self, Shortcut};
+use super::page_palette::PalettePurpose;
 use super::table::{property_icon_of, view_icon};
 use super::text_field::TextField;
 use crate::theme;
@@ -43,6 +64,9 @@ pub(super) struct ViewMenu {
     /// On a filter's page, the text or number being typed for it, when its
     /// condition takes one. Saved when the page is left.
     pub(super) filter_field: Option<TextField>,
+    /// On the page that adds a view, the layout Enter adds: Up and Down
+    /// move it, the pointer moves it too.
+    highlighted_layout: usize,
 }
 
 /// The menu of a right click on a view's tab.
@@ -74,6 +98,15 @@ pub(super) enum ViewMenuPage {
     /// A board's select and status properties, one of which makes its
     /// columns.
     GroupBy,
+    /// How many rows a view block shows at a time (ADR 0051).
+    RowLimit,
+    /// How big a gallery's cards are (ADR 0051).
+    CardSize,
+    /// Where the view opens its rows' pages (ADR 0051).
+    PageOpening,
+    /// A view to add: its name, then the layouts, one of which adds it.
+    /// Opened by "+", right of the tabs, under which it is drawn.
+    NewView,
 }
 
 impl ViewMenu {
@@ -81,7 +114,7 @@ impl ViewMenu {
     /// filter's text or number on a filter's page.
     pub(super) fn name_field(&self) -> Option<&TextField> {
         match self.page {
-            ViewMenuPage::Main => Some(&self.name),
+            ViewMenuPage::Main | ViewMenuPage::NewView => Some(&self.name),
             ViewMenuPage::FilterEdit(_) => self.filter_field.as_ref(),
             _ => None,
         }
@@ -89,7 +122,7 @@ impl ViewMenu {
 
     pub(super) fn name_field_mut(&mut self) -> Option<&mut TextField> {
         match self.page {
-            ViewMenuPage::Main => Some(&mut self.name),
+            ViewMenuPage::Main | ViewMenuPage::NewView => Some(&mut self.name),
             ViewMenuPage::FilterEdit(_) => self.filter_field.as_mut(),
             _ => None,
         }
@@ -110,6 +143,31 @@ const LAYOUTS: [(&str, &str, Option<ViewLayout>); 3] = [
         Some(ViewLayout::Board { group_by: None }),
     ),
 ];
+
+/// The layouts a new view can take, in the order of the menu that adds
+/// one: every layout of [`LAYOUTS`] that works.
+const OFFERED_LAYOUTS: [(&str, &str, ViewLayout); 3] = [
+    ("Table", "icons/table.svg", ViewLayout::Table),
+    ("Gallery", "icons/layout-grid.svg", ViewLayout::Gallery),
+    (
+        "Board",
+        "icons/square-kanban.svg",
+        ViewLayout::Board { group_by: None },
+    ),
+];
+
+/// The name of `layout` in the menus, which a new view takes when none is
+/// typed.
+fn layout_label(layout: ViewLayout) -> &'static str {
+    LAYOUTS
+        .iter()
+        .find(|(_, _, offered)| {
+            offered.is_some_and(|offered| {
+                std::mem::discriminant(&offered) == std::mem::discriminant(&layout)
+            })
+        })
+        .map_or("Table", |(label, _, _)| label)
+}
 
 impl Editor {
     // --- Opening and closing ----------------------------------------------------
@@ -136,8 +194,107 @@ impl Editor {
             name: TextField::new(view.name.clone()),
             page: ViewMenuPage::Main,
             filter_field: None,
+            highlighted_layout: 0,
         });
         cx.notify();
+    }
+
+    /// "+" right of the view tabs: opens the menu that adds a view, or
+    /// closes it if it is open.
+    pub(super) fn toggle_new_view_menu(&mut self, owner: ViewsOwner, cx: &mut Context<Self>) {
+        if self.view_menu.is_some() {
+            return self.close_view_menu(cx);
+        }
+        if self.is_view_frozen(owner.database()) {
+            return;
+        }
+        self.close_fields(cx);
+        let Some(database) = self.workspace.database(owner.database()) else {
+            return;
+        };
+        let shown_view = self.shown_view(owner, database).id;
+        self.view_menu = Some(ViewMenu {
+            owner,
+            view: shown_view,
+            name: TextField::new(""),
+            page: ViewMenuPage::NewView,
+            filter_field: None,
+            highlighted_layout: 0,
+        });
+        cx.notify();
+    }
+
+    /// Whether the menu that adds a view is open for `owner`.
+    pub(super) fn is_new_view_menu_open(&self, owner: ViewsOwner) -> bool {
+        self.view_menu
+            .as_ref()
+            .is_some_and(|menu| menu.owner == owner && menu.page == ViewMenuPage::NewView)
+    }
+
+    /// Up and Down in the menu that adds a view: highlight the next or
+    /// previous layout, round the list. Returns `false` when that menu
+    /// isn't open.
+    pub(super) fn move_new_view_highlight(&mut self, down: bool, cx: &mut Context<Self>) -> bool {
+        let Some(menu) = &mut self.view_menu else {
+            return false;
+        };
+        if menu.page != ViewMenuPage::NewView {
+            return false;
+        }
+        let count = OFFERED_LAYOUTS.len();
+        menu.highlighted_layout = if down {
+            (menu.highlighted_layout + 1) % count
+        } else {
+            (menu.highlighted_layout + count - 1) % count
+        };
+        cx.notify();
+        true
+    }
+
+    /// Enter in the menu that adds a view: adds the highlighted layout.
+    pub(super) fn add_highlighted_view(&mut self, cx: &mut Context<Self>) {
+        let Some(menu) = &self.view_menu else {
+            return;
+        };
+        let layout = OFFERED_LAYOUTS
+            .get(menu.highlighted_layout)
+            .map_or(ViewLayout::Table, |&(_, _, layout)| layout);
+        self.add_view_from_menu(layout, cx);
+    }
+
+    /// The pointer on a layout of the menu that adds a view: Enter would
+    /// now add that one.
+    fn hover_new_view_layout(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(menu) = &mut self.view_menu
+            && menu.highlighted_layout != index
+        {
+            menu.highlighted_layout = index;
+            cx.notify();
+        }
+    }
+
+    /// A layout chosen in the menu that adds a view (Enter chooses the
+    /// highlighted one): adds the view, named as typed or after its layout, as one
+    /// undo step, and shows it.
+    pub(super) fn add_view_from_menu(&mut self, layout: ViewLayout, cx: &mut Context<Self>) {
+        let Some(menu) = self.view_menu.take() else {
+            return;
+        };
+        cx.notify();
+        let typed_name = menu.name.text().trim().to_string();
+        let name = if typed_name.is_empty() {
+            layout_label(layout).to_string()
+        } else {
+            typed_name
+        };
+        self.start_undo_step(EditKind::Other);
+        match self
+            .workspace
+            .edit_views(menu.owner, |views| Ok(views.add_view(name, layout)))
+        {
+            Ok(view_id) => self.show_view(menu.owner, view_id, cx),
+            Err(error) => self.show_notice(error.to_string()),
+        }
     }
 
     /// A click on a sort chip: opens the menu of the shown view on its
@@ -176,7 +333,7 @@ impl Editor {
         }) {
             self.show_notice(error.to_string());
         }
-        self.table_scroll_x.remove(&owner);
+        self.pane.table_scroll_x.remove(&owner);
         self.show_view_menu_page(ViewMenuPage::Main, cx);
     }
 
@@ -188,7 +345,7 @@ impl Editor {
         position: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        if self.is_read_only() {
+        if self.is_view_frozen(owner.database()) {
             return;
         }
         self.close_fields(cx);
@@ -218,6 +375,10 @@ impl Editor {
             return;
         };
         cx.notify();
+        // The menu that adds a view adds nothing unless a layout is chosen.
+        if menu.page == ViewMenuPage::NewView {
+            return;
+        }
         let new_name = menu.name.text().trim().to_string();
         let current_name = self
             .owner_view(menu.owner, menu.view)
@@ -266,7 +427,7 @@ impl Editor {
         {
             self.show_notice(error.to_string());
         }
-        self.table_scroll_x.remove(&owner);
+        self.pane.table_scroll_x.remove(&owner);
         cx.notify();
     }
 
@@ -334,6 +495,103 @@ impl Editor {
         self.show_view_menu_page(ViewMenuPage::Main, cx);
     }
 
+    /// Chooses how many rows the view shows at a time in a view block, as
+    /// one undo step, then goes back to the menu's first page.
+    fn set_view_row_limit(&mut self, row_limit: RowLimit, cx: &mut Context<Self>) {
+        let Some(menu) = &self.view_menu else {
+            return;
+        };
+        let (owner, view_id) = (menu.owner, menu.view);
+        let current = self.owner_view(owner, view_id).map(|view| view.row_limit);
+        if current != Some(row_limit) {
+            self.start_undo_step(EditKind::Other);
+            if let Err(error) = self
+                .workspace
+                .edit_views(owner, |views| views.set_row_limit(view_id, row_limit))
+            {
+                self.show_notice(error.to_string());
+            }
+        }
+        // Choosing a number shows that many rows, even the one already set.
+        self.forget_loaded_rows(owner);
+        self.show_view_menu_page(ViewMenuPage::Main, cx);
+    }
+
+    /// Chooses where the view opens its rows' pages, as one undo step,
+    /// then goes back to the menu's first page.
+    fn set_view_page_opening(&mut self, page_opening: PageOpening, cx: &mut Context<Self>) {
+        let Some(menu) = &self.view_menu else {
+            return;
+        };
+        let (owner, view_id) = (menu.owner, menu.view);
+        let current = self
+            .owner_view(owner, view_id)
+            .map(|view| view.page_opening);
+        if current != Some(page_opening) {
+            self.start_undo_step(EditKind::Other);
+            if let Err(error) = self
+                .workspace
+                .edit_views(owner, |views| views.set_page_opening(view_id, page_opening))
+            {
+                self.show_notice(error.to_string());
+            }
+        }
+        self.show_view_menu_page(ViewMenuPage::Main, cx);
+    }
+
+    /// Chooses how big the gallery's cards are, as one undo step, then
+    /// goes back to the menu's first page.
+    fn set_view_card_size(&mut self, card_size: CardSize, cx: &mut Context<Self>) {
+        let Some(menu) = &self.view_menu else {
+            return;
+        };
+        let (owner, view_id) = (menu.owner, menu.view);
+        let current = self.owner_view(owner, view_id).map(|view| view.card_size);
+        if current != Some(card_size) {
+            self.start_undo_step(EditKind::Other);
+            if let Err(error) = self
+                .workspace
+                .edit_views(owner, |views| views.set_card_size(view_id, card_size))
+            {
+                self.show_notice(error.to_string());
+            }
+        }
+        self.show_view_menu_page(ViewMenuPage::Main, cx);
+    }
+
+    /// "Show database name" and "Colour columns": turns the view's
+    /// setting on or off, as one undo step. The menu stays open.
+    fn toggle_view_setting(&mut self, setting: ViewToggle, cx: &mut Context<Self>) {
+        let Some(menu) = &self.view_menu else {
+            return;
+        };
+        let (owner, view_id) = (menu.owner, menu.view);
+        let Some((shows_database_name, colours_board_columns)) = self
+            .owner_view(owner, view_id)
+            .map(|view| (view.shows_database_name, view.colours_board_columns))
+        else {
+            return;
+        };
+        self.start_undo_step(EditKind::Other);
+        let result = match setting {
+            ViewToggle::DatabaseName => {
+                let shows = !shows_database_name;
+                self.workspace
+                    .edit_views(owner, |views| views.set_shows_database_name(view_id, shows))
+            }
+            ViewToggle::ColourColumns => {
+                let colours = !colours_board_columns;
+                self.workspace.edit_views(owner, |views| {
+                    views.set_colours_board_columns(view_id, colours)
+                })
+            }
+        };
+        if let Err(error) = result {
+            self.show_notice(error.to_string());
+        }
+        cx.notify();
+    }
+
     /// "Edit properties": closes the view menu and opens the property's
     /// menu in its place.
     fn edit_property_from_view_menu(&mut self, property: PropertyId, cx: &mut Context<Self>) {
@@ -359,7 +617,20 @@ impl Editor {
         let panel = menu::panel("view-menu", cx)
             .debug_selector(|| "view-menu".to_string())
             .child(self.popover_layers(cx))
-            .on_mouse_down_out(cx.listener(|editor, _, _, cx| editor.close_view_menu(cx)));
+            .on_mouse_down_out(cx.listener(|editor, _, _, cx| editor.close_view_menu(cx)))
+            // The menu hides the page from the mouse, so the page's own
+            // handlers don't see a property being dragged over it.
+            .on_mouse_move(cx.listener(|editor, event: &MouseMoveEvent, _, cx| {
+                if event.pressed_button == Some(MouseButton::Left) {
+                    editor.update_column_drag(event.position, cx);
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|editor, _, _, cx| {
+                    editor.finish_column_drag(cx);
+                }),
+            );
         let hover_key = |line: usize| ("view-menu", line);
 
         let panel = match menu.page {
@@ -397,6 +668,89 @@ impl Editor {
                         editor.show_view_menu_page(ViewMenuPage::GroupBy, cx)
                     }));
                     self.with_menu_hover(line, hover_key(6), cx)
+                });
+                // Where a row's page opens, in every layout.
+                let page_opening_line = {
+                    let line = menu::button(
+                        "view-page-opening",
+                        "icons/app-window.svg",
+                        format!("Open pages in: {}", page_opening_name(view.page_opening)),
+                        Shortcut::Submenu,
+                        cx,
+                    )
+                    .debug_selector(|| "view-page-opening".to_string())
+                    .on_click(cx.listener(|editor, _, _, cx| {
+                        editor.show_view_menu_page(ViewMenuPage::PageOpening, cx)
+                    }));
+                    self.with_menu_hover(line, hover_key(42), cx)
+                };
+                // A gallery's cards come in three sizes.
+                let card_size_line = matches!(view.layout, ViewLayout::Gallery).then(|| {
+                    let line = menu::button(
+                        "view-card-size",
+                        "icons/layout-grid.svg",
+                        format!("Card size: {}", card_size_name(view.card_size)),
+                        Shortcut::Submenu,
+                        cx,
+                    )
+                    .debug_selector(|| "view-card-size".to_string())
+                    .on_click(cx.listener(|editor, _, _, cx| {
+                        editor.show_view_menu_page(ViewMenuPage::CardSize, cx)
+                    }));
+                    self.with_menu_hover(line, hover_key(9), cx)
+                });
+                let tick = |is_on: bool| {
+                    if is_on {
+                        Shortcut::Hint("✓")
+                    } else {
+                        Shortcut::None
+                    }
+                };
+                // A board's columns take their option's colour, or not.
+                let colour_columns_line =
+                    matches!(view.layout, ViewLayout::Board { .. }).then(|| {
+                        let line = menu::button(
+                            "view-colour-columns",
+                            "icons/palette.svg",
+                            "Colour columns",
+                            tick(view.colours_board_columns),
+                            cx,
+                        )
+                        .debug_selector(|| "view-colour-columns".to_string())
+                        .on_click(cx.listener(|editor, _, _, cx| {
+                            editor.toggle_view_setting(ViewToggle::ColourColumns, cx)
+                        }));
+                        self.with_menu_hover(line, hover_key(40), cx)
+                    });
+                // A view block may hide its database's name.
+                let database_name_line = matches!(owner, ViewsOwner::Block { .. }).then(|| {
+                    let line = menu::button(
+                        "view-database-name",
+                        "icons/type.svg",
+                        "Show database name",
+                        tick(view.shows_database_name),
+                        cx,
+                    )
+                    .debug_selector(|| "view-database-name".to_string())
+                    .on_click(cx.listener(|editor, _, _, cx| {
+                        editor.toggle_view_setting(ViewToggle::DatabaseName, cx)
+                    }));
+                    self.with_menu_hover(line, hover_key(41), cx)
+                });
+                // In a page, a view shows its rows a few at a time.
+                let row_limit_line = matches!(owner, ViewsOwner::Block { .. }).then(|| {
+                    let line = menu::button(
+                        "view-row-limit",
+                        "icons/list.svg",
+                        format!("Rows shown: {}", view.row_limit.rows()),
+                        Shortcut::Submenu,
+                        cx,
+                    )
+                    .debug_selector(|| "view-row-limit".to_string())
+                    .on_click(cx.listener(|editor, _, _, cx| {
+                        editor.show_view_menu_page(ViewMenuPage::RowLimit, cx)
+                    }));
+                    self.with_menu_hover(line, hover_key(8), cx)
                 });
                 let property_visibility = menu::button(
                     "view-property-visibility",
@@ -454,6 +808,31 @@ impl Editor {
                     .views(owner)
                     .is_some_and(|views| views.len() > 1);
                 let view_id = view.id;
+                // The same lock as the button of the database's page; it
+                // works from a view block too, as the lock is the
+                // database's.
+                let database_id = owner.database();
+                let is_locked = self.is_database_locked(database_id);
+                let lock_database = menu::button(
+                    "lock-database",
+                    if is_locked {
+                        "icons/lock-open.svg"
+                    } else {
+                        "icons/lock.svg"
+                    },
+                    if is_locked {
+                        "Unlock database"
+                    } else {
+                        "Lock database"
+                    },
+                    Shortcut::None,
+                    cx,
+                )
+                .debug_selector(|| "lock-database".to_string())
+                .on_click(cx.listener(move |editor, _, _, cx| {
+                    editor.close_view_menu(cx);
+                    editor.toggle_database_lock(database_id, cx);
+                }));
                 let delete_view = if can_delete {
                     let button = menu::destructive_button(
                         "delete-view",
@@ -475,46 +854,203 @@ impl Editor {
                         .debug_selector(|| "delete-view-disabled".to_string())
                         .into_any_element()
                 };
+                // A view block can show another database; a database's
+                // own views always show it.
+                let data_source = match owner {
+                    ViewsOwner::Block {
+                        page,
+                        block,
+                        database,
+                    } => {
+                        let button = menu::button(
+                            "view-data-source",
+                            "icons/database.svg",
+                            "Data Source",
+                            Shortcut::Submenu,
+                            cx,
+                        )
+                        .debug_selector(|| "view-data-source".to_string())
+                        .on_click(cx.listener(
+                            move |editor, _, window, cx| {
+                                editor.close_view_menu(cx);
+                                editor.open_page_palette(
+                                    PalettePurpose::ChangeSource {
+                                        page,
+                                        block,
+                                        database,
+                                    },
+                                    Some(window.mouse_position()),
+                                    cx,
+                                );
+                            },
+                        ));
+                        self.with_menu_hover(button, hover_key(7), cx)
+                            .into_any_element()
+                    }
+                    ViewsOwner::Database(_) => menu::disabled_button(
+                        "icons/database.svg",
+                        "Data Source",
+                        Shortcut::Submenu,
+                        cx,
+                    )
+                    .into_any_element(),
+                };
                 panel
-                    .child(menu::name_header(icon_square, name_field))
-                    .child(menu::title("View settings", cx))
+                    .when(!is_locked, |panel| {
+                        panel.child(menu::name_header(icon_square, name_field))
+                    })
+                    .when(!is_locked, |panel| {
+                        panel
+                            .child(menu::title("View settings", cx))
+                            .child(
+                                menu::group()
+                                    .child(self.with_menu_hover(layout_type, hover_key(0), cx))
+                                    .children(group_by_line)
+                                    .child(page_opening_line)
+                                    .children(card_size_line)
+                                    .children(colour_columns_line)
+                                    .children(row_limit_line)
+                                    .children(database_name_line)
+                                    .child(self.with_menu_hover(
+                                        property_visibility,
+                                        hover_key(1),
+                                        cx,
+                                    ))
+                                    .child(self.with_menu_hover(filter, hover_key(5), cx))
+                                    .child(self.with_menu_hover(sort, hover_key(4), cx))
+                                    .child(menu::disabled_button(
+                                        "icons/palette.svg",
+                                        "Conditional Colour",
+                                        Shortcut::Submenu,
+                                        cx,
+                                    )),
+                            )
+                            .child(menu::separator(cx))
+                            .child(menu::title("Data source", cx))
+                            .child(menu::group().child(data_source).child(self.with_menu_hover(
+                                edit_properties,
+                                hover_key(2),
+                                cx,
+                            )))
+                            .child(menu::separator(cx))
+                    })
                     .child(
                         menu::group()
-                            .child(self.with_menu_hover(layout_type, hover_key(0), cx))
-                            .children(group_by_line)
-                            .child(self.with_menu_hover(property_visibility, hover_key(1), cx))
-                            .child(self.with_menu_hover(filter, hover_key(5), cx))
-                            .child(self.with_menu_hover(sort, hover_key(4), cx))
-                            .child(menu::disabled_button(
-                                "icons/palette.svg",
-                                "Conditional Colour",
-                                Shortcut::Submenu,
-                                cx,
-                            )),
+                            .child(self.with_menu_hover(lock_database, hover_key(10), cx))
+                            .when(!is_locked, |group| group.child(delete_view)),
                     )
+            }
+            ViewMenuPage::NewView => {
+                let name_field = menu.name.render(menu::name_box(cx), "View name", cx);
+                let highlighted = menu.highlighted_layout;
+                let layouts = OFFERED_LAYOUTS
+                    .iter()
+                    .enumerate()
+                    .map(|(index, &(label, icon, layout))| {
+                        menu::button(("new-view", index), icon, label, Shortcut::None, cx)
+                            .debug_selector(move || format!("new-view-{}", label.to_lowercase()))
+                            .when(index == highlighted, |line| {
+                                line.bg(theme::palette(cx).hover)
+                            })
+                            .on_hover(cx.listener(move |editor, is_hovered: &bool, _, cx| {
+                                if *is_hovered {
+                                    editor.hover_new_view_layout(index, cx);
+                                }
+                            }))
+                            .on_click(cx.listener(move |editor, _, _, cx| {
+                                editor.add_view_from_menu(layout, cx)
+                            }))
+                    })
+                    .collect::<Vec<_>>();
+                panel
+                    .child(menu::group().p(px(4.)).child(name_field))
                     .child(menu::separator(cx))
-                    .child(menu::title("Data source", cx))
-                    .child(
-                        menu::group()
-                            .child(menu::disabled_button(
-                                "icons/database.svg",
-                                "Data Source",
-                                Shortcut::Submenu,
-                                cx,
-                            ))
-                            .child(self.with_menu_hover(edit_properties, hover_key(2), cx)),
-                    )
-                    .child(menu::separator(cx))
-                    .child(
-                        menu::group()
-                            .child(menu::disabled_button(
-                                "icons/lock.svg",
-                                "Lock Database",
-                                Shortcut::None,
-                                cx,
-                            ))
-                            .child(delete_view),
-                    )
+                    .child(menu::group().children(layouts))
+            }
+            ViewMenuPage::RowLimit => {
+                let back_line = self.view_menu_back_line("Rows shown", cx);
+                let lines = RowLimit::ALL.iter().enumerate().map(|(index, &row_limit)| {
+                    let tick = if row_limit == view.row_limit {
+                        Shortcut::Hint("✓")
+                    } else {
+                        Shortcut::None
+                    };
+                    let rows = row_limit.rows();
+                    let line =
+                        menu::button(
+                            ("view-row-limit-choice", index),
+                            "icons/list.svg",
+                            format!("{rows} rows"),
+                            tick,
+                            cx,
+                        )
+                        .debug_selector(move || format!("view-row-limit-{rows}"))
+                        .on_click(cx.listener(move |editor, _, _, cx| {
+                            editor.set_view_row_limit(row_limit, cx)
+                        }));
+                    self.with_menu_hover(line, hover_key(20 + index), cx)
+                        .into_any_element()
+                });
+                panel.child(back_line).child(menu::group().children(lines))
+            }
+            ViewMenuPage::PageOpening => {
+                let back_line = self.view_menu_back_line("Open pages in", cx);
+                let lines = PAGE_OPENINGS
+                    .iter()
+                    .enumerate()
+                    .map(|(index, &page_opening)| {
+                        let tick = if page_opening == view.page_opening {
+                            Shortcut::Hint("✓")
+                        } else {
+                            Shortcut::None
+                        };
+                        let name = page_opening_name(page_opening);
+                        let line = menu::button(
+                            ("view-page-opening-choice", index),
+                            "icons/app-window.svg",
+                            name,
+                            tick,
+                            cx,
+                        )
+                        .debug_selector(move || {
+                            format!(
+                                "view-page-opening-{}",
+                                name.to_lowercase().replace(' ', "-")
+                            )
+                        })
+                        .on_click(cx.listener(move |editor, _, _, cx| {
+                            editor.set_view_page_opening(page_opening, cx)
+                        }));
+                        self.with_menu_hover(line, hover_key(50 + index), cx)
+                            .into_any_element()
+                    });
+                panel.child(back_line).child(menu::group().children(lines))
+            }
+            ViewMenuPage::CardSize => {
+                let back_line = self.view_menu_back_line("Card size", cx);
+                let lines = CARD_SIZES.iter().enumerate().map(|(index, &card_size)| {
+                    let tick = if card_size == view.card_size {
+                        Shortcut::Hint("✓")
+                    } else {
+                        Shortcut::None
+                    };
+                    let name = card_size_name(card_size);
+                    let line =
+                        menu::button(
+                            ("view-card-size-choice", index),
+                            "icons/layout-grid.svg",
+                            name,
+                            tick,
+                            cx,
+                        )
+                        .debug_selector(move || format!("view-card-size-{}", name.to_lowercase()))
+                        .on_click(cx.listener(move |editor, _, _, cx| {
+                            editor.set_view_card_size(card_size, cx)
+                        }));
+                    self.with_menu_hover(line, hover_key(30 + index), cx)
+                        .into_any_element()
+                });
+                panel.child(back_line).child(menu::group().children(lines))
             }
             ViewMenuPage::LayoutType => {
                 let back_line = self.view_menu_back_line("Layout type", cx);
@@ -549,54 +1085,123 @@ impl Editor {
             }
             ViewMenuPage::PropertyVisibility => {
                 let back_line = self.view_menu_back_line("Property visibility", cx);
-                let lines =
-                    database
-                        .source()
-                        .properties()
-                        .iter()
-                        .enumerate()
-                        .map(|(index, property)| {
-                            let property_id = property.id;
-                            let is_shown = view.shows(property_id);
-                            let eye = svg()
-                                .path(if is_shown {
-                                    "icons/eye.svg"
-                                } else {
-                                    "icons/eye-off.svg"
-                                })
-                                .size(px(theme::MENU_ICON_SIZE))
-                                .flex_none()
-                                .text_color(theme::palette(cx).text_muted);
-                            if property.kind == PropertyType::Title {
-                                // Every view shows the title.
-                                return menu::button_with_icon(
-                                    ("view-visibility", index),
-                                    property_icon_of(property, theme::MENU_ICON_SIZE, cx),
-                                    property.name.clone(),
-                                    Shortcut::None,
-                                    cx,
-                                )
-                                .opacity(theme::MENU_DISABLED_OPACITY)
-                                .child(eye)
-                                .into_any_element();
-                            }
-                            let line = menu::button_with_icon(
-                                ("view-visibility", index),
-                                property_icon_of(property, theme::MENU_ICON_SIZE, cx),
-                                property.name.clone(),
-                                Shortcut::None,
-                                cx,
-                            )
-                            .debug_selector(move || format!("view-visibility-{index}"))
-                            .child(eye)
-                            .on_click(cx.listener(
-                                move |editor, _, _, cx| {
-                                    editor.toggle_property_visibility(property_id, cx)
-                                },
-                            ));
-                            self.with_menu_hover(line, hover_key(100 + index), cx)
-                                .into_any_element()
-                        });
+                let drop_place = self.column_drop_place(ColumnDragSurface::Menu, owner);
+                let view_id = view.id;
+                let line_bounds = self.pane.column_drag_bounds.clone();
+                let ordered: Vec<&Property> = database.source().ordered_properties(view).collect();
+                let last_line = ordered.len().saturating_sub(1);
+                let lines = ordered.into_iter().enumerate().map(|(index, property)| {
+                    let property_id = property.id;
+                    let is_shown = view.shows(property_id);
+                    let eye = svg()
+                        .path(if is_shown {
+                            "icons/eye.svg"
+                        } else {
+                            "icons/eye-off.svg"
+                        })
+                        .size(px(theme::MENU_ICON_SIZE))
+                        .flex_none()
+                        .text_color(theme::palette(cx).text_muted);
+                    if property.kind == PropertyType::Title {
+                        // Every view shows the title, and it stays first.
+                        return menu::button_with_icon(
+                            ("view-visibility", index),
+                            property_icon_of(property, theme::MENU_ICON_SIZE, cx),
+                            property.name.clone(),
+                            Shortcut::None,
+                            cx,
+                        )
+                        .opacity(theme::MENU_DISABLED_OPACITY)
+                        .child(eye)
+                        .into_any_element();
+                    }
+                    // The handle left of the name: a press on it can become
+                    // a drag of the property's place.
+                    let handle = div()
+                        .id(("view-property-handle", index))
+                        .debug_selector(move || format!("view-property-handle-{index}"))
+                        .flex_none()
+                        .cursor(CursorStyle::OpenHand)
+                        .child(
+                            svg()
+                                .path("icons/drag-handle.svg")
+                                .w(px(theme::DRAG_HANDLE_DOTS_WIDTH))
+                                .h(px(theme::DRAG_HANDLE_DOTS_HEIGHT))
+                                .text_color(theme::palette(cx).icon),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |editor, event: &MouseDownEvent, _, _| {
+                                editor.start_column_drag(
+                                    ColumnDragSurface::Menu,
+                                    owner,
+                                    view_id,
+                                    property_id,
+                                    event,
+                                );
+                            }),
+                        );
+                    let icon = div()
+                        .flex()
+                        .items_center()
+                        .gap(px(theme::MENU_HANDLE_GAP))
+                        .child(handle)
+                        .child(property_icon_of(property, theme::MENU_ICON_SIZE, cx));
+                    // The line showing where a dragged property would land:
+                    // above this line, or under the last one.
+                    let drop_above = drop_place == Some(DropPlace::Before(property_id));
+                    let drop_below = drop_place == Some(DropPlace::Last) && index == last_line;
+                    let drop_line = |at_top: bool| {
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .when(at_top, |line| line.top(px(-1.5)))
+                            .when(!at_top, |line| line.bottom(px(-1.5)))
+                            .h(px(theme::COLUMN_DROP_LINE_WIDTH))
+                            .rounded(px(2.))
+                            .bg(theme::palette(cx).accent)
+                    };
+                    let bounds_of_lines = line_bounds.clone();
+                    let line = menu::button_with_icon(
+                        ("view-visibility", index),
+                        icon,
+                        property.name.clone(),
+                        Shortcut::None,
+                        cx,
+                    )
+                    .relative()
+                    .debug_selector(move || format!("view-visibility-{index}"))
+                    .when(self.is_column_dragged(owner, property_id), |line| {
+                        line.opacity(0.4)
+                    })
+                    .when(drop_above, |line| line.child(drop_line(true)))
+                    .when(drop_below, |line| line.child(drop_line(false)))
+                    .child(
+                        canvas(
+                            move |bounds, _, _| {
+                                bounds_of_lines.borrow_mut().push((
+                                    ColumnDragSurface::Menu,
+                                    owner,
+                                    property_id,
+                                    bounds,
+                                ))
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
+                    .child(eye)
+                    .on_click(cx.listener(move |editor, _, _, cx| {
+                        if editor.press_became_column_drag() {
+                            return;
+                        }
+                        editor.toggle_property_visibility(property_id, cx)
+                    }));
+                    self.with_menu_hover(line, hover_key(100 + index), cx)
+                        .into_any_element()
+                });
                 panel.child(back_line).child(menu::group().children(lines))
             }
             ViewMenuPage::EditProperties => {
@@ -682,8 +1287,9 @@ impl Editor {
         Some(menu::fade_in("view-menu-fade", panel).into_any_element())
     }
 
-    /// The menu of a right click on a view's tab: "Delete view", faded for
-    /// the database's last view.
+    /// The menu of a right click on a view's tab: for a view block, "Push
+    /// to data source" and "Change source"; then "Delete view", faded for
+    /// the last view.
     pub(super) fn render_view_tab_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let ViewTabMenu {
             owner,
@@ -725,6 +1331,40 @@ impl Editor {
             self.with_menu_hover(button, ("view-tab-menu", 1), cx)
                 .into_any_element()
         });
+        // A view block can show another database.
+        let change_source = match owner {
+            ViewsOwner::Block {
+                page,
+                block,
+                database,
+            } => {
+                let button = menu::button(
+                    "view-tab-change-source",
+                    "icons/database.svg",
+                    "Change source",
+                    Shortcut::None,
+                    cx,
+                )
+                .debug_selector(|| "view-tab-change-source".to_string())
+                .on_click(cx.listener(move |editor, _, _, cx| {
+                    editor.close_view_tab_menu(cx);
+                    editor.open_page_palette(
+                        PalettePurpose::ChangeSource {
+                            page,
+                            block,
+                            database,
+                        },
+                        Some(position),
+                        cx,
+                    );
+                }));
+                Some(
+                    self.with_menu_hover(button, ("view-tab-menu", 2), cx)
+                        .into_any_element(),
+                )
+            }
+            ViewsOwner::Database(_) => None,
+        };
         let panel = menu::panel("view-tab-menu", cx)
             .debug_selector(|| "view-tab-menu".to_string())
             .child(self.popover_layers(cx))
@@ -732,7 +1372,9 @@ impl Editor {
                 editor.close_view_tab_menu(cx);
             }))
             .child(menu::title("View", cx))
-            .children(push_view.map(|push_view| menu::group().child(push_view)))
+            .when(push_view.is_some() || change_source.is_some(), |panel| {
+                panel.child(menu::group().children(push_view).children(change_source))
+            })
             .children(push_view_separator(owner, cx))
             .child(menu::group().child(delete_view));
         Some(
@@ -782,6 +1424,43 @@ impl Editor {
 /// block's tab only.
 fn push_view_separator(owner: ViewsOwner, cx: &gpui::App) -> Option<gpui::Div> {
     matches!(owner, ViewsOwner::Block { .. }).then(|| menu::separator(cx))
+}
+
+/// A view setting the menu turns on or off with a click.
+#[derive(Clone, Copy)]
+enum ViewToggle {
+    /// "Show database name", in a view block.
+    DatabaseName,
+    /// "Colour columns", in a board.
+    ColourColumns,
+}
+
+/// Where the menu offers to open a view's pages.
+const PAGE_OPENINGS: [PageOpening; 3] = [
+    PageOpening::SidePanel,
+    PageOpening::Centre,
+    PageOpening::FullPage,
+];
+
+/// A page opening's name in the menu.
+fn page_opening_name(page_opening: PageOpening) -> &'static str {
+    match page_opening {
+        PageOpening::SidePanel => "Side panel",
+        PageOpening::Centre => "Centre",
+        PageOpening::FullPage => "Full page",
+    }
+}
+
+/// The card sizes the menu offers, smallest first.
+const CARD_SIZES: [CardSize; 3] = [CardSize::Small, CardSize::Medium, CardSize::Large];
+
+/// A card size's name in the menu.
+fn card_size_name(card_size: CardSize) -> &'static str {
+    match card_size {
+        CardSize::Small => "Small",
+        CardSize::Medium => "Medium",
+        CardSize::Large => "Large",
+    }
 }
 
 #[cfg(test)]
@@ -867,7 +1546,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_property_menu_opens_under_its_header_cell(cx: &mut TestAppContext) {
+    fn the_property_menu_opens_centred_under_its_header_cell(cx: &mut TestAppContext) {
         let (workspace, books, _) = books();
         let (_, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
         cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(900.)));
@@ -875,8 +1554,15 @@ mod tests {
         cx.run_until_parked();
         let cell = cx.debug_bounds("header-cell-1").unwrap();
         let menu = cx.debug_bounds("property-menu").unwrap();
-        assert!(menu.top() >= cell.bottom(), "{menu:?} is under {cell:?}");
-        assert!((menu.left() - cell.left()).abs() < gpui::px(1.));
+        assert_eq!(
+            menu.top() - cell.bottom(),
+            gpui::px(crate::theme::HEADER_MENU_GAP),
+            "a small gap between {cell:?} and {menu:?}"
+        );
+        assert!(
+            (menu.center().x - cell.center().x).abs() < gpui::px(1.),
+            "{menu:?} is centred under {cell:?}"
+        );
     }
 
     #[gpui::test]
@@ -945,6 +1631,7 @@ mod tests {
         let (workspace, books, _) = books();
         let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
         click("add-view", cx);
+        click("new-view-table", cx);
         assert_eq!(view_count(&editor, books, cx), 2);
         right_click("view-tab-1", cx);
         click("view-tab-delete", cx);
@@ -973,6 +1660,7 @@ mod tests {
         assert!(is_drawn("delete-view-disabled", cx), "only one view");
         cx.simulate_keystrokes("escape");
         click("add-view", cx);
+        click("new-view-table", cx);
         click("view-settings", cx);
         click("delete-view", cx);
         assert_eq!(view_count(&editor, books, cx), 1);

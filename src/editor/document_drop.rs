@@ -117,7 +117,7 @@ impl Editor {
         document: DocumentId,
         position: Point<Pixels>,
     ) -> Option<DocumentDrop> {
-        if let Some(view) = &self.whiteboard {
+        if let Some(view) = &self.pane.whiteboard {
             if !self
                 .workspace
                 .can_move_page_onto_whiteboard(document, view.id)
@@ -133,7 +133,7 @@ impl Editor {
             );
             return Some(DocumentDrop::Whiteboard(corner));
         }
-        let open_document = self.shown_page;
+        let open_document = self.pane.shown_page;
         if self.page().is_database() {
             return self
                 .workspace
@@ -171,9 +171,10 @@ impl Editor {
             return cx.notify();
         }
         let open_document = self
+            .pane
             .whiteboard
             .as_ref()
-            .map_or(self.shown_page, |view| view.id);
+            .map_or(self.pane.shown_page, |view| view.id);
         let moved = self.change_page_tree(
             |workspace| match drop {
                 DocumentDrop::Page(place) => {
@@ -674,7 +675,7 @@ mod tests {
         assert!(is_drawn("whiteboard-drop-outline", cx));
         release(target, cx);
         editor.read_with(cx, |editor, _| {
-            let view = editor.whiteboard.as_ref().unwrap();
+            let view = editor.pane.whiteboard.as_ref().unwrap();
             let under_pointer = view.camera.to_canvas(target, canvas);
             let board = editor.workspace.whiteboard(documents.board).unwrap();
             let card = board

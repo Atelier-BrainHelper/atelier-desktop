@@ -136,8 +136,8 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> CaretLook {
-        let caret = self.caret;
-        let motion = &mut self.caret_motion;
+        let caret = self.pane.caret;
+        let motion = &mut self.pane.caret_motion;
         if motion.seen_caret != Some(caret) {
             let changed_block = motion
                 .seen_caret
@@ -165,7 +165,7 @@ impl Editor {
                 cx.background_executor().timer(wait).await;
                 editor
                     .update(cx, |editor, cx| {
-                        editor.caret_motion.blink_timer = None;
+                        editor.pane.caret_motion.blink_timer = None;
                         cx.notify();
                     })
                     .ok();
@@ -242,15 +242,17 @@ mod tests {
         let (editor, cx) = open_editor(cx, &page, Caret::new(1, 3));
         cx.run_until_parked();
         // Opening the page put the cursor in block 1: let that glide end.
-        editor.update(cx, |editor, _| editor.caret_motion.glide = None);
+        editor.update(cx, |editor, _| editor.pane.caret_motion.glide = None);
         cx.simulate_input("s");
         cx.run_until_parked();
-        editor.read_with(cx, |editor, _| assert!(editor.caret_look.glide.is_none()));
+        editor.read_with(cx, |editor, _| {
+            assert!(editor.pane.caret_look.glide.is_none())
+        });
         cx.simulate_keystrokes("down");
         cx.run_until_parked();
         editor.read_with(cx, |editor, _| {
-            assert!(editor.caret_look.glide.is_some(), "gliding");
-            let (block, _) = editor.caret_motion.painted.get().unwrap();
+            assert!(editor.pane.caret_look.glide.is_some(), "gliding");
+            let (block, _) = editor.pane.caret_motion.painted.get().unwrap();
             assert_eq!(block, 2, "drawn in its new block");
         });
     }
