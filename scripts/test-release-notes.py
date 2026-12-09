@@ -62,6 +62,41 @@ class FormatCheckTests(unittest.TestCase):
         self.assertIn("no item", problems("# Atelier 0.0.6\n\nNothing yet.\n")[0])
 
 
+GROUPED_NOTES = """# Atelier 0.0.6
+
+## Added
+### Dates
+- A date panel.
+### Views
+- Card sizes.
+"""
+
+
+class TopicTests(unittest.TestCase):
+    def test_topics_inside_a_section_are_in_the_format(self) -> None:
+        self.assertEqual(problems(GROUPED_NOTES), [])
+
+    def test_a_topic_outside_a_section_is_refused(self) -> None:
+        notes = "# Atelier 0.0.6\n### Dates\n- One.\n"
+        self.assertIn("topic", problems(notes)[0])
+
+    def test_an_empty_topic_is_refused(self) -> None:
+        notes = GROUPED_NOTES.replace("- A date panel.\n", "")
+        self.assertTrue(any("empty topic 'Dates'" in problem for problem in problems(notes)))
+
+    def test_a_topic_repeated_in_a_section_is_refused(self) -> None:
+        notes = GROUPED_NOTES.replace("### Views", "### Dates")
+        self.assertTrue(any("repeated" in problem for problem in problems(notes)))
+
+    def test_an_item_before_the_first_topic_of_a_section_is_refused(self) -> None:
+        notes = GROUPED_NOTES.replace("### Dates\n", "- Loose item.\n### Dates\n")
+        self.assertTrue(any("outside a topic" in problem for problem in problems(notes)))
+
+    def test_the_same_topic_may_appear_in_two_sections(self) -> None:
+        notes = GROUPED_NOTES + "\n## Fixed\n### Dates\n- A fix.\n"
+        self.assertEqual(problems(notes), [])
+
+
 class CommitSortingTests(unittest.TestCase):
     def test_commit_subjects_give_their_type_scope_and_summary(self) -> None:
         commit = release_notes.COMMIT_SUBJECT.fullmatch("feat(table): fit columns")

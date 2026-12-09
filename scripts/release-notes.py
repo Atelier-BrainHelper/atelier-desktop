@@ -15,7 +15,9 @@ they are, so their format is small and fixed:
     ## Fixed
     ## Known issues
 
-Only these four sections, in this order, each optional. Items are single
+Only these four sections, in this order, each optional. A section may be
+split into topics with `### Dates` lines: then every item is under a
+topic, a topic has at least one item and appears once per section. Items are single
 bullets; a long one goes on over the next lines, indented by two spaces.
 Inside them, only `code`, **bold** and [links](https://…).
 
@@ -57,6 +59,7 @@ COMMIT_SUBJECT = re.compile(r"(?P<type>[a-z]+)(\((?P<scope>[^)]*)\))?!?: (?P<sum
 # What a line of the notes may be, after the title (and the website's
 # date line, which only the website's copy has).
 SECTION_HEADING = re.compile(r"## (.+)")
+TOPIC_HEADING = re.compile(r"### (.+)")
 ITEM_START = re.compile(r"- \S")
 ITEM_CONTINUATION = re.compile(r"  \S")
 
@@ -127,11 +130,23 @@ def format_problems(version: str, text: str) -> list[str]:
     if not lines or lines[0] != f"# Atelier {version}":
         problems.append(f"line 1: the title must be '# Atelier {version}'")
     sections_seen: list[str] = []
+    topics_seen: list[str] = []  # the topics of the current section
+    open_topic: tuple[int, str] | None = None  # line and name of a topic with no item yet
     item_count = 0
     previous_line = ""
+
+    def close_topic() -> None:
+        nonlocal open_topic
+        if open_topic:
+            problems.append(f"line {open_topic[0]}: empty topic '{open_topic[1]}'")
+        open_topic = None
+
     for number, line in enumerate(lines[1:], start=2):
         heading = SECTION_HEADING.fullmatch(line)
+        topic = TOPIC_HEADING.fullmatch(line)
         if heading:
+            close_topic()
+            topics_seen = []
             section = heading.group(1)
             if section not in SECTIONS:
                 problems.append(f"line {number}: unknown section '{section}' (allowed: {', '.join(SECTIONS)})")
@@ -141,9 +156,20 @@ def format_problems(version: str, text: str) -> list[str]:
                 problems.append(f"line {number}: '{section}' is repeated or out of order ({', '.join(SECTIONS)})")
             else:
                 sections_seen.append(section)
+        elif topic:
+            close_topic()
+            if not sections_seen:
+                problems.append(f"line {number}: a topic before any section")
+            elif topic.group(1) in topics_seen:
+                problems.append(f"line {number}: topic '{topic.group(1)}' is repeated in its section")
+            topics_seen.append(topic.group(1))
+            open_topic = (number, topic.group(1))
         elif ITEM_START.match(line):
             if not sections_seen:
                 problems.append(f"line {number}: an item before any section")
+            elif not topics_seen and _topics_follow(lines, number):
+                problems.append(f"line {number}: an item outside a topic (a topic follows in this section)")
+            open_topic = None
             item_count += 1
         elif ITEM_CONTINUATION.match(line):
             if not (ITEM_START.match(previous_line) or ITEM_CONTINUATION.match(previous_line)):
@@ -153,9 +179,21 @@ def format_problems(version: str, text: str) -> list[str]:
         elif line.startswith("#"):
             problems.append(f"line {number}: only '## Section' headings are allowed after the title")
         previous_line = line
+    close_topic()
     if item_count == 0:
         problems.append("no item: a release says at least one thing")
     return problems
+
+
+def _topics_follow(lines: list[str], item_line: int) -> bool:
+    """Whether a `### topic` comes later in the section of the item on
+    `item_line` (counted from 1): then that item is outside every topic."""
+    for line in lines[item_line:]:
+        if SECTION_HEADING.fullmatch(line):
+            return False
+        if TOPIC_HEADING.fullmatch(line):
+            return True
+    return False
 
 
 def check(version: str) -> None:
