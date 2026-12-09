@@ -119,6 +119,8 @@ pub const TEXT_MENU_HEIGHT: f32 = 2. * TEXT_MENU_PADDING
     + TEXT_MENU_GRID_ROW_GAP;
 /// How long a menu takes to fade in when it opens.
 pub const MENU_FADE_IN_MS: u64 = 120;
+/// How long a menu's next page takes to slide in.
+pub const MENU_SLIDE_MS: u64 = 220;
 /// How long a notification card stays before it goes by itself, if the
 /// pointer never came on it.
 pub const NOTIFICATION_CARD_SHOWN_FOR_MS: u64 = 30_000;

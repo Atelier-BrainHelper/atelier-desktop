@@ -105,6 +105,48 @@ pub(super) fn fade_in<Panel: IntoElement + Styled + 'static>(
     panel.with_animation(id, fade, |panel, shown| panel.opacity(shown))
 }
 
+/// The side a menu's page slides in from: the next page comes from the
+/// right, and going back brings the previous one from the left.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SlideFrom {
+    /// Going forward: the page arrives from the right.
+    Right,
+    /// Going back: the page arrives from the left.
+    Left,
+}
+
+/// The column holding what a menu shows: its [`title`], [`group`]s and
+/// [`separator`]s, laid out the way [`panel`] lays them out.
+pub(super) fn sections() -> Div {
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(theme::MENU_SECTION_GAP))
+}
+
+/// Makes a page of a menu slide in from `from`, inside the same panel:
+/// what sticks out of the panel is clipped. `id` must differ between the
+/// pages, so that each one starts its own slide.
+pub(super) fn slide_in(id: impl Into<ElementId>, from: SlideFrom, page: Div) -> impl IntoElement {
+    let slide =
+        Animation::new(Duration::from_millis(theme::MENU_SLIDE_MS)).with_easing(ease_out_quint());
+    let side = match from {
+        SlideFrom::Right => 1.,
+        SlideFrom::Left => -1.,
+    };
+    div()
+        .w_full()
+        .overflow_hidden()
+        .child(
+            page.relative()
+                .with_animation(id, slide, move |page, progress| {
+                    page.left(px(side * (1. - progress) * theme::MENU_WIDTH))
+                }),
+        )
+}
+
 /// Opens `menu` at `position` (in the window), above everything else.
 pub(super) fn at_position(position: Point<Pixels>, menu: impl IntoElement) -> Deferred {
     deferred(
