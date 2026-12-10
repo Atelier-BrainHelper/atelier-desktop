@@ -39,6 +39,11 @@ pub(super) enum ImportSource {
     MarkdownFolder,
 }
 
+impl ImportSource {
+    /// Every source, in the order of the import window's tabs.
+    pub(super) const ALL: [ImportSource; 2] = [Self::HtmlExport, Self::MarkdownFolder];
+}
+
 /// An import running.
 pub(super) struct ImportRun {
     job: ImportJob,
@@ -49,7 +54,7 @@ pub(super) struct ImportRun {
 impl Editor {
     // --- Starting -------------------------------------------------------------
 
-    /// The import entries of Settings and of a page's menu: asks for the
+    /// The import window and a page's menu: asks for the
     /// `.zip` files or the folder of `source`, then starts.
     pub(super) fn choose_import_files(
         &mut self,

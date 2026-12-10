@@ -109,6 +109,7 @@ mod gallery;
 mod hover_trail;
 mod icon_picker;
 mod image_blocks;
+mod import_dialog;
 mod import_screen;
 mod inline_database;
 mod inline_objects;
@@ -174,9 +175,9 @@ use std::{
 
 use atelier_core::{
     AssetId, Block, BlockId, BlockKind, CalendarDate, Caret, CloseError, DocumentId, DocumentKind,
-    EditKind, Page, PageCaret, PageDeletion, Property, TextMark, TextStyle, TimeOfDay, ViewId,
-    ViewsOwner, Workspace, blocks_from_markdown, decode_blocks, next_boundary, next_word_end,
-    previous_boundary, previous_word_start,
+    EditKind, ImportDestination, Page, PageCaret, PageDeletion, Property, TextMark, TextStyle,
+    TimeOfDay, ViewId, ViewsOwner, Workspace, blocks_from_markdown, decode_blocks, next_boundary,
+    next_word_end, previous_boundary, previous_word_start,
 };
 use gpui::{
     Action, AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler,
@@ -338,6 +339,8 @@ enum SlashMenuItem {
     NewFile,
     /// Create a whiteboard here, shown as a link, and open it.
     NewWhiteboard,
+    /// Open the import window, to bring another app's notes under this page.
+    Import,
 }
 
 impl SlashMenuItem {
@@ -353,6 +356,7 @@ impl SlashMenuItem {
         items.insert(4, SlashMenuItem::NewImage);
         items.insert(5, SlashMenuItem::NewFile);
         items.insert(6, SlashMenuItem::NewWhiteboard);
+        items.push(SlashMenuItem::Import);
         items
     }
 
@@ -365,6 +369,7 @@ impl SlashMenuItem {
             SlashMenuItem::NewImage => "Image",
             SlashMenuItem::NewFile => "File",
             SlashMenuItem::NewWhiteboard => "Whiteboard",
+            SlashMenuItem::Import => "Import",
         }
     }
 
@@ -377,6 +382,7 @@ impl SlashMenuItem {
             SlashMenuItem::NewImage => "image picture photo",
             SlashMenuItem::NewFile => "file attachment document pdf upload",
             SlashMenuItem::NewWhiteboard => "whiteboard canvas board sketch mind map",
+            SlashMenuItem::Import => "import zip notion obsidian vault",
         }
     }
 
@@ -389,7 +395,8 @@ impl SlashMenuItem {
             | SlashMenuItem::NewInlineDatabase
             | SlashMenuItem::NewImage
             | SlashMenuItem::NewFile
-            | SlashMenuItem::NewWhiteboard => "",
+            | SlashMenuItem::NewWhiteboard
+            | SlashMenuItem::Import => "",
         }
     }
 }
@@ -593,6 +600,9 @@ pub struct Editor {
     /// The backups of the workspace, when it is saved in a file and the
     /// app makes them (see `backups`).
     backups: Option<backups::Backups>,
+    /// The window to import from another app, when open (see
+    /// `import_dialog`).
+    import_dialog: Option<import_dialog::ImportDialog>,
     /// The window asking how to export, when open (see `export_screen`).
     export_dialog: Option<export_screen::ExportDialog>,
     /// Whether the list of keyboard shortcuts is open (see
@@ -847,6 +857,7 @@ impl Editor {
             confirmation: None,
             import: None,
             backups: None,
+            import_dialog: None,
             export_dialog: None,
             shortcuts_list: None,
             export: None,
@@ -1719,6 +1730,7 @@ impl Editor {
             || self.cancel_column_drag(cx)
             || self.cancel_option_drag(cx)
             || self.close_cover_picker(cx)
+            || self.close_import_dialog(cx)
             || self.cancel_cover_reposition(cx)
             || self.leave_sidebar_keyboard(cx)
             || self.cancel_block_drag(cx)
@@ -2433,6 +2445,10 @@ impl Editor {
                 return self.choose_block_file(block_index, "Choose a file", cx);
             }
             SlashMenuItem::NewWhiteboard => return self.create_sub_whiteboard(block_index, cx),
+            SlashMenuItem::Import => {
+                let destination = ImportDestination::Under(self.pane.shown_page);
+                return self.open_import_dialog(destination, cx);
+            }
         };
         let caret_after_change = self.edit_page(|page| {
             if page.blocks[block_index].text.is_empty() {
@@ -4921,6 +4937,7 @@ impl Render for Editor {
             .children(self.render_import_report(cx))
             .children(self.render_settings_screen(cx))
             .children(self.render_export_dialog(cx))
+            .children(self.render_import_dialog(cx))
             .children(self.render_shortcuts_list(cx))
             .children(self.render_notification_card(cx))
             .children(self.render_confirmation(window_corners, cx));
