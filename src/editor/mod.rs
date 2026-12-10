@@ -180,9 +180,9 @@ use atelier_core::{
 };
 use gpui::{
     Action, AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler,
-    EntityInputHandler, FocusHandle, Focusable, Font, FontStyle, FontWeight, Hsla,
-    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    NavigationDirection, Pixels, Point, ScrollEvent, ScrollHandle, SharedString,
+    EntityInputHandler, FocusHandle, Focusable, Font, FontStyle, FontWeight, Hitbox,
+    HitboxBehavior, Hsla, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, NavigationDirection, Pixels, Point, ScrollEvent, ScrollHandle, SharedString,
     StrikethroughStyle, StyledText, Task, TextLayout, TextRun, UTF16Selection, UnderlineStyle,
     Window, actions, anchored, canvas, deferred, div, fill, font, list, point, prelude::*, px,
     size, svg,
@@ -195,7 +195,7 @@ use crate::window_frame;
 use block_menu::BlockMenu;
 use date_editor::DateEditor;
 use equation_editor::EquationEditor;
-use icon_picker::{IconPicker, PAGE_HEADER_GROUP, displayed_icon};
+use icon_picker::{DisplayedIcon, IconPicker, PAGE_HEADER_GROUP, displayed_icon};
 use inline_objects::InlineObject;
 use link_editor::LinkEditor;
 use mentions::MentionMenu;
@@ -2509,6 +2509,13 @@ impl Editor {
             };
         }
         let clicked_offset = self.offset_at_position(block_index, event.position);
+        // A click on a link opens it, as one on a mention does.
+        if event.click_count == 1
+            && !event.modifiers.shift
+            && let Some(url) = self.link_at_point(block_index, event.position)
+        {
+            return self.open_link(&url, cx);
+        }
         // Cmd+click (Ctrl+click) on a link opens it.
         if event.modifiers.secondary(cx) && self.open_link_at(block_index, clicked_offset, cx) {
             return;
@@ -3435,6 +3442,32 @@ impl Editor {
             theme::palette(cx),
         );
         let styled_text = StyledText::new(displayed_text).with_runs(runs);
+        // The symbols of mentioned pages, painted in the room their labels
+        // leave after the `@`.
+        let mention_icons: Vec<(usize, usize, &'static str)> = block_text
+            .mentions()
+            .filter_map(|(label, page)| {
+                let info = self.workspace.info(page)?;
+                let DisplayedIcon::Symbol(path) = displayed_icon(Some(info)) else {
+                    return None;
+                };
+                let start = label.start + '@'.len_utf8();
+                let title = self.mention_title(page);
+                Some((start, label.end - title.len(), path))
+            })
+            .collect();
+        let icon_color = theme::palette(cx).icon;
+        // Where the pointer shows a hand: mentions and links.
+        let clickable_ranges: Vec<Range<usize>> = block_text
+            .mentions()
+            .map(|(label, _)| label)
+            .chain(
+                marks
+                    .iter()
+                    .filter(|mark| matches!(mark.style, TextStyle::Link { .. }))
+                    .map(|mark| mark.range.clone()),
+            )
+            .collect();
 
         // The canvas is placed after the text, so it is processed once the
         // text has been laid out: the layout is ready to use when it paints.
@@ -3452,7 +3485,7 @@ impl Editor {
         let equation_color = text_color;
         let equation_font_size = metrics.font_size;
         let caret_overlay = canvas(
-            move |_, window, _| {
+            move |bounds, window, _| {
                 if let Some(saved_layout) = block_layouts.borrow_mut().get_mut(block_index) {
                     *saved_layout = Some(text_layout.clone());
                 }
@@ -3470,9 +3503,39 @@ impl Editor {
                         ),
                     ));
                 }
-                text_layout
+                let hitboxes: Vec<Hitbox> = clickable_ranges
+                    .iter()
+                    .flat_map(|range| inline_objects::range_boxes(&text_layout, range, bounds))
+                    .map(|area| window.insert_hitbox(area, HitboxBehavior::Normal))
+                    .collect();
+                (text_layout, hitboxes)
             },
-            move |bounds, text_layout, window, cx| {
+            move |bounds, (text_layout, hitboxes), window, cx| {
+                for hitbox in &hitboxes {
+                    window.set_cursor_style(CursorStyle::PointingHand, hitbox);
+                }
+                for &(start, end, path) in &mention_icons {
+                    let (Some(from), Some(to)) = (
+                        text_layout.position_for_index(start),
+                        text_layout.position_for_index(end),
+                    ) else {
+                        continue;
+                    };
+                    let side = equation_font_size;
+                    let room_width = if to.y == from.y { to.x - from.x } else { side };
+                    let origin = point(
+                        from.x + (room_width - side).max(px(0.)) / 2.,
+                        from.y + (text_layout.line_height() - side) / 2.,
+                    );
+                    let _ = window.paint_svg(
+                        Bounds::new(origin, size(side, side)),
+                        path.into(),
+                        None,
+                        gpui::TransformationMatrix::unit(),
+                        icon_color,
+                        cx,
+                    );
+                }
                 if has_caret {
                     window.handle_input(
                         &focus_handle,

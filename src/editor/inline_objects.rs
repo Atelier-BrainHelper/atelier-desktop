@@ -2,7 +2,7 @@
 //! (`@Page`), equations and dates, each stored by the core as one
 //! `INLINE_OBJECT_CHARACTER` with a mark saying what it is.
 //!
-//! The editor draws a mention as `@` and the page's current title, an
+//! The editor draws a mention as `@`, the page's icon and current title, an
 //! equation as the room of its formula (see `equation_render`; its LaTeX
 //! source when it can't be drawn), and a date as `@` and its label seen
 //! from today (`@Tomorrow`). The drawn text is
@@ -14,9 +14,14 @@
 use std::ops::Range;
 
 use atelier_core::{Block, CalendarDate, DocumentId, TextMark, TextStyle};
-use gpui::{Pixels, Point};
+use gpui::{Bounds, Pixels, Point, TextLayout, point};
 
 use super::Editor;
+use super::equation_render::{self, NARROW_SPACE, RoomSpaces};
+use super::icon_picker::{DisplayedIcon, displayed_icon};
+
+/// The room left in the text for a mention's symbol, in ems.
+const MENTION_ICON_ROOM_EM: f32 = 1.15;
 
 /// What an inline object is, for what a click on it does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -153,6 +158,16 @@ impl DisplayedText {
             .collect()
     }
 
+    /// The mentions: where each label is drawn, and its page.
+    pub(super) fn mentions(&self) -> impl Iterator<Item = (Range<usize>, DocumentId)> + '_ {
+        self.objects
+            .iter()
+            .filter_map(|object| match object.object {
+                InlineObject::Mention(page) => Some((object.displayed.clone(), page)),
+                _ => None,
+            })
+    }
+
     /// The objects: where each is drawn, where its character is stored,
     /// and what it is.
     fn objects(&self) -> impl Iterator<Item = (Range<usize>, usize, InlineObject)> + '_ {
@@ -162,20 +177,116 @@ impl DisplayedText {
     }
 }
 
+/// Whether `position` is on the drawn text of `range`.
+fn range_contains(
+    layout: &TextLayout,
+    line_height: Pixels,
+    range: &Range<usize>,
+    position: Point<Pixels>,
+) -> bool {
+    let (Some(start), Some(end)) = (
+        layout.position_for_index(range.start),
+        layout.position_for_index(range.end),
+    ) else {
+        return false;
+    };
+    // On one line: between its two ends. Wrapped over two lines: on the
+    // first line after its start, or on the second before its end.
+    let on_line = |line_top: Pixels| position.y >= line_top && position.y < line_top + line_height;
+    if start.y == end.y {
+        on_line(start.y) && position.x >= start.x && position.x < end.x
+    } else {
+        (on_line(start.y) && position.x >= start.x) || (on_line(end.y) && position.x < end.x)
+    }
+}
+
+/// The rectangles covering the drawn text of `range`, one per line, inside
+/// the text's `bounds`: where the pointer shows that a click opens something.
+pub(super) fn range_boxes(
+    layout: &TextLayout,
+    range: &Range<usize>,
+    bounds: Bounds<Pixels>,
+) -> Vec<Bounds<Pixels>> {
+    let (Some(start), Some(end)) = (
+        layout.position_for_index(range.start),
+        layout.position_for_index(range.end),
+    ) else {
+        return Vec::new();
+    };
+    let line_height = layout.line_height();
+    let line_box = |left: Pixels, right: Pixels, top: Pixels| {
+        Bounds::from_corners(point(left, top), point(right, top + line_height))
+    };
+    if start.y == end.y {
+        return vec![line_box(start.x, end.x, start.y)];
+    }
+    let mut boxes = vec![line_box(start.x, bounds.right(), start.y)];
+    let mut top = start.y + line_height;
+    while top < end.y {
+        boxes.push(line_box(bounds.left(), bounds.right(), top));
+        top += line_height;
+    }
+    boxes.push(line_box(bounds.left(), end.x, end.y));
+    boxes
+}
+
 impl Editor {
+    /// The address of the link drawn under a point of a block, if any.
+    pub(super) fn link_at_point(
+        &self,
+        block_index: usize,
+        position: Point<Pixels>,
+    ) -> Option<String> {
+        let layout = self.block_layout(block_index)?;
+        let displayed_text = self.displayed_text(block_index);
+        self.page().blocks[block_index]
+            .marks
+            .iter()
+            .find_map(|mark| match &mark.style {
+                TextStyle::Link { url }
+                    if range_contains(
+                        &layout,
+                        layout.line_height(),
+                        &displayed_text.displayed_range(&mark.range),
+                        position,
+                    ) =>
+                {
+                    Some(url.clone())
+                }
+                _ => None,
+            })
+    }
+
     /// The drawn text of a block of the open page.
     pub(super) fn displayed_text(&self, block_index: usize) -> DisplayedText {
+        let spaces = self.room_spaces_of(block_index);
+        self.displayed_text_with(block_index, |page| {
+            self.mention_label_with_icon(page, spaces)
+        })
+    }
+
+    /// The widths of a room's spaces in the block's font.
+    fn room_spaces_of(&self, block_index: usize) -> RoomSpaces {
         let block = &self.page().blocks[block_index];
         let family = crate::theme::block_font_family(block.kind, block.font);
-        let spaces = self
-            .room_spaces
+        self.room_spaces
             .borrow()
             .get(family)
             .copied()
-            .unwrap_or_default();
+            .unwrap_or_default()
+    }
+
+    /// The drawn text of a block, with mentions written by `mention_label`.
+    fn displayed_text_with(
+        &self,
+        block_index: usize,
+        mention_label: impl Fn(DocumentId) -> String,
+    ) -> DisplayedText {
+        let block = &self.page().blocks[block_index];
+        let spaces = self.room_spaces_of(block_index);
         DisplayedText::new(
             block,
-            |page| self.mention_label(page),
+            mention_label,
             |latex| {
                 self.equation_renderer
                     .render(latex)
@@ -183,6 +294,21 @@ impl Editor {
             },
             self.today,
         )
+    }
+
+    /// A mention's label as drawn: `@`, then the page's emoji or the room
+    /// its symbol is painted in, then its title. A page that no longer
+    /// exists has no icon.
+    fn mention_label_with_icon(&self, page: DocumentId, spaces: RoomSpaces) -> String {
+        let label = self.mention_label(page);
+        let Some(info) = self.workspace.info(page) else {
+            return label;
+        };
+        let icon = match displayed_icon(Some(info)) {
+            DisplayedIcon::Emoji(emoji) => format!("{emoji}{NARROW_SPACE}"),
+            DisplayedIcon::Symbol(_) => equation_render::room(MENTION_ICON_ROOM_EM, spaces),
+        };
+        format!("@{icon}{}", &label[1..])
     }
 
     /// Where a stored offset of a block is on screen, from the last frame's
@@ -200,7 +326,9 @@ impl Editor {
     /// The selected text with each object written as its label, for the
     /// clipboard.
     pub(super) fn selected_text_with_labels(&self) -> String {
-        let displayed_text = self.displayed_text(self.pane.caret.block);
+        // Without the icons: they are drawing, not text.
+        let displayed_text =
+            self.displayed_text_with(self.pane.caret.block, |page| self.mention_label(page));
         let selected_range = displayed_text.displayed_range(&self.selected_range());
         displayed_text.text[selected_range].to_string()
     }
@@ -216,26 +344,7 @@ impl Editor {
         let line_height = layout.line_height();
         self.displayed_text(block_index)
             .objects()
-            .find(|(displayed, _, _)| {
-                let (Some(start), Some(end)) = (
-                    layout.position_for_index(displayed.start),
-                    layout.position_for_index(displayed.end),
-                ) else {
-                    return false;
-                };
-                // A label on one line: between its two ends. One wrapped
-                // over two lines: on the first line after its start, or on
-                // the second before its end.
-                let on_line = |line_top: Pixels| {
-                    position.y >= line_top && position.y < line_top + line_height
-                };
-                if start.y == end.y {
-                    on_line(start.y) && position.x >= start.x && position.x < end.x
-                } else {
-                    (on_line(start.y) && position.x >= start.x)
-                        || (on_line(end.y) && position.x < end.x)
-                }
-            })
+            .find(|(displayed, _, _)| range_contains(&layout, line_height, displayed, position))
             .map(|(_, stored_start, object)| (stored_start, object))
     }
 }

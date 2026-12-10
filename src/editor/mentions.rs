@@ -540,13 +540,20 @@ impl Editor {
                         displayed_title(info.map_or("", |info| info.title.as_str())).to_string();
                     div()
                         .id(("backlink", row_index))
+                        .debug_selector(move || format!("backlink-{row_index}"))
                         .flex()
+                        .items_center()
                         .gap(px(8.))
                         .px(px(4.))
                         .rounded(px(4.))
                         .cursor(CursorStyle::PointingHand)
                         .hover(|style| style.bg(theme::palette(cx).hover))
-                        .child(displayed_icon(info))
+                        .child(
+                            div()
+                                .debug_selector(move || format!("backlink-icon-{row_index}"))
+                                .flex_none()
+                                .child(displayed_icon(info)),
+                        )
                         .child(div().truncate().child(title))
                         .on_click(cx.listener(move |editor, _, window, cx| {
                             window.focus(&editor.focus_handle, cx);
@@ -583,6 +590,37 @@ mod ui_tests {
         (editor, cx, kyoto)
     }
 
+    /// The drawn text of the first block, without the rooms of the icons.
+    fn drawn_without_icons(editor: &Editor) -> String {
+        editor
+            .displayed_text(1)
+            .text
+            .replace(['\u{00A0}', '\u{202F}'], "")
+    }
+
+    #[gpui::test]
+    fn a_mention_leaves_room_for_its_pages_icon(cx: &mut TestAppContext) {
+        let (editor, cx, _) = journal(cx);
+        mention_kyoto(&editor, cx);
+        editor.read_with(cx, |editor, _| {
+            let text = editor.displayed_text(1).text;
+            assert!(text.starts_with("@\u{00A0}"), "{text:?}");
+            assert!(text.ends_with("Kyoto"), "{text:?}");
+        });
+    }
+
+    #[gpui::test]
+    fn a_backlinks_icon_is_centred_on_its_row(cx: &mut TestAppContext) {
+        let (editor, cx, kyoto) = journal(cx);
+        mention_kyoto(&editor, cx);
+        editor.update(cx, |editor, cx| editor.open_document(kyoto, cx));
+        cx.run_until_parked();
+        let row = cx.debug_bounds("backlink-0").unwrap();
+        let icon = cx.debug_bounds("backlink-icon-0").unwrap();
+        assert!(icon.size.height < row.size.height);
+        assert!((icon.center().y - row.center().y).abs() <= px(1.));
+    }
+
     /// Types `@` then `query`, as the keyboard does: one insertion each.
     fn type_mention_query(query: &str, cx: &mut VisualTestContext) {
         cx.simulate_input("@");
@@ -611,7 +649,7 @@ mod ui_tests {
                 [TextMark::new(0..3, TextStyle::Mention { page: kyoto })]
             );
             assert_eq!(editor.pane.caret, Caret::new(1, 3));
-            assert_eq!(editor.displayed_text(1).text, "@Kyoto");
+            assert_eq!(drawn_without_icons(editor), "@Kyoto");
             assert!(editor.mention_menu.is_none());
         });
     }
@@ -785,7 +823,7 @@ mod ui_tests {
             editor
                 .workspace
                 .edit_page(kyoto, |page| page.replace_text(0, 5..5, "-fu"));
-            assert_eq!(editor.displayed_text(1).text, "@Kyoto-fu");
+            assert_eq!(drawn_without_icons(editor), "@Kyoto-fu");
         });
     }
 
@@ -795,9 +833,9 @@ mod ui_tests {
         mention_kyoto(&editor, cx);
         editor.update(cx, |editor, _| {
             editor.workspace.move_to_trash(kyoto).unwrap();
-            assert_eq!(editor.displayed_text(1).text, "@Deleted page");
+            assert_eq!(drawn_without_icons(editor), "@Deleted page");
             editor.workspace.restore(kyoto).unwrap();
-            assert_eq!(editor.displayed_text(1).text, "@Kyoto");
+            assert_eq!(drawn_without_icons(editor), "@Kyoto");
         });
     }
 
@@ -894,7 +932,7 @@ mod ui_tests {
         });
         assert_eq!(journal_date(&editor, cx), Some(tomorrow));
         editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.displayed_text(1).text, "@Tomorrow");
+            assert_eq!(drawn_without_icons(editor), "@Tomorrow");
             assert_eq!(
                 editor.pane.caret,
                 Caret::new(1, INLINE_OBJECT_CHARACTER.len_utf8())

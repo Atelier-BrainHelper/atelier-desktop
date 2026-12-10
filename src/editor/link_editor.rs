@@ -133,12 +133,18 @@ impl Editor {
         let Some((_, url)) = self.page().link_at(block_index, offset) else {
             return false;
         };
-        if is_openable_address(&url) {
-            cx.open_url(&url);
-        }
+        self.open_link(&url, cx);
         // A link that may not open does nothing, rather than moving the
         // cursor: the click was meant for the link.
         true
+    }
+
+    /// Opens `url` if it is an address the app may open (a link to a file
+    /// or a script does nothing).
+    pub(super) fn open_link(&mut self, url: &str, cx: &mut Context<Self>) {
+        if is_openable_address(url) {
+            cx.open_url(url);
+        }
     }
 
     /// Where a field about some text opens (a link's address, an
@@ -330,7 +336,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn cmd_click_opens_a_web_link_and_a_plain_click_places_the_cursor(cx: &mut TestAppContext) {
+    fn a_click_or_cmd_click_opens_a_web_link(cx: &mut TestAppContext) {
         let (editor, cx) = linked_page(cx, "https://a.org");
         let on_the_link = point_in_block(&editor, 1, 2., cx);
         // The link starts at byte 8: aim inside "docs", whatever the font.
@@ -340,7 +346,11 @@ mod tests {
             gpui::point(position.x + gpui::px(1.), on_the_link.y)
         });
         cx.simulate_click(on_the_link, Modifiers::none());
-        assert_eq!(cx.opened_url(), None, "a plain click edits");
+        assert_eq!(
+            cx.opened_url().as_deref(),
+            Some("https://a.org"),
+            "a plain click"
+        );
         let secondary = cx.update(|_, cx| Modifiers::secondary_key(cx));
         cx.simulate_click(on_the_link, secondary);
         assert_eq!(cx.opened_url().as_deref(), Some("https://a.org"));
