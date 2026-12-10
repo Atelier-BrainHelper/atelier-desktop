@@ -52,7 +52,7 @@ pub struct Palette {
     /// Surfaces that don't float: panels, cards, menus in light mode
     /// (drawn see-through there, see [`Palette::menu_tint`]).
     pub surface: Hsla,
-    /// Fields: the search field, the favourite tiles.
+    /// Fields: the search field.
     pub field: Hsla,
 
     // Text and icons.
