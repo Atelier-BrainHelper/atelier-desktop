@@ -419,6 +419,7 @@ impl Editor {
                 .map(|_| palette.search_field.text().to_string()),
             _ => None,
         };
+        let in_new_tab = window.modifiers().secondary(cx);
         self.close_page_palette(cx);
         match (purpose, choice) {
             (PalettePurpose::Search, PaletteChoice::Command(index)) => {
@@ -427,7 +428,7 @@ impl Editor {
                 window.dispatch_action((COMMANDS[index].action)(), cx);
             }
             (PalettePurpose::Search, PaletteChoice::Page(page)) => {
-                self.open_document(page, cx);
+                self.follow_link(page, in_new_tab, cx);
                 if let Some(query) = content_query {
                     self.go_to_search_match(page, &query, cx);
                 }

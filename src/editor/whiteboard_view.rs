@@ -315,7 +315,7 @@ impl Editor {
     /// while a whiteboard is shown, unless a field or the sidebar's tree
     /// has the keyboard.
     pub(super) fn keys_go_to_page(&self) -> bool {
-        !self.shows_whiteboard()
+        !(self.shows_whiteboard() || self.on_new_tab)
             || self.has_focused_field()
             || self.sidebar_keyboard_target().is_some()
     }
@@ -1438,7 +1438,7 @@ impl Editor {
             }));
         div()
             .absolute()
-            .top(px(theme::WHITEBOARD_TITLE_TOP))
+            .top(px(theme::WHITEBOARD_TITLE_TOP + self.tab_bar_room()))
             .left(px(free_left + theme::WHITEBOARD_TITLE_LEFT))
             .max_w(px(480.))
             .flex()

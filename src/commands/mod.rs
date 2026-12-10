@@ -638,6 +638,118 @@ pub(crate) static COMMANDS: &[Command] = &[
         &[all("secondary-]")],
     )
     .in_palette(),
+    editor(
+        Navigation,
+        "New page",
+        || Box::new(editor::NewPage),
+        &[all("secondary-n")],
+    )
+    .in_palette()
+    .changes_workspace(),
+    editor(
+        Navigation,
+        "New database",
+        || Box::new(editor::NewDatabase),
+        &[all("secondary-shift-n")],
+    )
+    .in_palette()
+    .changes_workspace(),
+    editor(
+        Navigation,
+        "New whiteboard",
+        || Box::new(editor::NewWhiteboard),
+        &[all("secondary-shift-b")],
+    )
+    .in_palette()
+    .changes_workspace(),
+    // Tabs (ADR 0056).
+    editor(
+        Navigation,
+        "New tab",
+        || Box::new(editor::NewTab),
+        &[all("secondary-t")],
+    )
+    .in_palette(),
+    editor(
+        Navigation,
+        "Close tab",
+        || Box::new(editor::CloseTab),
+        &[all("secondary-w")],
+    )
+    .in_palette(),
+    editor(
+        Navigation,
+        "Reopen closed tab",
+        || Box::new(editor::ReopenTab),
+        &[all("secondary-shift-t")],
+    )
+    .in_palette(),
+    editor(
+        Navigation,
+        "Next tab",
+        || Box::new(editor::NextTab),
+        &[all("ctrl-tab")],
+    ),
+    editor(
+        Navigation,
+        "Previous tab",
+        || Box::new(editor::PreviousTab),
+        &[all("ctrl-shift-tab")],
+    ),
+    editor(
+        Navigation,
+        "Go to tab 1",
+        || Box::new(editor::SelectTab1),
+        &[all("secondary-1")],
+    ),
+    editor(
+        Navigation,
+        "Go to tab 2",
+        || Box::new(editor::SelectTab2),
+        &[all("secondary-2")],
+    ),
+    editor(
+        Navigation,
+        "Go to tab 3",
+        || Box::new(editor::SelectTab3),
+        &[all("secondary-3")],
+    ),
+    editor(
+        Navigation,
+        "Go to tab 4",
+        || Box::new(editor::SelectTab4),
+        &[all("secondary-4")],
+    ),
+    editor(
+        Navigation,
+        "Go to tab 5",
+        || Box::new(editor::SelectTab5),
+        &[all("secondary-5")],
+    ),
+    editor(
+        Navigation,
+        "Go to tab 6",
+        || Box::new(editor::SelectTab6),
+        &[all("secondary-6")],
+    ),
+    editor(
+        Navigation,
+        "Go to tab 7",
+        || Box::new(editor::SelectTab7),
+        &[all("secondary-7")],
+    ),
+    editor(
+        Navigation,
+        "Go to tab 8",
+        || Box::new(editor::SelectTab8),
+        &[all("secondary-8")],
+    ),
+    editor(
+        Navigation,
+        "Go to last tab",
+        || Box::new(editor::SelectLastTab),
+        &[all("secondary-9")],
+    ),
     // A row opened in the side panel, in full page.
     editor(
         Navigation,
