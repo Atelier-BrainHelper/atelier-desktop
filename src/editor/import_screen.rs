@@ -1,6 +1,6 @@
-//! Importing from another app (ADR 0024, step 5): choosing the exported
-//! `.zip` files, the progress at the bottom of the sidebar, cancelling, and
-//! the report.
+//! Importing from another app (ADR 0024, step 5): choosing what to import
+//! (exported `.zip` files, or a folder of notes), the progress at the bottom
+//! of the sidebar, cancelling, and the report.
 //!
 //! A whole workspace is imported from the Settings panel, to the top level;
 //! a page and its sub-pages from a page's menu, under that page. The core's
@@ -29,6 +29,16 @@ const WORK_PER_FRAME: Duration = Duration::from_millis(8);
 /// How often the import gets a slice of work.
 const FRAME: Duration = Duration::from_millis(16);
 
+/// What is being imported, which says what the user picks and how the core
+/// reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ImportSource {
+    /// The `.zip` files of an HTML export.
+    HtmlExport,
+    /// A folder of Markdown notes linked to each other, or a `.zip` of one.
+    MarkdownFolder,
+}
+
 /// An import running.
 pub(super) struct ImportRun {
     job: ImportJob,
@@ -39,10 +49,11 @@ pub(super) struct ImportRun {
 impl Editor {
     // --- Starting -------------------------------------------------------------
 
-    /// "Import a Notion workspace…" (Settings) or "Import from Notion…" (a
-    /// page's menu): asks for the exported `.zip` files, then starts.
+    /// The import entries of Settings and of a page's menu: asks for the
+    /// `.zip` files or the folder of `source`, then starts.
     pub(super) fn choose_import_files(
         &mut self,
+        source: ImportSource,
         destination: ImportDestination,
         cx: &mut Context<Self>,
     ) {
@@ -52,8 +63,10 @@ impl Editor {
         }
         let chosen_paths = cx.prompt_for_paths(PathPromptOptions {
             files: true,
-            directories: false,
-            multiple: true,
+            // A folder of notes is picked as it is; an export is one or
+            // several archives.
+            directories: source == ImportSource::MarkdownFolder,
+            multiple: source == ImportSource::HtmlExport,
             prompt: Some("Import".into()),
         });
         cx.spawn(async move |editor, cx| {
@@ -61,27 +74,42 @@ impl Editor {
                 return;
             };
             editor
-                .update(cx, |editor, cx| editor.start_import(paths, destination, cx))
+                .update(cx, |editor, cx| {
+                    editor.start_import(source, paths, destination, cx)
+                })
                 .ok();
         })
         .detach();
     }
 
-    /// Opens the chosen archives and starts importing them.
+    /// Opens what was chosen and starts importing it.
     pub(super) fn start_import(
         &mut self,
+        source: ImportSource,
         paths: Vec<PathBuf>,
         destination: ImportDestination,
         cx: &mut Context<Self>,
     ) {
-        let mut export = ExportFiles::new();
+        let mut export = match source {
+            ImportSource::HtmlExport => ExportFiles::new(),
+            ImportSource::MarkdownFolder => ExportFiles::keeping_inner_archives(),
+        };
         for path in &paths {
-            if let Err(error) = export.add_zip_file(path) {
+            let added = if source == ImportSource::MarkdownFolder && path.is_dir() {
+                export.add_folder(path)
+            } else {
+                export.add_zip_file(path)
+            };
+            if let Err(error) = added {
                 self.show_notice(error.to_string());
                 return;
             }
         }
-        let job = match ImportJob::new(export, destination) {
+        let job = match source {
+            ImportSource::HtmlExport => ImportJob::new(export, destination),
+            ImportSource::MarkdownFolder => ImportJob::markdown_folder(export, destination),
+        };
+        let job = match job {
             Ok(job) => job,
             Err(error) => return self.show_notice(error.to_string()),
         };
@@ -466,6 +494,7 @@ mod tests {
         let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
         editor.update(cx, |editor, cx| {
             editor.start_import(
+                ImportSource::HtmlExport,
                 vec![fixture("workspace.zip")],
                 ImportDestination::TopLevel,
                 cx,
@@ -494,6 +523,7 @@ mod tests {
         let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
         editor.update(cx, |editor, cx| {
             editor.start_import(
+                ImportSource::HtmlExport,
                 vec![fixture("sample-page.zip")],
                 ImportDestination::TopLevel,
                 cx,
@@ -513,6 +543,7 @@ mod tests {
         let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
         editor.update(cx, |editor, cx| {
             editor.start_import(
+                ImportSource::HtmlExport,
                 vec![fixture("sample-page.zip")],
                 ImportDestination::Under(notes),
                 cx,
@@ -535,6 +566,7 @@ mod tests {
         let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
         editor.update(cx, |editor, cx| {
             editor.start_import(
+                ImportSource::HtmlExport,
                 vec![fixture("workspace.zip")],
                 ImportDestination::TopLevel,
                 cx,
@@ -558,9 +590,40 @@ mod tests {
         let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
         editor.update(cx, |editor, cx| {
             let not_an_archive = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
-            editor.start_import(vec![not_an_archive], ImportDestination::TopLevel, cx);
+            editor.start_import(
+                ImportSource::HtmlExport,
+                vec![not_an_archive],
+                ImportDestination::TopLevel,
+                cx,
+            );
             assert!(editor.import.is_none());
             assert!(editor.notice.is_some());
+        });
+    }
+
+    #[gpui::test]
+    fn a_folder_of_notes_is_imported(cx: &mut TestAppContext) {
+        let folder = std::env::temp_dir().join(format!("atelier-notes-{:?}", DocumentId::new()));
+        std::fs::create_dir_all(folder.join("Trips")).unwrap();
+        std::fs::write(folder.join("Trips/Kyoto.md"), "See [[Packing]]").unwrap();
+        std::fs::write(folder.join("Packing.md"), "- socks").unwrap();
+        let mut workspace = Workspace::new();
+        let notes = workspace.create_page("Notes");
+        let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        editor.update(cx, |editor, cx| {
+            editor.start_import(
+                ImportSource::MarkdownFolder,
+                vec![folder.clone()],
+                ImportDestination::Under(notes),
+                cx,
+            );
+            work_to_the_end(editor, cx);
+        });
+        std::fs::remove_dir_all(&folder).unwrap();
+        editor.read_with(cx, |editor, _| {
+            // "Packing" and the folder "Trips", under the page chosen.
+            assert_eq!(editor.workspace.info(notes).unwrap().children.len(), 2);
+            assert_eq!(editor.workspace.validate(), Ok(()));
         });
     }
 

@@ -16,6 +16,7 @@ use gpui::{
 };
 
 use super::Editor;
+use super::import_screen::ImportSource;
 use super::sidebar::sidebar_icon;
 use super::text_field::TextField;
 use crate::build_kind::BuildKind;
@@ -440,9 +441,25 @@ impl Editor {
             }))
     }
 
-    /// The "Import" section: a whole workspace exported from another app,
-    /// imported to the top level.
+    /// The "Import" section: a whole workspace of another app, imported to
+    /// the top level.
     fn render_import_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let button = |id: &'static str, label: &'static str, source: ImportSource| {
+            div()
+                .id(id)
+                .debug_selector(move || id.to_string())
+                .px(px(8.))
+                .py(px(4.))
+                .rounded(px(4.))
+                .bg(theme::palette(cx).hover)
+                .cursor(CursorStyle::PointingHand)
+                .hover(|style| style.bg(theme::palette(cx).stroke))
+                .child(label)
+                .on_click(cx.listener(move |editor, _, _, cx| {
+                    editor.close_settings(cx);
+                    editor.choose_import_files(source, ImportDestination::TopLevel, cx);
+                }))
+        };
         div()
             .mt(px(12.))
             .pt(px(12.))
@@ -457,26 +474,29 @@ impl Editor {
                     div()
                         .text_size(px(12.))
                         .text_color(theme::palette(cx).text_muted)
-                        .child("A workspace exported from Notion as HTML (.zip)"),
+                        .child(
+                            "A Notion workspace exported as HTML (.zip), \
+                             or an Obsidian vault (folder or .zip)",
+                        ),
                 ),
             )
             .when(!self.is_read_only(), |section| {
                 section.child(
                     div()
-                        .id("settings-import-workspace")
-                        .debug_selector(|| "settings-import-workspace".to_string())
-                        .px(px(8.))
-                        .py(px(4.))
-                        .rounded(px(4.))
-                        .bg(theme::palette(cx).hover)
-                        .cursor(CursorStyle::PointingHand)
-                        .hover(|style| style.bg(theme::palette(cx).stroke))
+                        .flex()
+                        .flex_col()
                         .flex_none()
-                        .child("Import a Notion workspace…")
-                        .on_click(cx.listener(|editor, _, _, cx| {
-                            editor.close_settings(cx);
-                            editor.choose_import_files(ImportDestination::TopLevel, cx);
-                        })),
+                        .gap(px(6.))
+                        .child(button(
+                            "settings-import-workspace",
+                            "Import a Notion workspace…",
+                            ImportSource::HtmlExport,
+                        ))
+                        .child(button(
+                            "settings-import-vault",
+                            "Import an Obsidian vault…",
+                            ImportSource::MarkdownFolder,
+                        )),
                 )
             })
     }
@@ -1127,6 +1147,7 @@ mod tests {
         cx.simulate_keystrokes("secondary-,");
         cx.simulate_input("notion");
         assert!(is_drawn("settings-import-workspace", cx), "Import");
+        assert!(is_drawn("settings-import-vault", cx), "Import of notes");
         assert!(!is_drawn("settings-shortcuts", cx));
     }
 }
