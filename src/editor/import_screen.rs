@@ -39,14 +39,17 @@ pub(super) enum ImportSource {
     MarkdownFolder,
     /// A workspace backup: its `.zip`, or the folder it was unpacked into.
     WorkspaceBackup,
+    /// A bundle of objects: its `.zip`, or the folder it was unpacked into.
+    ObjectBundle,
 }
 
 impl ImportSource {
     /// Every source, in the order of the import window's tabs.
-    pub(super) const ALL: [ImportSource; 3] = [
+    pub(super) const ALL: [ImportSource; 4] = [
         Self::HtmlExport,
         Self::MarkdownFolder,
         Self::WorkspaceBackup,
+        Self::ObjectBundle,
     ];
 
     /// Whether a folder can be picked, besides archives.
@@ -109,9 +112,9 @@ impl Editor {
         let mut export = match source {
             ImportSource::HtmlExport => ExportFiles::new(),
             // Archives among the files are attachments.
-            ImportSource::MarkdownFolder | ImportSource::WorkspaceBackup => {
-                ExportFiles::keeping_inner_archives()
-            }
+            ImportSource::MarkdownFolder
+            | ImportSource::WorkspaceBackup
+            | ImportSource::ObjectBundle => ExportFiles::keeping_inner_archives(),
         };
         for path in &paths {
             let added = if source.takes_a_folder() && path.is_dir() {
@@ -128,6 +131,7 @@ impl Editor {
             ImportSource::HtmlExport => ImportJob::new(export, destination),
             ImportSource::MarkdownFolder => ImportJob::markdown_folder(export, destination),
             ImportSource::WorkspaceBackup => ImportJob::workspace_backup(export, destination),
+            ImportSource::ObjectBundle => ImportJob::object_bundle(export, destination),
         };
         let job = match job {
             Ok(job) => job,
@@ -660,6 +664,32 @@ mod tests {
         editor.update(cx, |editor, cx| {
             editor.start_import(
                 ImportSource::WorkspaceBackup,
+                vec![folder.clone()],
+                ImportDestination::Under(notes),
+                cx,
+            );
+            work_to_the_end(editor, cx);
+        });
+        std::fs::remove_dir_all(&folder).unwrap();
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.workspace.info(notes).unwrap().children.len(), 1);
+            assert_eq!(editor.workspace.validate(), Ok(()));
+        });
+    }
+
+    #[gpui::test]
+    fn an_object_bundle_is_imported(cx: &mut TestAppContext) {
+        let folder = std::env::temp_dir().join(format!("atelier-bundle-{:?}", DocumentId::new()));
+        std::fs::create_dir_all(folder.join("objects")).unwrap();
+        std::fs::write(folder.join("index.json"), r#"{"formatVersion": "2.0"}"#).unwrap();
+        let object = r#"{"id": "a", "type": "Page", "properties": {"Name": "Trips"}}"#;
+        std::fs::write(folder.join("objects/a.json"), object).unwrap();
+        let mut workspace = Workspace::new();
+        let notes = workspace.create_page("Notes");
+        let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        editor.update(cx, |editor, cx| {
+            editor.start_import(
+                ImportSource::ObjectBundle,
                 vec![folder.clone()],
                 ImportDestination::Under(notes),
                 cx,

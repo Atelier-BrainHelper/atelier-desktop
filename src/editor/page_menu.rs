@@ -309,6 +309,23 @@ impl Editor {
             ("page-menu", 10),
             cx,
         );
+        let from_anytype = self.with_menu_hover(
+            menu::button(
+                "page-menu-import-anytype",
+                "icons/file-text.svg",
+                "Anytype Import",
+                Shortcut::None,
+                cx,
+            )
+            .debug_selector(|| "page-menu-import-anytype".to_string())
+            .on_click(cx.listener(move |editor, _, _, cx| {
+                editor.close_page_menu(cx);
+                let source = ImportSource::ObjectBundle;
+                editor.choose_import_files(source, ImportDestination::Under(page), cx);
+            })),
+            ("page-menu", 11),
+            cx,
+        );
         let export = self.with_menu_hover(export, ("page-menu", 6), cx);
         let copy = self.with_menu_hover(copy, ("page-menu", 0), cx);
         let new_tab = self.with_menu_hover(new_tab, ("page-menu", 9), cx);
@@ -347,7 +364,8 @@ impl Editor {
                     menu::group()
                         .child(from_notion)
                         .child(from_obsidian)
-                        .child(from_appflowy),
+                        .child(from_appflowy)
+                        .child(from_anytype),
                 ),
         };
         // Each page slides in on its own, whatever it replaces.
@@ -585,6 +603,7 @@ mod tests {
         assert!(is_drawn("page-menu-import-notion", cx));
         assert!(is_drawn("page-menu-import-obsidian", cx));
         assert!(is_drawn("page-menu-import-appflowy", cx));
+        assert!(is_drawn("page-menu-import-anytype", cx));
         assert!(!is_drawn("page-menu-copy", cx), "the first page gave way");
         editor.read_with(cx, |editor, _| {
             assert!(editor.has_page_menu_open_on(ideas));
