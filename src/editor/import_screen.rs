@@ -37,11 +37,22 @@ pub(super) enum ImportSource {
     HtmlExport,
     /// A folder of Markdown notes linked to each other, or a `.zip` of one.
     MarkdownFolder,
+    /// A workspace backup: its `.zip`, or the folder it was unpacked into.
+    WorkspaceBackup,
 }
 
 impl ImportSource {
     /// Every source, in the order of the import window's tabs.
-    pub(super) const ALL: [ImportSource; 2] = [Self::HtmlExport, Self::MarkdownFolder];
+    pub(super) const ALL: [ImportSource; 3] = [
+        Self::HtmlExport,
+        Self::MarkdownFolder,
+        Self::WorkspaceBackup,
+    ];
+
+    /// Whether a folder can be picked, besides archives.
+    fn takes_a_folder(self) -> bool {
+        self != Self::HtmlExport
+    }
 }
 
 /// An import running.
@@ -68,9 +79,9 @@ impl Editor {
         }
         let chosen_paths = cx.prompt_for_paths(PathPromptOptions {
             files: true,
-            // A folder of notes is picked as it is; an export is one or
-            // several archives.
-            directories: source == ImportSource::MarkdownFolder,
+            // A folder of notes or an unpacked backup is picked as it is;
+            // an export is one or several archives.
+            directories: source.takes_a_folder(),
             multiple: source == ImportSource::HtmlExport,
             prompt: Some("Import".into()),
         });
@@ -97,10 +108,13 @@ impl Editor {
     ) {
         let mut export = match source {
             ImportSource::HtmlExport => ExportFiles::new(),
-            ImportSource::MarkdownFolder => ExportFiles::keeping_inner_archives(),
+            // Archives among the files are attachments.
+            ImportSource::MarkdownFolder | ImportSource::WorkspaceBackup => {
+                ExportFiles::keeping_inner_archives()
+            }
         };
         for path in &paths {
-            let added = if source == ImportSource::MarkdownFolder && path.is_dir() {
+            let added = if source.takes_a_folder() && path.is_dir() {
                 export.add_folder(path)
             } else {
                 export.add_zip_file(path)
@@ -113,6 +127,7 @@ impl Editor {
         let job = match source {
             ImportSource::HtmlExport => ImportJob::new(export, destination),
             ImportSource::MarkdownFolder => ImportJob::markdown_folder(export, destination),
+            ImportSource::WorkspaceBackup => ImportJob::workspace_backup(export, destination),
         };
         let job = match job {
             Ok(job) => job,
@@ -628,6 +643,32 @@ mod tests {
         editor.read_with(cx, |editor, _| {
             // "Packing" and the folder "Trips", under the page chosen.
             assert_eq!(editor.workspace.info(notes).unwrap().children.len(), 2);
+            assert_eq!(editor.workspace.validate(), Ok(()));
+        });
+    }
+
+    #[gpui::test]
+    fn a_workspace_backup_is_imported(cx: &mut TestAppContext) {
+        let folder = std::env::temp_dir().join(format!("atelier-backup-{:?}", DocumentId::new()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let index = r#"{"workspace_id": "w", "views": {"a": {"name": "Trips",
+            "parent_id": "w", "collab_object_id": "a"}}}"#;
+        std::fs::write(folder.join("relation_map.json"), index).unwrap();
+        let mut workspace = Workspace::new();
+        let notes = workspace.create_page("Notes");
+        let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        editor.update(cx, |editor, cx| {
+            editor.start_import(
+                ImportSource::WorkspaceBackup,
+                vec![folder.clone()],
+                ImportDestination::Under(notes),
+                cx,
+            );
+            work_to_the_end(editor, cx);
+        });
+        std::fs::remove_dir_all(&folder).unwrap();
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.workspace.info(notes).unwrap().children.len(), 1);
             assert_eq!(editor.workspace.validate(), Ok(()));
         });
     }
