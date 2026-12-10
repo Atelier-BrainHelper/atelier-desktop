@@ -34,6 +34,7 @@ impl ImportSource {
         match self {
             Self::HtmlExport => "import-tab-notion",
             Self::MarkdownFolder => "import-tab-obsidian",
+            Self::WorkspaceBackup => "import-tab-appflowy",
         }
     }
 
@@ -42,6 +43,7 @@ impl ImportSource {
         match self {
             Self::HtmlExport => "Notion",
             Self::MarkdownFolder => "Obsidian",
+            Self::WorkspaceBackup => "AppFlowy",
         }
     }
 
@@ -55,6 +57,10 @@ impl ImportSource {
                 "Take your vault folder as it is, or compress it. Notes, links, files, \
                  boards and canvases are brought over."
             }
+            Self::WorkspaceBackup => {
+                "In AppFlowy, go to Settings, Manage data, then Backup, and take the .zip \
+                 you get."
+            }
         }
     }
 
@@ -63,6 +69,7 @@ impl ImportSource {
         match self {
             Self::HtmlExport => "Drop the exported .zip files here",
             Self::MarkdownFolder => "Drop your vault folder or its .zip here",
+            Self::WorkspaceBackup => "Drop the backup .zip here",
         }
     }
 }
