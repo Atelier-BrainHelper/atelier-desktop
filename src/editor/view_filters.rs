@@ -36,7 +36,7 @@ use super::cell_editing::options_of;
 use super::menu::{self, Shortcut};
 use super::table::{option_pill, property_icon_of};
 use super::text_field::TextField;
-use super::view_menu::{ViewMenu, ViewMenuPage};
+use super::view_menu::{PropertyReturn, ViewMenu, ViewMenuPage};
 use super::view_sorts::view_setting_chip;
 use crate::theme;
 
@@ -457,7 +457,6 @@ impl Editor {
             return;
         };
         let database_id = owner.database();
-        self.close_property_menu(cx);
         let Some(database) = self.workspace.database(database_id) else {
             return;
         };
@@ -465,7 +464,34 @@ impl Editor {
         let Some(property) = database.source().property(property_id).cloned() else {
             return;
         };
+        let from_view_menu = self
+            .property_menu
+            .as_ref()
+            .is_some_and(|menu| menu.opened_from_view_menu);
+        self.close_property_menu(cx);
         self.add_view_filter(owner, view_id, &property, cx);
+        if let Some(menu) = &mut self.view_menu {
+            menu.back_to_property = Some(PropertyReturn {
+                property: property_id,
+                opened_from_view_menu: from_view_menu,
+            });
+            let message = format!("Filter added on “{}”", property.name);
+            self.show_toast(message, None, cx);
+        }
+    }
+
+    /// Back from the filter the property menu added: to that menu.
+    fn back_to_property_menu(
+        &mut self,
+        owner: ViewsOwner,
+        back: PropertyReturn,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_view_menu(cx);
+        self.open_property_menu(owner, back.property, cx);
+        if let Some(menu) = &mut self.property_menu {
+            menu.opened_from_view_menu = back.opened_from_view_menu;
+        }
     }
 
     /// Replaces a filter's condition (keeping what it looked for when it
@@ -653,17 +679,24 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let hover_key = |line: usize| ("view-menu-filter-edit", line);
+        let property_return = menu.back_to_property;
+        let owner = menu.owner;
         let back = menu::button(
             "view-filter-back",
             "icons/chevron-left.svg",
-            "Filter",
+            if property_return.is_some() {
+                "Property"
+            } else {
+                "Filter"
+            },
             Shortcut::None,
             cx,
         )
         .debug_selector(|| "view-filter-back".to_string())
-        .on_click(
-            cx.listener(|editor, _, _, cx| editor.show_view_menu_page(ViewMenuPage::Filters, cx)),
-        );
+        .on_click(cx.listener(move |editor, _, _, cx| match property_return {
+            Some(back) => editor.back_to_property_menu(owner, back, cx),
+            None => editor.show_view_menu_page(ViewMenuPage::Filters, cx),
+        }));
         let mut sections = vec![
             div()
                 .w_full()
@@ -960,7 +993,7 @@ mod tests {
             filters(&editor, books, cx)[0].condition,
             FilterCondition::NumberGreaterThan(Some(7.5))
         );
-        assert!(is_drawn("view-filter-0", cx), "back on the Filter page");
+        assert!(is_drawn("filter-property", cx), "back on the property menu");
     }
 
     #[gpui::test]
@@ -1072,6 +1105,7 @@ mod tests {
                     PropertyValue::Date {
                         start: day,
                         end: None,
+                        reminder: None,
                     },
                 )
                 .unwrap();

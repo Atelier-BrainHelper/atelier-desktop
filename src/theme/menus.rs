@@ -25,6 +25,12 @@ pub const MENU_BUTTON_GAP: f32 = 1.;
 /// Space between a table's column header and its property menu, under it.
 pub const HEADER_MENU_GAP: f32 = 4.;
 /// Rounding of a menu's corners.
+/// The toast: how far its top is from the bottom of the window, its
+/// padding and the space before its button.
+pub const TOAST_FROM_BOTTOM: f32 = 72.;
+pub const TOAST_PADDING_X: f32 = 14.;
+pub const TOAST_PADDING_Y: f32 = 10.;
+pub const TOAST_GAP: f32 = 16.;
 pub const MENU_RADIUS: f32 = 12.;
 /// Height of a menu button.
 pub const MENU_BUTTON_HEIGHT: f32 = 32.;

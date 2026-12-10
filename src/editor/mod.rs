@@ -67,6 +67,7 @@
 //! - `cell_editing`: editing a database cell in place, and the keyboard
 //!   going to fields outside the page;
 //! - `property_menu`: the menu of a database property (its header);
+//! - `option_drag`: reordering a property's options by dragging;
 //! - `column_drag`: reordering a view's columns by dragging a header cell or
 //!   a property's line in the view menu;
 //! - `column_resize`: resizing a table's columns by their header's edge;
@@ -120,6 +121,7 @@ mod navigation_gestures;
 mod notice;
 mod notification_card;
 mod omnisearch;
+mod option_drag;
 mod page_cover;
 mod page_menu;
 mod page_palette;
@@ -147,6 +149,7 @@ pub(crate) mod test_support;
 mod text_field;
 mod text_menu;
 mod text_styles;
+mod toast;
 mod tooltip;
 mod trash;
 mod updates_settings;
@@ -171,8 +174,8 @@ use std::{
 
 use atelier_core::{
     AssetId, Block, BlockId, BlockKind, CalendarDate, Caret, CloseError, DocumentId, DocumentKind,
-    EditKind, Page, PageCaret, PageDeletion, TextMark, TextStyle, TimeOfDay, ViewId, ViewsOwner,
-    Workspace, blocks_from_markdown, decode_blocks, next_boundary, next_word_end,
+    EditKind, Page, PageCaret, PageDeletion, Property, TextMark, TextStyle, TimeOfDay, ViewId,
+    ViewsOwner, Workspace, blocks_from_markdown, decode_blocks, next_boundary, next_word_end,
     previous_boundary, previous_word_start,
 };
 use gpui::{
@@ -575,6 +578,10 @@ pub struct Editor {
     today: CalendarDate,
     /// The message of the notice bar (an error), if any.
     notice: Option<SharedString>,
+    /// What was just done, said for a few seconds.
+    toast: Option<toast::Toast>,
+    /// The property chosen with "Copy", for "Paste".
+    copied_property: Option<Property>,
     /// The notification card shown in the window's corner, if any.
     notification_card: Option<notification_card::NotificationCard>,
     /// Whether the trash panel (from the bottom of the sidebar) is open.
@@ -833,6 +840,8 @@ impl Editor {
             preferences_file: None,
             today: CalendarDate::today(),
             notice: None,
+            toast: None,
+            copied_property: None,
             notification_card: None,
             trash_panel_open: false,
             confirmation: None,
@@ -1708,6 +1717,7 @@ impl Editor {
             || self.cancel_card_drag(cx)
             || self.cancel_column_resize(cx)
             || self.cancel_column_drag(cx)
+            || self.cancel_option_drag(cx)
             || self.close_cover_picker(cx)
             || self.cancel_cover_reposition(cx)
             || self.leave_sidebar_keyboard(cx)
@@ -2115,6 +2125,7 @@ impl Editor {
         let current_caret = self.page_caret();
         if let Some(restored_caret) = self.workspace.undo(current_caret) {
             self.show_restored_caret(restored_caret, cx);
+            self.show_toast("Undone", None, cx);
         }
     }
 
@@ -2123,6 +2134,7 @@ impl Editor {
         let current_caret = self.page_caret();
         if let Some(restored_caret) = self.workspace.redo(current_caret) {
             self.show_restored_caret(restored_caret, cx);
+            self.show_toast("Redone", None, cx);
         }
     }
 
@@ -2216,8 +2228,9 @@ impl Editor {
     /// ancestors unfold in the sidebar.
     fn show_current_document(&mut self, cx: &mut Context<Self>) {
         self.pending_timing = Some(("page opened", Instant::now()));
-        // A new document leaves the message about the previous one.
+        // A new document leaves the messages about the previous one.
         self.notice = None;
+        self.toast = None;
         // Leaving a document saves it at once, rather than 1 second later.
         self.save_now();
         let document_id = self.history.current_document();
@@ -2585,6 +2598,12 @@ impl Editor {
             }
             return;
         }
+        if self.pane.option_drag.is_some() {
+            if button_is_held {
+                self.update_option_drag(event.position, cx);
+            }
+            return;
+        }
         if self.pane.column_drag.is_some() {
             if button_is_held {
                 self.update_column_drag(event.position, cx);
@@ -2640,6 +2659,7 @@ impl Editor {
         self.finish_card_drag(cx);
         self.finish_column_resize(cx);
         self.finish_column_drag(cx);
+        self.finish_option_drag(cx);
         self.finish_panel_resize(cx);
         self.finish_block_drag(cx);
         self.finish_marquee(cx);
@@ -4355,6 +4375,7 @@ impl Editor {
     fn forget_last_frame_bounds(&mut self) {
         self.pane.table_row_bounds.borrow_mut().clear();
         self.pane.column_drag_bounds.borrow_mut().clear();
+        self.pane.option_drag_bounds.borrow_mut().clear();
         self.pane.board_bounds.borrow_mut().clear();
         self.pane.cover_image_bounds.set(None);
         self.pane.cover_frame_bounds.set(None);
@@ -4828,6 +4849,7 @@ impl Render for Editor {
             .children(self.render_link_editor(cx))
             .children(self.render_equation_editor(cx))
             .children(self.render_date_editor(cx))
+            .children(self.render_toast(window.viewport_size(), cx))
             .children(self.render_icon_picker(cx))
             .children(self.render_cover_picker(cx))
             .children(self.render_document_drag_label(cx))

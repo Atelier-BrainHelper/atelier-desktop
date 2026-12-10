@@ -26,7 +26,8 @@
 //! `Workspace::documents_matching`.
 
 use atelier_core::{
-    BlockId, DocumentId, DocumentKind, EditKind, PagePlace, ViewId, ViewSource, ViewStart,
+    BlockId, BlockKind, DocumentId, DocumentKind, EditKind, PagePlace, ViewId, ViewSource,
+    ViewStart,
 };
 use gpui::{
     AnyElement, Context, CursorStyle, Div, MouseButton, Pixels, Point, SharedString, Window, div,
@@ -309,6 +310,33 @@ impl Editor {
         };
         choices.truncate(PALETTE_LENGTH);
         choices
+    }
+
+    /// The step before the open one: from the views of a database, back to
+    /// the list of databases. `None` on a first step.
+    fn previous_palette_step(&self) -> Option<PalettePurpose> {
+        match self.page_palette.as_ref()?.purpose {
+            PalettePurpose::View { block_index, .. } => {
+                Some(PalettePurpose::DataSource { block_index })
+            }
+            PalettePurpose::SourceView { page, block, .. } => {
+                let shown = self
+                    .workspace
+                    .page(page)?
+                    .blocks
+                    .iter()
+                    .find(|candidate| candidate.id == block)?;
+                let BlockKind::DatabaseView { database } = shown.kind else {
+                    return None;
+                };
+                Some(PalettePurpose::ChangeSource {
+                    page,
+                    block,
+                    database,
+                })
+            }
+            _ => None,
+        }
     }
 
     /// The database whose views the palette lists, when choosing a view.
@@ -629,6 +657,20 @@ impl Editor {
             .child(self.popover_layers(cx))
             .on_mouse_down_out(cx.listener(|editor, _, _, cx| {
                 editor.close_page_palette(cx);
+            }))
+            // A step reached from another one leads back to it.
+            .children(self.previous_palette_step().map(|previous| {
+                menu::button(
+                    "page-palette-back",
+                    "icons/chevron-left.svg",
+                    "Back",
+                    menu::Shortcut::None,
+                    cx,
+                )
+                .debug_selector(|| "page-palette-back".to_string())
+                .on_click(cx.listener(move |editor, _, _, cx| {
+                    editor.open_page_palette(previous, None, cx);
+                }))
             }))
             .children(title.map(|title| menu::title(title, cx)))
             .child(search)

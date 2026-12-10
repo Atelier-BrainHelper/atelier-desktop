@@ -11,10 +11,9 @@
 //!   option's colour), and a view block's view "Rows shown" (10, 25, 50
 //!   or 100 at a time) and "Show database name" (ticked: its name above
 //!   the tabs).
-//! - **Data source**: "Data Source" (a view block's only: it changes the
-//!   database the block shows, see `page_palette`), "Edit properties" (the
-//!   list of properties; one opens its property menu), then "Lock
-//!   database" / "Unlock database" (ADR 0052).
+//! - **Data source**: "Edit properties" (the list of properties; one
+//!   opens its property menu), then "Lock database" / "Unlock database"
+//!   (ADR 0052).
 //!
 //! The "+" right of the view tabs opens the same menu on another page,
 //! [`ViewMenuPage::NewView`]: a name field (blank, the view takes its
@@ -25,8 +24,9 @@
 //!
 //! At the bottom, "Delete view" removes the view, unless it is the
 //! database's last one. A right click on a view's tab opens a small menu
-//! with the same "Delete view" ([`ViewTabMenu`]); on a view block's tab it
-//! also has "Push to data source" (ADR 0023). A click on the icon left
+//! with "Rename" and the same "Delete view" ([`ViewTabMenu`]); on a view
+//! block's tab it also has "Push to data source" (ADR 0023) and "Change
+//! source", the database the block shows. A click on the icon left
 //! of the name opens the icon picker for the view.
 //!
 //! Every change goes through `Workspace::edit_database` and is one undo
@@ -67,10 +67,20 @@ pub(super) struct ViewMenu {
     /// On the page that adds a view, the layout Enter adds: Up and Down
     /// move it, the pointer moves it too.
     highlighted_layout: usize,
+    /// Set when the property menu's "Filter" opened this menu on its new
+    /// filter: "back" then returns to that property's menu.
+    pub(super) back_to_property: Option<PropertyReturn>,
+}
+
+/// A property menu to return to.
+#[derive(Clone, Copy)]
+pub(super) struct PropertyReturn {
+    pub(super) property: PropertyId,
+    /// Whether it was drawn under the view settings button.
+    pub(super) opened_from_view_menu: bool,
 }
 
 /// The menu of a right click on a view's tab.
-#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct ViewTabMenu {
     owner: ViewsOwner,
     view: ViewId,
@@ -195,6 +205,7 @@ impl Editor {
             page: ViewMenuPage::Main,
             filter_field: None,
             highlighted_layout: 0,
+            back_to_property: None,
         });
         cx.notify();
     }
@@ -220,6 +231,7 @@ impl Editor {
             page: ViewMenuPage::NewView,
             filter_field: None,
             highlighted_layout: 0,
+            back_to_property: None,
         });
         cx.notify();
     }
@@ -357,6 +369,24 @@ impl Editor {
         cx.notify();
     }
 
+    /// "Rename" in a tab's menu: shows that view and opens the view menu,
+    /// its name all selected.
+    fn rename_view_from_tab(&mut self, cx: &mut Context<Self>) {
+        let Some((owner, view_id)) = self
+            .view_tab_menu
+            .as_ref()
+            .map(|menu| (menu.owner, menu.view))
+        else {
+            return;
+        };
+        self.close_view_tab_menu(cx);
+        self.show_view(owner, view_id, cx);
+        self.toggle_view_menu(owner, cx);
+        if let Some(menu) = &mut self.view_menu {
+            menu.name = TextField::all_selected(menu.name.text().to_string());
+        }
+    }
+
     /// Closes the menu of a view's tab. Returns `false` when it wasn't
     /// open.
     pub(super) fn close_view_tab_menu(&mut self, cx: &mut Context<Self>) -> bool {
@@ -365,6 +395,25 @@ impl Editor {
         }
         cx.notify();
         true
+    }
+
+    /// Gives a view a typed name, as one undo step. A blank name or the
+    /// same one changes nothing.
+    fn rename_view(&mut self, owner: ViewsOwner, view_id: ViewId, typed_name: &str) {
+        let new_name = typed_name.trim().to_string();
+        let current_name = self
+            .owner_view(owner, view_id)
+            .map(|view| view.name.clone());
+        if new_name.is_empty() || current_name.as_deref() == Some(new_name.as_str()) {
+            return;
+        }
+        self.start_undo_step(EditKind::Other);
+        if let Err(error) = self
+            .workspace
+            .edit_views(owner, |views| views.rename_view(view_id, new_name))
+        {
+            self.show_notice(error.to_string());
+        }
     }
 
     /// Closes the view menu, saving its name if it changed (and isn't
@@ -379,20 +428,7 @@ impl Editor {
         if menu.page == ViewMenuPage::NewView {
             return;
         }
-        let new_name = menu.name.text().trim().to_string();
-        let current_name = self
-            .owner_view(menu.owner, menu.view)
-            .map(|view| view.name.clone());
-        if new_name.is_empty() || current_name.as_deref() == Some(new_name.as_str()) {
-            return;
-        }
-        self.start_undo_step(EditKind::Other);
-        if let Err(error) = self
-            .workspace
-            .edit_views(menu.owner, |views| views.rename_view(menu.view, new_name))
-        {
-            self.show_notice(error.to_string());
-        }
+        self.rename_view(menu.owner, menu.view, menu.name.text());
     }
 
     /// Shows another page of the view menu, saving the filter being typed
@@ -854,47 +890,6 @@ impl Editor {
                         .debug_selector(|| "delete-view-disabled".to_string())
                         .into_any_element()
                 };
-                // A view block can show another database; a database's
-                // own views always show it.
-                let data_source = match owner {
-                    ViewsOwner::Block {
-                        page,
-                        block,
-                        database,
-                    } => {
-                        let button = menu::button(
-                            "view-data-source",
-                            "icons/database.svg",
-                            "Data Source",
-                            Shortcut::Submenu,
-                            cx,
-                        )
-                        .debug_selector(|| "view-data-source".to_string())
-                        .on_click(cx.listener(
-                            move |editor, _, window, cx| {
-                                editor.close_view_menu(cx);
-                                editor.open_page_palette(
-                                    PalettePurpose::ChangeSource {
-                                        page,
-                                        block,
-                                        database,
-                                    },
-                                    Some(window.mouse_position()),
-                                    cx,
-                                );
-                            },
-                        ));
-                        self.with_menu_hover(button, hover_key(7), cx)
-                            .into_any_element()
-                    }
-                    ViewsOwner::Database(_) => menu::disabled_button(
-                        "icons/database.svg",
-                        "Data Source",
-                        Shortcut::Submenu,
-                        cx,
-                    )
-                    .into_any_element(),
-                };
                 panel
                     .when(!is_locked, |panel| {
                         panel.child(menu::name_header(icon_square, name_field))
@@ -927,7 +922,7 @@ impl Editor {
                             )
                             .child(menu::separator(cx))
                             .child(menu::title("Data source", cx))
-                            .child(menu::group().child(data_source).child(self.with_menu_hover(
+                            .child(menu::group().child(self.with_menu_hover(
                                 edit_properties,
                                 hover_key(2),
                                 cx,
@@ -1291,12 +1286,31 @@ impl Editor {
     /// to data source" and "Change source"; then "Delete view", faded for
     /// the last view.
     pub(super) fn render_view_tab_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let ViewTabMenu {
-            owner,
-            view: view_id,
-            position,
-        } = self.view_tab_menu?;
+        let menu = self.view_tab_menu.as_ref()?;
+        let (owner, view_id, position) = (menu.owner, menu.view, menu.position);
         self.owner_view(owner, view_id)?;
+        let panel = menu::panel("view-tab-menu", cx)
+            .debug_selector(|| "view-tab-menu".to_string())
+            .child(self.popover_layers(cx))
+            .on_mouse_down_out(cx.listener(|editor, _, _, cx| {
+                editor.close_view_tab_menu(cx);
+            }));
+        let wrap = |panel: gpui::Stateful<gpui::Div>| {
+            Some(
+                menu::at_position(position, menu::fade_in("view-tab-menu-fade", panel))
+                    .into_any_element(),
+            )
+        };
+        let rename = menu::button(
+            "view-tab-rename",
+            "icons/pencil-line.svg",
+            "Rename",
+            Shortcut::None,
+            cx,
+        )
+        .debug_selector(|| "view-tab-rename".to_string())
+        .on_click(cx.listener(|editor, _, _, cx| editor.rename_view_from_tab(cx)));
+        let rename = self.with_menu_hover(rename, ("view-tab-menu", 3), cx);
         let delete_view = if self.workspace.views(owner)?.len() > 1 {
             let button = menu::destructive_button(
                 "view-tab-delete",
@@ -1365,21 +1379,17 @@ impl Editor {
             }
             ViewsOwner::Database(_) => None,
         };
-        let panel = menu::panel("view-tab-menu", cx)
-            .debug_selector(|| "view-tab-menu".to_string())
-            .child(self.popover_layers(cx))
-            .on_mouse_down_out(cx.listener(|editor, _, _, cx| {
-                editor.close_view_tab_menu(cx);
-            }))
-            .child(menu::title("View", cx))
-            .when(push_view.is_some() || change_source.is_some(), |panel| {
-                panel.child(menu::group().children(push_view).children(change_source))
-            })
-            .children(push_view_separator(owner, cx))
-            .child(menu::group().child(delete_view));
-        Some(
-            menu::at_position(position, menu::fade_in("view-tab-menu-fade", panel))
-                .into_any_element(),
+        wrap(
+            panel
+                .child(menu::title("View", cx))
+                .child(
+                    menu::group()
+                        .child(rename)
+                        .children(push_view)
+                        .children(change_source),
+                )
+                .child(menu::separator(cx))
+                .child(menu::group().child(delete_view)),
         )
     }
 
@@ -1418,12 +1428,6 @@ impl Editor {
             .child(self.with_menu_hover(line, ("view-menu", 99), cx))
             .into_any_element()
     }
-}
-
-/// The line between "Push to data source" and "Delete view", for a view
-/// block's tab only.
-fn push_view_separator(owner: ViewsOwner, cx: &gpui::App) -> Option<gpui::Div> {
-    matches!(owner, ViewsOwner::Block { .. }).then(|| menu::separator(cx))
 }
 
 /// A view setting the menu turns on or off with a click.
@@ -1511,6 +1515,30 @@ mod tests {
     }
 
     #[gpui::test]
+    fn rename_in_a_tab_menu_opens_the_view_menu_on_the_name(cx: &mut TestAppContext) {
+        let (workspace, books, _) = books();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        let first_name = |editor: &gpui::Entity<Editor>, cx: &mut VisualTestContext| {
+            editor.read_with(cx, |editor, _| {
+                editor.workspace.database(books).unwrap().views()[0]
+                    .name
+                    .clone()
+            })
+        };
+        let old_name = first_name(&editor, cx);
+        right_click("view-tab-0", cx);
+        click("view-tab-rename", cx);
+        assert!(!is_drawn("view-tab-menu", cx));
+        assert!(is_drawn("view-layout-type", cx), "the view menu is open");
+        cx.simulate_input("Reading list");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(first_name(&editor, cx), "Reading list");
+        cx.simulate_keystrokes("secondary-z");
+        assert_eq!(first_name(&editor, cx), old_name);
+        assert!(is_drawn("toast", cx), "the undo is said");
+    }
+
+    #[gpui::test]
     fn property_visibility_hides_and_shows_a_column(cx: &mut TestAppContext) {
         let (workspace, books, author) = books();
         let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
@@ -1530,9 +1558,119 @@ mod tests {
         click("header-cell-1", cx);
         click("hide-property", cx);
         assert!(!first_view_shows(&editor, books, author, cx));
-        assert!(!is_drawn("property-menu", cx), "the menu closes");
+        assert!(is_drawn("property-menu", cx), "the menu stays open");
+        click("hide-property", cx);
+        assert!(first_view_shows(&editor, books, author, cx), "\"Show\"");
+        click("hide-property", cx);
         cx.simulate_keystrokes("secondary-z");
         assert!(first_view_shows(&editor, books, author, cx));
+    }
+
+    #[gpui::test]
+    fn duplicating_keeps_the_menu_open_and_the_toast_opens_the_copy(cx: &mut TestAppContext) {
+        let (workspace, books, _) = books();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        let names = |editor: &gpui::Entity<Editor>, cx: &mut VisualTestContext| {
+            editor.read_with(cx, |editor, _| {
+                editor
+                    .workspace
+                    .database(books)
+                    .unwrap()
+                    .source()
+                    .properties()
+                    .iter()
+                    .map(|property| property.name.clone())
+                    .collect::<Vec<_>>()
+            })
+        };
+        click("header-cell-1", cx);
+        click("duplicate-property", cx);
+        assert!(is_drawn("duplicate-property", cx), "the menu stays open");
+        let names_after = names(&editor, cx);
+        assert_eq!(names_after[2], format!("{} 1", names_after[1]));
+        click("toast-action", cx);
+        let edited = editor.read_with(cx, |editor, _| {
+            let (owner, property) = editor.menu_target().expect("a property menu is open");
+            editor
+                .workspace
+                .database(owner.database())
+                .and_then(|database| database.source().property(property))
+                .map(|property| property.name.clone())
+        });
+        assert_eq!(edited.as_ref(), Some(&names_after[2]));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(6));
+        cx.run_until_parked();
+        assert!(!is_drawn("toast", cx), "a toast leaves by itself");
+    }
+
+    #[gpui::test]
+    fn a_copied_property_is_pasted_after_the_menu_s_one(cx: &mut TestAppContext) {
+        let (workspace, books, _) = books();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        let names = |editor: &gpui::Entity<Editor>, cx: &mut VisualTestContext| {
+            editor.read_with(cx, |editor, _| {
+                editor
+                    .workspace
+                    .database(books)
+                    .unwrap()
+                    .source()
+                    .properties()
+                    .iter()
+                    .map(|property| property.name.clone())
+                    .collect::<Vec<_>>()
+            })
+        };
+        let before = names(&editor, cx);
+        click("header-cell-1", cx);
+        assert!(!is_drawn("paste-property", cx), "nothing is copied");
+        click("copy-property", cx);
+        assert!(!is_drawn("toast-action", cx), "only a duplicate has it");
+        click("paste-property", cx);
+        assert!(is_drawn("paste-property", cx), "the menu stays open");
+        assert_eq!(names(&editor, cx)[2], format!("{} 1", before[1]));
+        cx.simulate_keystrokes("secondary-z");
+        assert_eq!(names(&editor, cx), before);
+    }
+
+    #[gpui::test]
+    fn deleting_from_a_header_opens_no_other_menu(cx: &mut TestAppContext) {
+        let (workspace, books, _) = books();
+        let (_, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        click("header-cell-1", cx);
+        click("delete-property", cx);
+        assert!(!is_drawn("property-menu", cx));
+        assert!(!is_drawn("view-menu", cx));
+    }
+
+    #[gpui::test]
+    fn the_new_property_menu_pastes_the_copied_property_last(cx: &mut TestAppContext) {
+        let (workspace, books, _) = books();
+        let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
+        let names = |editor: &gpui::Entity<Editor>, cx: &mut VisualTestContext| {
+            editor.read_with(cx, |editor, _| {
+                editor
+                    .workspace
+                    .database(books)
+                    .unwrap()
+                    .source()
+                    .properties()
+                    .iter()
+                    .map(|property| property.name.clone())
+                    .collect::<Vec<_>>()
+            })
+        };
+        let before = names(&editor, cx);
+        click("add-property", cx);
+        assert!(!is_drawn("paste-new-property", cx), "nothing is copied");
+        cx.simulate_keystrokes("escape");
+        click("header-cell-1", cx);
+        click("copy-property", cx);
+        cx.simulate_keystrokes("escape");
+        click("add-property", cx);
+        click("paste-new-property", cx);
+        assert_eq!(names(&editor, cx).last(), Some(&format!("{} 1", before[1])));
+        assert!(is_drawn("copy-property", cx), "its menu is open");
     }
 
     #[gpui::test]
@@ -1589,6 +1727,11 @@ mod tests {
             assert_eq!(menu.property, Some(author));
             assert!(menu.opened_from_view_menu);
         });
+        click("property-menu-back", cx);
+        assert!(!is_drawn("property-menu", cx));
+        assert!(is_drawn("view-edit-property-1", cx), "back to the list");
+        click("view-menu-back", cx);
+        assert!(is_drawn("view-layout-type", cx), "then to the first page");
     }
 
     #[gpui::test]

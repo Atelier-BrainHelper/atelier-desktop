@@ -122,13 +122,6 @@ pub(super) fn property_icon_path(kind: &PropertyType) -> &'static str {
     }
 }
 
-/// A property type's icon, in the muted color of the header.
-pub(super) fn property_icon(kind: &PropertyType, cx: &gpui::App) -> AnyElement {
-    ui_icon(property_icon_path(kind), PROPERTY_ICON_SIZE)
-        .text_color(theme::palette(cx).text_muted)
-        .into_any_element()
-}
-
 /// A property's icon: the one chosen for it, or else its type's icon.
 pub(super) fn property_icon_of(property: &Property, size: f32, cx: &gpui::App) -> AnyElement {
     match property.icon.as_ref().and_then(chosen_icon) {
@@ -199,6 +192,21 @@ pub(super) fn default_column_width(kind: &PropertyType) -> Pixels {
         PropertyType::Checkbox => px(100.),
         PropertyType::Number { .. } => px(140.),
         _ => px(200.),
+    }
+}
+
+impl Editor {
+    /// The colour of a date value with a reminder: accent while it is to
+    /// come, red once it has rung. `None` without a reminder.
+    fn reminder_color(&self, value: &PropertyValue, cx: &gpui::App) -> Option<gpui::Hsla> {
+        let default_time = self.workspace.settings().default_reminder_time;
+        let rings_at = value.date()?.rings_at(default_time)?;
+        let palette = theme::palette(cx);
+        Some(if rings_at <= CalendarDate::now() {
+            palette.danger
+        } else {
+            palette.accent
+        })
     }
 }
 
@@ -978,7 +986,9 @@ impl Editor {
         // A locked database's values can't be changed from its views.
         let frozen = owner.is_some_and(|owner| self.is_database_locked(owner.database()));
         let is_edited = self.is_editing(row_id, property_id);
-        if is_edited && (property.is_edited_as_text() || property.kind == PropertyType::Title) {
+        let is_typed = property.kind == PropertyType::Title
+            || (property.is_edited_as_text() && property.kind != PropertyType::Date);
+        if is_edited && is_typed {
             return self.render_cell_text_field(cell, cx);
         }
         let cell = cell
@@ -1081,6 +1091,10 @@ impl Editor {
             ),
             (_, Some(date @ PropertyValue::Date { .. })) => cell.child(
                 div()
+                    // A date with a reminder stands out, red once rung.
+                    .when_some(self.reminder_color(date, cx), |label, color| {
+                        label.text_color(color)
+                    })
                     .min_w_0()
                     .overflow_hidden()
                     .whitespace_nowrap()
@@ -1110,7 +1124,7 @@ impl Editor {
                     deferred(
                         anchored()
                             .snap_to_window_with_margin(px(8.))
-                            .child(self.render_options_menu(cx)),
+                            .child(self.render_cell_popover(cx)),
                     )
                     .with_priority(1),
                 ),
@@ -1721,5 +1735,61 @@ mod tests {
             assert_eq!(editor.workspace.info(rows[1]).unwrap().title, "Foundation");
             assert!(editor.cell_editor.is_none());
         });
+    }
+}
+
+#[cfg(test)]
+mod date_cell_tests {
+    use atelier_core::{
+        Caret, DocumentId, PropertyId, PropertyType, Reminder, TextDate, Workspace,
+    };
+    use gpui::TestAppContext;
+
+    use crate::editor::test_support::{click, is_drawn, open_editor_on};
+
+    fn tasks() -> (Workspace, DocumentId, PropertyId, DocumentId) {
+        let mut workspace = Workspace::new();
+        let tasks = workspace.create_database("Tasks");
+        let due = workspace
+            .add_property(tasks, "Due", PropertyType::Date)
+            .unwrap();
+        let row = workspace.add_database_row(tasks, "Pack").unwrap();
+        (workspace, tasks, due, row)
+    }
+
+    #[gpui::test]
+    fn a_date_cell_opens_the_date_panel_and_enter_writes_the_day(cx: &mut TestAppContext) {
+        let (workspace, tasks, due, row) = tasks();
+        let (editor, cx) = open_editor_on(cx, workspace, tasks, Caret::new(0, 0));
+        let date_of = |editor: &gpui::Entity<crate::editor::Editor>,
+                       cx: &mut gpui::VisualTestContext| {
+            editor.read_with(cx, |editor, _| {
+                editor.shown_value(row, due).and_then(|value| value.date())
+            })
+        };
+        click("cell-1", cx);
+        assert!(is_drawn("date-editor", cx));
+        assert_eq!(date_of(&editor, cx), None, "opening writes nothing");
+        cx.simulate_input("dec 25");
+        cx.simulate_keystrokes("enter");
+        assert!(!is_drawn("date-editor", cx));
+        let written = date_of(&editor, cx).unwrap();
+        assert_eq!((written.start.month(), written.start.day()), (12, 25));
+
+        click("cell-1", cx);
+        click("date-remind", cx);
+        click("date-reminder-1", cx);
+        assert_eq!(
+            date_of(&editor, cx).and_then(|date: TextDate| date.reminder),
+            Some(Reminder::AtTime)
+        );
+        assert!(is_drawn("date-editor", cx), "the panel stays open");
+
+        click("date-clear", cx);
+        assert!(
+            !is_drawn("date-editor", cx),
+            "Clear doesn't reopen the cell"
+        );
+        assert_eq!(date_of(&editor, cx), None);
     }
 }
