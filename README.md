@@ -79,6 +79,15 @@ Because `atelier-core` isn't public yet, this repository can't be built on
 its own for now. [DEVELOPING.md](DEVELOPING.md) explains how the app is
 built, run and tested.
 
+**Made by a human, with Claude's help.** Atelier is developed with the help
+of Claude, Anthropic's AI, on the technical side (the Rust code): to get the
+most out of the technology and keep development moving. The concept and the
+design stay human-made as far as possible. I'm Alexandre, I design the
+project and its architecture, and I'm always glad to talk about the app: its
+direction, its problems and what comes next. Open an
+[issue](https://github.com/atelier-workspace/atelier-desktop/issues) to
+start.
+
 ## Licence
 
 [GNU Affero General Public License v3.0 or later](https://www.gnu.org/licenses/agpl-3.0.html).
