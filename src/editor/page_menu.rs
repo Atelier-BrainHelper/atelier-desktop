@@ -21,6 +21,7 @@ use atelier_core::{Caret, DocumentId, DocumentKind, ImportDestination};
 use gpui::{AnyElement, Context, Pixels, Point, prelude::*};
 
 use super::Editor;
+use super::import_screen::ImportSource;
 use super::menu::{self, Shortcut};
 use super::page_palette::PalettePurpose;
 
@@ -168,6 +169,19 @@ impl Editor {
             editor.close_page_menu(cx);
             editor.copy_page_after(page, page, cx);
         }));
+        let new_tab = menu::button(
+            "page-menu-new-tab",
+            "icons/plus.svg",
+            "Open in new tab",
+            Shortcut::None,
+            cx,
+        )
+        .debug_selector(|| "page-menu-new-tab".to_string())
+        .on_click(cx.listener(move |editor, _, window, cx| {
+            window.focus(&editor.focus_handle, cx);
+            editor.close_page_menu(cx);
+            editor.open_in_new_tab(page, cx);
+        }));
         let rename = menu::button(
             "page-menu-rename",
             "icons/pencil-line.svg",
@@ -255,13 +269,32 @@ impl Editor {
             .debug_selector(|| "page-menu-import-notion".to_string())
             .on_click(cx.listener(move |editor, _, _, cx| {
                 editor.close_page_menu(cx);
-                editor.choose_import_files(ImportDestination::Under(page), cx);
+                let source = ImportSource::HtmlExport;
+                editor.choose_import_files(source, ImportDestination::Under(page), cx);
             })),
             ("page-menu", 8),
             cx,
         );
+        let from_obsidian = self.with_menu_hover(
+            menu::button(
+                "page-menu-import-obsidian",
+                "icons/file-text.svg",
+                "Obsidian Import",
+                Shortcut::None,
+                cx,
+            )
+            .debug_selector(|| "page-menu-import-obsidian".to_string())
+            .on_click(cx.listener(move |editor, _, _, cx| {
+                editor.close_page_menu(cx);
+                let source = ImportSource::MarkdownFolder;
+                editor.choose_import_files(source, ImportDestination::Under(page), cx);
+            })),
+            ("page-menu", 9),
+            cx,
+        );
         let export = self.with_menu_hover(export, ("page-menu", 6), cx);
         let copy = self.with_menu_hover(copy, ("page-menu", 0), cx);
+        let new_tab = self.with_menu_hover(new_tab, ("page-menu", 9), cx);
         let import_here = self.with_menu_hover(import_here, ("page-menu", 5), cx);
         let duplicate = self.with_menu_hover(duplicate, ("page-menu", 1), cx);
         let rename = self.with_menu_hover(rename, ("page-menu", 2), cx);
@@ -274,6 +307,7 @@ impl Editor {
                 .child(menu::title(title, cx))
                 .child(
                     menu::group()
+                        .child(new_tab)
                         .child(copy)
                         .when(!read_only, |group| {
                             group
@@ -292,7 +326,7 @@ impl Editor {
             PageMenuPage::Import => menu::sections()
                 .child(menu::group().child(back_line))
                 .child(menu::separator(cx))
-                .child(menu::group().child(from_notion)),
+                .child(menu::group().child(from_notion).child(from_obsidian)),
         };
         // Each page slides in on its own, whatever it replaces.
         let content = match slide {
@@ -527,6 +561,7 @@ mod tests {
         click("page-menu-import", cx);
         assert!(is_drawn("page-menu", cx), "still the same menu");
         assert!(is_drawn("page-menu-import-notion", cx));
+        assert!(is_drawn("page-menu-import-obsidian", cx));
         assert!(!is_drawn("page-menu-copy", cx), "the first page gave way");
         editor.read_with(cx, |editor, _| {
             assert!(editor.has_page_menu_open_on(ideas));

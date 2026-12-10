@@ -53,7 +53,7 @@ jobs:
       - name: Clone the core
         uses: actions/checkout@v4
         with:
-          repository: Atelier-BrainHelper/atelier-core
+          repository: atelier-workspace/atelier-core
           ssh-key: ${{ secrets.CORE_DEPLOY_KEY }}
           # The core branch matching the desktop one: `main` for `main`,
           # `proto` for everything else (proto and pull requests).

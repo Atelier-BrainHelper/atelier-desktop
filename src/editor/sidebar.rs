@@ -340,7 +340,6 @@ impl Editor {
                                 div()
                                     .flex()
                                     .flex_col()
-                                    .pt(px(theme::SIDEBAR_HEADING_TOP_SHIFT))
                                     .gap(px(theme::SIDEBAR_HEADING_TO_ROWS_GAP))
                                     .child(self.render_private_heading(cx))
                                     .child(div().flex().flex_col().children(rows)),
@@ -616,7 +615,8 @@ impl Editor {
                 && !(info.children.is_empty() && info.view_blocks.is_empty())
         });
         let is_expanded = self.expanded_in_sidebar.contains(&page_id);
-        let is_open_page = page_id == self.history.current_document();
+        let is_open_page = !self.on_new_tab && page_id == self.history.current_document();
+        let is_selected = self.sidebar_selection.contains(&page_id);
         let title = displayed_title(info.map_or("", |info| info.title.as_str())).to_string();
 
         // On a page with sub-pages, the arrow takes the icon's place while
@@ -718,7 +718,7 @@ impl Editor {
                     .hover(page_id, *is_hovered, Instant::now());
                 cx.notify();
             }))
-            .when(is_open_page, |row_element| {
+            .when(is_selected || is_open_page, |row_element| {
                 row_element.bg(theme::palette(cx).selected_row)
             })
             .when(drop_mark == Some(RowDropMark::Inside), |row_element| {
@@ -774,7 +774,12 @@ impl Editor {
                     return;
                 }
                 window.focus(&editor.focus_handle, cx);
-                editor.open_document(page_id, cx);
+                let in_new_tab = window.modifiers().secondary(cx);
+                if window.modifiers().shift {
+                    return editor.select_sidebar_range(page_id, cx);
+                }
+                editor.sidebar_selection.clear();
+                editor.follow_link(page_id, in_new_tab, cx);
                 editor.activate_sidebar_row(page_id, cx);
             }));
 
@@ -949,7 +954,8 @@ impl Editor {
                     .child(title)
                     .on_click(cx.listener(move |editor, _, window, cx| {
                         window.focus(&editor.focus_handle, cx);
-                        editor.open_document(page_id, cx);
+                        let in_new_tab = window.modifiers().secondary(cx);
+                        editor.follow_link(page_id, in_new_tab, cx);
                     }))
                     .into_any_element(),
             );
@@ -983,11 +989,18 @@ impl Editor {
                     // left are at the start of this bar (a floating sidebar
                     // covers them with its own).
                     top_bar
-                        .children(window_frame::window_buttons(
-                            window_frame::TitleBarEnd::Left,
-                            window,
-                            cx,
-                        ))
+                        // The tab bar, when it is out, holds them.
+                        .children(
+                            (!self.tab_bar_is_wanted())
+                                .then(|| {
+                                    window_frame::window_buttons(
+                                        window_frame::TitleBarEnd::Left,
+                                        window,
+                                        cx,
+                                    )
+                                })
+                                .flatten(),
+                        )
                         .child(self.render_history_button(
                             "go-back",
                             "←",
@@ -1024,11 +1037,13 @@ impl Editor {
             )
             .child(div().flex_1().h_full())
             .children(self.render_lock_button(cx))
-            .children(window_frame::window_buttons(
-                window_frame::TitleBarEnd::Right,
-                window,
-                cx,
-            ))
+            .children(
+                (!self.tab_bar_is_wanted())
+                    .then(|| {
+                        window_frame::window_buttons(window_frame::TitleBarEnd::Right, window, cx)
+                    })
+                    .flatten(),
+            )
     }
 
     /// A back or forward arrow, greyed out when there is nowhere to go.

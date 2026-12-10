@@ -26,7 +26,8 @@
 //! `Workspace::documents_matching`.
 
 use atelier_core::{
-    BlockId, DocumentId, DocumentKind, EditKind, PagePlace, ViewId, ViewSource, ViewStart,
+    BlockId, BlockKind, DocumentId, DocumentKind, EditKind, PagePlace, ViewId, ViewSource,
+    ViewStart,
 };
 use gpui::{
     AnyElement, Context, CursorStyle, Div, MouseButton, Pixels, Point, SharedString, Window, div,
@@ -311,6 +312,33 @@ impl Editor {
         choices
     }
 
+    /// The step before the open one: from the views of a database, back to
+    /// the list of databases. `None` on a first step.
+    fn previous_palette_step(&self) -> Option<PalettePurpose> {
+        match self.page_palette.as_ref()?.purpose {
+            PalettePurpose::View { block_index, .. } => {
+                Some(PalettePurpose::DataSource { block_index })
+            }
+            PalettePurpose::SourceView { page, block, .. } => {
+                let shown = self
+                    .workspace
+                    .page(page)?
+                    .blocks
+                    .iter()
+                    .find(|candidate| candidate.id == block)?;
+                let BlockKind::DatabaseView { database } = shown.kind else {
+                    return None;
+                };
+                Some(PalettePurpose::ChangeSource {
+                    page,
+                    block,
+                    database,
+                })
+            }
+            _ => None,
+        }
+    }
+
     /// The database whose views the palette lists, when choosing a view.
     fn palette_database(&self) -> Option<DocumentId> {
         match self.page_palette.as_ref()?.purpose {
@@ -391,6 +419,7 @@ impl Editor {
                 .map(|_| palette.search_field.text().to_string()),
             _ => None,
         };
+        let in_new_tab = window.modifiers().secondary(cx);
         self.close_page_palette(cx);
         match (purpose, choice) {
             (PalettePurpose::Search, PaletteChoice::Command(index)) => {
@@ -399,7 +428,7 @@ impl Editor {
                 window.dispatch_action((COMMANDS[index].action)(), cx);
             }
             (PalettePurpose::Search, PaletteChoice::Page(page)) => {
-                self.open_document(page, cx);
+                self.follow_link(page, in_new_tab, cx);
                 if let Some(query) = content_query {
                     self.go_to_search_match(page, &query, cx);
                 }
@@ -629,6 +658,20 @@ impl Editor {
             .child(self.popover_layers(cx))
             .on_mouse_down_out(cx.listener(|editor, _, _, cx| {
                 editor.close_page_palette(cx);
+            }))
+            // A step reached from another one leads back to it.
+            .children(self.previous_palette_step().map(|previous| {
+                menu::button(
+                    "page-palette-back",
+                    "icons/chevron-left.svg",
+                    "Back",
+                    menu::Shortcut::None,
+                    cx,
+                )
+                .debug_selector(|| "page-palette-back".to_string())
+                .on_click(cx.listener(move |editor, _, _, cx| {
+                    editor.open_page_palette(previous, None, cx);
+                }))
             }))
             .children(title.map(|title| menu::title(title, cx)))
             .child(search)

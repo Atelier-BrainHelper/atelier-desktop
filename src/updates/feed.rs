@@ -9,7 +9,7 @@
 //!   "format": 11,
 //!   "downloads": {
 //!     "macos-aarch64": {
-//!       "path": "/Atelier-BrainHelper/atelier-desktop/releases/download/v0.2.0/Atelier-0.2.0-macos-aarch64.zip",
+//!       "path": "/atelier-workspace/atelier-desktop/releases/download/v0.2.0/Atelier-0.2.0-macos-aarch64.zip",
 //!       "size": 31457280,
 //!       "signature": "untrusted comment: …\n…\ntrusted comment: atelier 0.2.0 macos-aarch64\n…\n"
 //!     }
@@ -36,7 +36,7 @@ use crate::last_version::compare_versions;
 /// named `update-feeds`, rewritten by the release workflow at each
 /// release. Every installed app reads this address: it never changes.
 pub const OFFICIAL_FEEDS_ADDRESS: &str =
-    "https://github.com/Atelier-BrainHelper/atelier-desktop/releases/download/update-feeds/";
+    "https://github.com/atelier-workspace/atelier-desktop/releases/download/update-feeds/";
 
 /// The most bytes a feed may have: it is a few kilobytes.
 pub const FEED_SIZE_LIMIT: u64 = 64 * 1024;

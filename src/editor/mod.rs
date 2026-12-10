@@ -67,6 +67,7 @@
 //! - `cell_editing`: editing a database cell in place, and the keyboard
 //!   going to fields outside the page;
 //! - `property_menu`: the menu of a database property (its header);
+//! - `option_drag`: reordering a property's options by dragging;
 //! - `column_drag`: reordering a view's columns by dragging a header cell or
 //!   a property's line in the view menu;
 //! - `column_resize`: resizing a table's columns by their header's edge;
@@ -108,6 +109,7 @@ mod gallery;
 mod hover_trail;
 mod icon_picker;
 mod image_blocks;
+mod import_dialog;
 mod import_screen;
 mod inline_database;
 mod inline_objects;
@@ -117,9 +119,11 @@ mod mentions;
 mod menu;
 mod motion;
 mod navigation_gestures;
+mod new_tab_page;
 mod notice;
 mod notification_card;
 mod omnisearch;
+mod option_drag;
 mod page_cover;
 mod page_menu;
 mod page_palette;
@@ -141,12 +145,14 @@ mod sidebar_drag;
 mod sidebar_folds;
 mod sidebar_keyboard;
 mod sidebar_motion;
+mod tab_bar;
 mod table;
 #[cfg(test)]
 pub(crate) mod test_support;
 mod text_field;
 mod text_menu;
 mod text_styles;
+mod toast;
 mod tooltip;
 mod trash;
 mod updates_settings;
@@ -171,15 +177,15 @@ use std::{
 
 use atelier_core::{
     AssetId, Block, BlockId, BlockKind, CalendarDate, Caret, CloseError, DocumentId, DocumentKind,
-    EditKind, Page, PageCaret, PageDeletion, TextMark, TextStyle, TimeOfDay, ViewId, ViewsOwner,
-    Workspace, blocks_from_markdown, decode_blocks, next_boundary, next_word_end,
-    previous_boundary, previous_word_start,
+    EditKind, ImportDestination, Page, PageCaret, PageDeletion, Property, TextMark, TextStyle,
+    TimeOfDay, ViewId, ViewsOwner, Workspace, blocks_from_markdown, decode_blocks, next_boundary,
+    next_word_end, previous_boundary, previous_word_start,
 };
 use gpui::{
     Action, AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler,
-    EntityInputHandler, FocusHandle, Focusable, Font, FontStyle, FontWeight, Hsla,
-    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    NavigationDirection, Pixels, Point, ScrollEvent, ScrollHandle, SharedString,
+    EntityInputHandler, FocusHandle, Focusable, Font, FontStyle, FontWeight, Hitbox,
+    HitboxBehavior, Hsla, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, NavigationDirection, Pixels, Point, ScrollEvent, ScrollHandle, SharedString,
     StrikethroughStyle, StyledText, Task, TextLayout, TextRun, UTF16Selection, UnderlineStyle,
     Window, actions, anchored, canvas, deferred, div, fill, font, list, point, prelude::*, px,
     size, svg,
@@ -192,7 +198,7 @@ use crate::window_frame;
 use block_menu::BlockMenu;
 use date_editor::DateEditor;
 use equation_editor::EquationEditor;
-use icon_picker::{IconPicker, PAGE_HEADER_GROUP, displayed_icon};
+use icon_picker::{DisplayedIcon, IconPicker, PAGE_HEADER_GROUP, displayed_icon};
 use inline_objects::InlineObject;
 use link_editor::LinkEditor;
 use mentions::MentionMenu;
@@ -262,6 +268,23 @@ actions!(
         ToggleItalic,
         ToggleUnderline,
         ToggleStrikethrough,
+        NewTab,
+        CloseTab,
+        ReopenTab,
+        NextTab,
+        PreviousTab,
+        SelectTab1,
+        SelectTab2,
+        SelectTab3,
+        SelectTab4,
+        SelectTab5,
+        SelectTab6,
+        SelectTab7,
+        SelectTab8,
+        SelectLastTab,
+        NewPage,
+        NewDatabase,
+        NewWhiteboard,
         ToggleInlineCode,
         EditLink,
         ToggleEquation,
@@ -335,6 +358,8 @@ enum SlashMenuItem {
     NewFile,
     /// Create a whiteboard here, shown as a link, and open it.
     NewWhiteboard,
+    /// Open the import window, to bring another app's notes under this page.
+    Import,
 }
 
 impl SlashMenuItem {
@@ -350,6 +375,7 @@ impl SlashMenuItem {
         items.insert(4, SlashMenuItem::NewImage);
         items.insert(5, SlashMenuItem::NewFile);
         items.insert(6, SlashMenuItem::NewWhiteboard);
+        items.push(SlashMenuItem::Import);
         items
     }
 
@@ -362,6 +388,7 @@ impl SlashMenuItem {
             SlashMenuItem::NewImage => "Image",
             SlashMenuItem::NewFile => "File",
             SlashMenuItem::NewWhiteboard => "Whiteboard",
+            SlashMenuItem::Import => "Import",
         }
     }
 
@@ -374,6 +401,7 @@ impl SlashMenuItem {
             SlashMenuItem::NewImage => "image picture photo",
             SlashMenuItem::NewFile => "file attachment document pdf upload",
             SlashMenuItem::NewWhiteboard => "whiteboard canvas board sketch mind map",
+            SlashMenuItem::Import => "import zip notion obsidian vault",
         }
     }
 
@@ -386,7 +414,8 @@ impl SlashMenuItem {
             | SlashMenuItem::NewInlineDatabase
             | SlashMenuItem::NewImage
             | SlashMenuItem::NewFile
-            | SlashMenuItem::NewWhiteboard => "",
+            | SlashMenuItem::NewWhiteboard
+            | SlashMenuItem::Import => "",
         }
     }
 }
@@ -540,6 +569,8 @@ pub struct Editor {
     sidebar_row_bounds: SidebarRowsBounds,
     /// The sidebar row the keyboard acts on, after a click on it.
     sidebar_keyboard_page: Option<DocumentId>,
+    /// The pages selected in the sidebar with Shift+click.
+    sidebar_selection: Vec<DocumentId>,
     /// The sidebar rows' hover highlights, fading after the mouse leaves.
     sidebar_hover_trail: hover_trail::HoverTrail<DocumentId>,
     /// The hover highlights of the links to sub-pages in the page.
@@ -575,6 +606,30 @@ pub struct Editor {
     today: CalendarDate,
     /// The message of the notice bar (an error), if any.
     notice: Option<SharedString>,
+    /// What was just done, said for a few seconds.
+    toast: Option<toast::Toast>,
+    /// The window's tabs; the shown one's state is the editor's own fields.
+    tabs: tab_bar::EditorTabs,
+    /// Hidden by its shortcut, though there are several tabs.
+    tab_bar_hidden: bool,
+    /// Out because the pointer went to the top of the window.
+    tab_bar_revealed: bool,
+    /// How far the tabs are scrolled sideways.
+    tab_bar_scroll: ScrollHandle,
+    /// The tab being dragged along the bar.
+    tab_drag: Option<tab_bar::TabDrag>,
+    /// Where the tabs are saved, and what was last written there.
+    tabs_file: Option<crate::tabs_file::TabsFile>,
+    saved_tabs: crate::tabs_file::SavedTabs,
+    /// The bar sliding in or out.
+    tab_bar_motion: tab_bar::TabBarMotion,
+    /// The shown tab is on the "New tab" page: no document is.
+    on_new_tab: bool,
+    /// The last press held ⌘ (Ctrl elsewhere): what it opens goes in a new
+    /// tab.
+    press_wants_new_tab: bool,
+    /// The property chosen with "Copy", for "Paste".
+    copied_property: Option<Property>,
     /// The notification card shown in the window's corner, if any.
     notification_card: Option<notification_card::NotificationCard>,
     /// Whether the trash panel (from the bottom of the sidebar) is open.
@@ -586,6 +641,9 @@ pub struct Editor {
     /// The backups of the workspace, when it is saved in a file and the
     /// app makes them (see `backups`).
     backups: Option<backups::Backups>,
+    /// The window to import from another app, when open (see
+    /// `import_dialog`).
+    import_dialog: Option<import_dialog::ImportDialog>,
     /// The window asking how to export, when open (see `export_screen`).
     export_dialog: Option<export_screen::ExportDialog>,
     /// Whether the list of keyboard shortcuts is open (see
@@ -764,6 +822,7 @@ impl Editor {
         // Quitting (Cmd+Q, or closing the last window) saves, then tidies the
         // workspace up.
         cx.on_app_quit(|editor, cx| {
+            editor.save_tabs();
             editor.close_workspace(cx);
             async {}
         })
@@ -818,6 +877,7 @@ impl Editor {
             sidebar_press_dragged: false,
             sidebar_row_bounds: Rc::default(),
             sidebar_keyboard_page: None,
+            sidebar_selection: Vec::new(),
             sidebar_hover_trail: hover_trail::HoverTrail::default(),
             page_link_hover_trail: hover_trail::HoverTrail::default(),
             menu_hover_trail: hover_trail::HoverTrail::default(),
@@ -833,11 +893,24 @@ impl Editor {
             preferences_file: None,
             today: CalendarDate::today(),
             notice: None,
+            toast: None,
+            tabs: crate::tabs::Tabs::new(None),
+            tab_bar_hidden: false,
+            tab_bar_revealed: false,
+            tab_bar_scroll: ScrollHandle::new(),
+            tab_drag: None,
+            tabs_file: None,
+            saved_tabs: Default::default(),
+            tab_bar_motion: Default::default(),
+            on_new_tab: false,
+            press_wants_new_tab: false,
+            copied_property: None,
             notification_card: None,
             trash_panel_open: false,
             confirmation: None,
             import: None,
             backups: None,
+            import_dialog: None,
             export_dialog: None,
             shortcuts_list: None,
             export: None,
@@ -1148,6 +1221,7 @@ impl Editor {
         // and takes the keyboard back from the sidebar's tree.
         self.close_fields(cx);
         self.sidebar_keyboard_page = None;
+        self.sidebar_selection.clear();
         self.pane.caret = caret;
         self.pane.selection_anchor = caret.offset;
         self.pane.block_selection = None;
@@ -1708,7 +1782,10 @@ impl Editor {
             || self.cancel_card_drag(cx)
             || self.cancel_column_resize(cx)
             || self.cancel_column_drag(cx)
+            || self.cancel_option_drag(cx)
+            || self.cancel_tab_drag(cx)
             || self.close_cover_picker(cx)
+            || self.close_import_dialog(cx)
             || self.cancel_cover_reposition(cx)
             || self.leave_sidebar_keyboard(cx)
             || self.cancel_block_drag(cx)
@@ -2044,8 +2121,13 @@ impl Editor {
         if !readable {
             return self.report_unreadable_page(document_id, cx);
         }
-        let place_left = self.scroll_place();
-        self.history.visit(document_id, place_left);
+        if std::mem::take(&mut self.on_new_tab) {
+            // The "New tab" page is no step of the history.
+            self.history = NavigationHistory::new(document_id);
+        } else {
+            let place_left = self.scroll_place();
+            self.history.visit(document_id, place_left);
+        }
         self.show_current_document(cx);
     }
 
@@ -2115,6 +2197,7 @@ impl Editor {
         let current_caret = self.page_caret();
         if let Some(restored_caret) = self.workspace.undo(current_caret) {
             self.show_restored_caret(restored_caret, cx);
+            self.show_toast("Undone", None, cx);
         }
     }
 
@@ -2123,6 +2206,7 @@ impl Editor {
         let current_caret = self.page_caret();
         if let Some(restored_caret) = self.workspace.redo(current_caret) {
             self.show_restored_caret(restored_caret, cx);
+            self.show_toast("Redone", None, cx);
         }
     }
 
@@ -2191,6 +2275,16 @@ impl Editor {
             self.forget_deleted_pages();
             return cx.notify();
         };
+        if self.on_new_tab && self.other_tab_showing(restored_caret.page).is_none() {
+            self.open_document(restored_caret.page, cx);
+        }
+        // The change was in another tab's page: that tab shows it.
+        if self.panel_page() != Some(restored_caret.page)
+            && self.history.current_document() != restored_caret.page
+            && let Some(tab) = self.other_tab_showing(restored_caret.page)
+        {
+            self.select_tab(tab, cx);
+        }
         // The change was in the side panel's page: the panel shows it.
         if self.panel_page() == Some(restored_caret.page) {
             self.focus_pane(true, cx);
@@ -2216,10 +2310,12 @@ impl Editor {
     /// ancestors unfold in the sidebar.
     fn show_current_document(&mut self, cx: &mut Context<Self>) {
         self.pending_timing = Some(("page opened", Instant::now()));
-        // A new document leaves the message about the previous one.
+        // A new document leaves the messages about the previous one.
         self.notice = None;
+        self.toast = None;
         // Leaving a document saves it at once, rather than 1 second later.
         self.save_now();
+        self.save_tabs();
         let document_id = self.history.current_document();
         self.expanded_in_sidebar
             .extend(self.workspace.ancestors(document_id));
@@ -2274,6 +2370,7 @@ impl Editor {
         self.pending_timing = Some(("page opened", Instant::now()));
         self.notice = None;
         self.save_now();
+        self.save_tabs();
         self.expanded_in_sidebar
             .extend(self.workspace.ancestors(page));
         self.forget_window_hover_state();
@@ -2420,6 +2517,10 @@ impl Editor {
                 return self.choose_block_file(block_index, "Choose a file", cx);
             }
             SlashMenuItem::NewWhiteboard => return self.create_sub_whiteboard(block_index, cx),
+            SlashMenuItem::Import => {
+                let destination = ImportDestination::Under(self.pane.shown_page);
+                return self.open_import_dialog(destination, cx);
+            }
         };
         let caret_after_change = self.edit_page(|page| {
             if page.blocks[block_index].text.is_empty() {
@@ -2488,7 +2589,10 @@ impl Editor {
             && let Some((object_start, object)) = self.object_at_point(block_index, event.position)
         {
             return match object {
-                InlineObject::Mention(page) => self.open_document(page, cx),
+                InlineObject::Mention(page) => {
+                    let in_new_tab = std::mem::take(&mut self.press_wants_new_tab);
+                    self.follow_link(page, in_new_tab, cx);
+                }
                 InlineObject::Equation => {
                     self.open_equation_editor_on(block_index, object_start, cx)
                 }
@@ -2496,6 +2600,13 @@ impl Editor {
             };
         }
         let clicked_offset = self.offset_at_position(block_index, event.position);
+        // A click on a link opens it, as one on a mention does.
+        if event.click_count == 1
+            && !event.modifiers.shift
+            && let Some(url) = self.link_at_point(block_index, event.position)
+        {
+            return self.open_link(&url, cx);
+        }
         // Cmd+click (Ctrl+click) on a link opens it.
         if event.modifiers.secondary(cx) && self.open_link_at(block_index, clicked_offset, cx) {
             return;
@@ -2585,6 +2696,18 @@ impl Editor {
             }
             return;
         }
+        if self.tab_drag.is_some() {
+            if button_is_held {
+                self.update_tab_drag(event.position, cx);
+            }
+            return;
+        }
+        if self.pane.option_drag.is_some() {
+            if button_is_held {
+                self.update_option_drag(event.position, cx);
+            }
+            return;
+        }
         if self.pane.column_drag.is_some() {
             if button_is_held {
                 self.update_column_drag(event.position, cx);
@@ -2640,6 +2763,8 @@ impl Editor {
         self.finish_card_drag(cx);
         self.finish_column_resize(cx);
         self.finish_column_drag(cx);
+        self.finish_option_drag(cx);
+        self.finish_tab_drag(cx);
         self.finish_panel_resize(cx);
         self.finish_block_drag(cx);
         self.finish_marquee(cx);
@@ -3415,6 +3540,32 @@ impl Editor {
             theme::palette(cx),
         );
         let styled_text = StyledText::new(displayed_text).with_runs(runs);
+        // The symbols of mentioned pages, painted in the room their labels
+        // leave after the `@`.
+        let mention_icons: Vec<(usize, usize, &'static str)> = block_text
+            .mentions()
+            .filter_map(|(label, page)| {
+                let info = self.workspace.info(page)?;
+                let DisplayedIcon::Symbol(path) = displayed_icon(Some(info)) else {
+                    return None;
+                };
+                let start = label.start + '@'.len_utf8();
+                let title = self.mention_title(page);
+                Some((start, label.end - title.len(), path))
+            })
+            .collect();
+        let icon_color = theme::palette(cx).icon;
+        // Where the pointer shows a hand: mentions and links.
+        let clickable_ranges: Vec<Range<usize>> = block_text
+            .mentions()
+            .map(|(label, _)| label)
+            .chain(
+                marks
+                    .iter()
+                    .filter(|mark| matches!(mark.style, TextStyle::Link { .. }))
+                    .map(|mark| mark.range.clone()),
+            )
+            .collect();
 
         // The canvas is placed after the text, so it is processed once the
         // text has been laid out: the layout is ready to use when it paints.
@@ -3432,7 +3583,7 @@ impl Editor {
         let equation_color = text_color;
         let equation_font_size = metrics.font_size;
         let caret_overlay = canvas(
-            move |_, window, _| {
+            move |bounds, window, _| {
                 if let Some(saved_layout) = block_layouts.borrow_mut().get_mut(block_index) {
                     *saved_layout = Some(text_layout.clone());
                 }
@@ -3450,9 +3601,39 @@ impl Editor {
                         ),
                     ));
                 }
-                text_layout
+                let hitboxes: Vec<Hitbox> = clickable_ranges
+                    .iter()
+                    .flat_map(|range| inline_objects::range_boxes(&text_layout, range, bounds))
+                    .map(|area| window.insert_hitbox(area, HitboxBehavior::Normal))
+                    .collect();
+                (text_layout, hitboxes)
             },
-            move |bounds, text_layout, window, cx| {
+            move |bounds, (text_layout, hitboxes), window, cx| {
+                for hitbox in &hitboxes {
+                    window.set_cursor_style(CursorStyle::PointingHand, hitbox);
+                }
+                for &(start, end, path) in &mention_icons {
+                    let (Some(from), Some(to)) = (
+                        text_layout.position_for_index(start),
+                        text_layout.position_for_index(end),
+                    ) else {
+                        continue;
+                    };
+                    let side = equation_font_size;
+                    let room_width = if to.y == from.y { to.x - from.x } else { side };
+                    let origin = point(
+                        from.x + (room_width - side).max(px(0.)) / 2.,
+                        from.y + (text_layout.line_height() - side) / 2.,
+                    );
+                    let _ = window.paint_svg(
+                        Bounds::new(origin, size(side, side)),
+                        path.into(),
+                        None,
+                        gpui::TransformationMatrix::unit(),
+                        icon_color,
+                        cx,
+                    );
+                }
                 if has_caret {
                     window.handle_input(
                         &focus_handle,
@@ -3683,7 +3864,8 @@ impl Editor {
                             return;
                         }
                         window.focus(&editor.focus_handle, cx);
-                        editor.open_document(sub_page, cx);
+                        let in_new_tab = window.modifiers().secondary(cx);
+                        editor.follow_link(sub_page, in_new_tab, cx);
                     })),
             )
             .into_any_element()
@@ -4230,6 +4412,7 @@ impl EntityInputHandler for Editor {
         if self.pane.block_selection.is_some()
             || self.confirmation.is_some()
             || self.shows_whiteboard()
+            || self.on_new_tab
             || self.is_read_only()
         {
             return;
@@ -4252,7 +4435,11 @@ impl EntityInputHandler for Editor {
             let range = range_utf16.map(|utf16_range| self.field_range_from_utf16(&utf16_range));
             return self.field_replace_text(range, new_text, true, cx);
         }
-        if self.pane.block_selection.is_some() || self.shows_whiteboard() || self.is_read_only() {
+        if self.pane.block_selection.is_some()
+            || self.shows_whiteboard()
+            || self.on_new_tab
+            || self.is_read_only()
+        {
             return;
         }
         if !self.page().blocks[self.pane.caret.block].kind.has_text() {
@@ -4355,6 +4542,7 @@ impl Editor {
     fn forget_last_frame_bounds(&mut self) {
         self.pane.table_row_bounds.borrow_mut().clear();
         self.pane.column_drag_bounds.borrow_mut().clear();
+        self.pane.option_drag_bounds.borrow_mut().clear();
         self.pane.board_bounds.borrow_mut().clear();
         self.pane.cover_image_bounds.set(None);
         self.pane.cover_frame_bounds.set(None);
@@ -4401,12 +4589,22 @@ impl Render for Editor {
         // draws itself with its own (see `side_panel`).
         self.put_in_place(false);
         self.keep_open_documents_valid(cx);
+        let wanted = self.tab_bar_is_wanted();
+        if self.tab_bar_motion.advance(wanted, Instant::now()) {
+            window.request_animation_frame();
+        }
+        if cx.reduce_motion() {
+            self.tab_bar_motion.settle();
+        }
         let showing_whiteboard = self.shows_whiteboard();
         if let Some(view) = &self.pane.whiteboard {
             // Neither the board nor the page under it may leave memory.
             self.workspace
                 .set_pages_in_view([view.id, self.pane.shown_page]);
             self.advance_whiteboard_glide(window);
+            self.forget_last_frame_bounds();
+            self.reset_block_layouts();
+        } else if self.on_new_tab {
             self.forget_last_frame_bounds();
             self.reset_block_layouts();
         } else {
@@ -4620,12 +4818,49 @@ impl Render for Editor {
                     editor.toggle_text_style(TextStyle::Underline, cx);
                 },
             ))
-            .on_action(Self::page_action(
-                cx,
-                |editor, _: &ToggleStrikethrough, _, cx| {
+            // With text selected, it strikes it; otherwise it hides or
+            // shows the tab bar.
+            .on_action(cx.listener(|editor, _: &ToggleStrikethrough, _, cx| {
+                let has_selection = editor.keys_go_to_page()
+                    && (!editor.selected_range().is_empty()
+                        || editor.pane.block_selection.is_some());
+                if has_selection {
                     editor.toggle_text_style(TextStyle::Strikethrough, cx);
-                },
-            ))
+                } else {
+                    editor.tab_bar_hidden = !editor.tab_bar_hidden;
+                    cx.notify();
+                }
+            }))
+            .on_action(cx.listener(|editor, _: &NewTab, _, cx| editor.open_new_tab(cx)))
+            .on_action(cx.listener(|editor, _: &NewPage, _, cx| {
+                editor.create_top_level_page(cx);
+            }))
+            .on_action(cx.listener(|editor, _: &NewDatabase, _, cx| {
+                editor.create_top_level_database(cx);
+            }))
+            .on_action(cx.listener(|editor, _: &NewWhiteboard, _, cx| {
+                editor.create_top_level_whiteboard(cx);
+            }))
+            .capture_any_mouse_down(cx.listener(|editor, event: &gpui::MouseDownEvent, _, cx| {
+                editor.press_wants_new_tab = event.modifiers.secondary(cx);
+            }))
+            .on_action(cx.listener(|editor, _: &CloseTab, _, cx| {
+                editor.close_tab(editor.tabs.active_index(), cx);
+            }))
+            .on_action(cx.listener(|editor, _: &ReopenTab, _, cx| editor.reopen_tab(cx)))
+            .on_action(cx.listener(|editor, _: &NextTab, _, cx| editor.cycle_tabs(true, cx)))
+            .on_action(cx.listener(|editor, _: &PreviousTab, _, cx| editor.cycle_tabs(false, cx)))
+            .on_action(cx.listener(|editor, _: &SelectTab1, _, cx| editor.select_tab(0, cx)))
+            .on_action(cx.listener(|editor, _: &SelectTab2, _, cx| editor.select_tab(1, cx)))
+            .on_action(cx.listener(|editor, _: &SelectTab3, _, cx| editor.select_tab(2, cx)))
+            .on_action(cx.listener(|editor, _: &SelectTab4, _, cx| editor.select_tab(3, cx)))
+            .on_action(cx.listener(|editor, _: &SelectTab5, _, cx| editor.select_tab(4, cx)))
+            .on_action(cx.listener(|editor, _: &SelectTab6, _, cx| editor.select_tab(5, cx)))
+            .on_action(cx.listener(|editor, _: &SelectTab7, _, cx| editor.select_tab(6, cx)))
+            .on_action(cx.listener(|editor, _: &SelectTab8, _, cx| editor.select_tab(7, cx)))
+            .on_action(cx.listener(|editor, _: &SelectLastTab, _, cx| {
+                editor.select_tab(editor.tabs.count() - 1, cx);
+            }))
             .on_action(Self::page_action(
                 cx,
                 |editor, _: &ToggleInlineCode, _, cx| {
@@ -4667,6 +4902,14 @@ impl Render for Editor {
             .on_action(Self::page_action(cx, Self::show_character_palette))
             .on_action(cx.listener(Self::go_back))
             .on_action(cx.listener(|editor, _: &OpenInFullPage, _, cx| {
+                // On the "New tab" page, the same keys open its search.
+                if editor.on_new_tab {
+                    return editor.open_page_palette(
+                        page_palette::PalettePurpose::Search,
+                        None,
+                        cx,
+                    );
+                }
                 editor.open_panel_in_full_page(cx);
             }))
             .on_action(cx.listener(Self::go_forward))
@@ -4708,13 +4951,13 @@ impl Render for Editor {
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .child(material::app_background(if showing_whiteboard {
+            .child(if showing_whiteboard {
                 // No dot of its own: the board draws its dots everywhere,
                 // under the sidebar too, following its zoom.
-                -theme::PAGE_CORNER_RADIUS - theme::DOT_ORIGIN
+                material::app_background(-theme::PAGE_CORNER_RADIUS - theme::DOT_ORIGIN, 0.)
             } else {
-                sidebar_layout.page_left
-            }))
+                material::app_background(sidebar_layout.page_left, self.page_top())
+            })
             .children(showing_whiteboard.then(|| {
                 // The board fills the window: a pinned sidebar is
                 // transparent, so the board shows through it.
@@ -4732,6 +4975,8 @@ impl Render for Editor {
                             .right_0()
                             .flex()
                             .flex_col()
+                            // Under the tab bar, when it has its room.
+                            .pt(px(self.tab_bar_room()))
                             .child(self.render_top_bar(window, cx))
                             .children(self.render_read_only_banner(cx))
                             .children(self.render_notice(cx))
@@ -4755,7 +5000,7 @@ impl Render for Editor {
                 div()
                     .absolute()
                     .left(px(sidebar_layout.page_left))
-                    .top(px(theme::PAGE_INSET))
+                    .top(px(self.page_top()))
                     .right(px(theme::PAGE_INSET))
                     .bottom(px(theme::PAGE_INSET))
                     .rounded(px(theme::PAGE_CORNER_RADIUS))
@@ -4770,36 +5015,44 @@ impl Render for Editor {
                     .capture_any_mouse_down(cx.listener(|editor, _, _, cx| {
                         editor.focus_pane(false, cx);
                     }))
-                    .child(self.render_top_bar(window, cx))
-                    .children(self.render_read_only_banner(cx))
-                    .children(self.render_notice(cx))
-                    .children(self.render_trash_bar(cx))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .relative()
-                            // After ⌘O, the page's content appears while
-                            // the side panel grows into the page.
-                            .opacity(self.panel_motion.page_content_opacity())
-                            .on_scroll(cx.listener(Self::scroll_table_sideways))
+                    .map(|card| {
+                        if self.on_new_tab {
+                            return card
+                                .child(self.render_new_tab_page(window, cx))
+                                // The search's field receives typed text.
+                                .child(self.render_input_fallback(cx));
+                        }
+                        card.child(self.render_top_bar(window, cx))
+                            .children(self.render_read_only_banner(cx))
+                            .children(self.render_notice(cx))
+                            .children(self.render_trash_bar(cx))
                             .child(
-                                list(
-                                    self.pane.block_list.clone(),
-                                    cx.processor(|editor, item_index, window, cx| {
-                                        editor.with_pane(false, |editor| {
-                                            editor.render_list_item(item_index, window, cx)
-                                        })
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .relative()
+                                    // After ⌘O, the page's content appears while
+                                    // the side panel grows into the page.
+                                    .opacity(self.panel_motion.page_content_opacity())
+                                    .on_scroll(cx.listener(Self::scroll_table_sideways))
+                                    .child(
+                                        list(
+                                            self.pane.block_list.clone(),
+                                            cx.processor(|editor, item_index, window, cx| {
+                                                editor.with_pane(false, |editor| {
+                                                    editor.render_list_item(item_index, window, cx)
+                                                })
+                                            }),
+                                        )
+                                        .size_full(),
+                                    )
+                                    .when(!self.draws_unfocused_pane(), |blocks| {
+                                        blocks.child(self.render_input_fallback(cx))
                                     }),
-                                )
-                                .size_full(),
                             )
-                            .when(!self.draws_unfocused_pane(), |blocks| {
-                                blocks.child(self.render_input_fallback(cx))
-                            }),
-                    )
-                    .children(self.render_database_drop_outline(cx))
-                    .children(side_panel)
+                            .children(self.render_database_drop_outline(cx))
+                            .children(side_panel)
+                    })
                     .child({
                         // Measures the page's area, for the page a side
                         // panel grows over (see `side_panel`).
@@ -4815,7 +5068,10 @@ impl Render for Editor {
         // The floating menus belong to the pane with the keyboard.
         self.put_in_place(self.panel_has_focus);
         let content = content
+            .child(self.render_tab_bar_reveal(sidebar_layout.page_left, cx))
+            .children(self.render_tab_bar(sidebar_layout.page_left, window, cx))
             .child(self.render_sidebar(window, cx))
+            .children(self.render_tab_drag_cursor())
             .children(self.render_panel_resize_cursor())
             .children(self.render_swipe_arrow(window, cx))
             .children(self.render_marquee(cx))
@@ -4828,6 +5084,7 @@ impl Render for Editor {
             .children(self.render_link_editor(cx))
             .children(self.render_equation_editor(cx))
             .children(self.render_date_editor(cx))
+            .children(self.render_toast(window.viewport_size(), cx))
             .children(self.render_icon_picker(cx))
             .children(self.render_cover_picker(cx))
             .children(self.render_document_drag_label(cx))
@@ -4836,6 +5093,7 @@ impl Render for Editor {
             .children(self.render_import_report(cx))
             .children(self.render_settings_screen(cx))
             .children(self.render_export_dialog(cx))
+            .children(self.render_import_dialog(cx))
             .children(self.render_shortcuts_list(cx))
             .children(self.render_notification_card(cx))
             .children(self.render_confirmation(window_corners, cx));

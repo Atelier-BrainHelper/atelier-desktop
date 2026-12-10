@@ -169,4 +169,4 @@ done
 
 trap - ERR
 step "Released ${tag}"
-echo "Follow the build: https://github.com/Atelier-BrainHelper/atelier-desktop/actions"
+echo "Follow the build: https://github.com/atelier-workspace/atelier-desktop/actions"

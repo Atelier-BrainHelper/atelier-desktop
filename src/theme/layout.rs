@@ -60,34 +60,29 @@ pub const SIDEBAR_ROW_GAP: f32 = 4.;
 /// Space between the sidebar's sections (search, favourites, "Private"
 /// and its pages): one grid step.
 pub const SIDEBAR_SECTION_GAP: f32 = DOT_PITCH;
-/// Height of the "Private" heading: one grid step.
-pub const SIDEBAR_HEADING_HEIGHT: f32 = DOT_PITCH;
+/// Height of the "Private" heading, with room around its name.
+pub const SIDEBAR_HEADING_HEIGHT: f32 = 28.;
 /// Size of the sidebar's text: page titles and search.
 pub const SIDEBAR_TEXT_SIZE: f32 = 14.;
 /// Line height of the sidebar's text.
 pub const SIDEBAR_LINE_HEIGHT: f32 = 17.;
 /// Size of the "Private" heading, smaller than the pages under it.
 pub const SIDEBAR_HEADING_TEXT_SIZE: f32 = 13.;
-/// Space between the "Private" heading and its first page: less than
-/// between sections, so the heading reads as part of its list.
-pub const SIDEBAR_HEADING_TO_ROWS_GAP: f32 = 11.;
-/// How far the "Private" heading moves down from its section's grid line.
-/// None: the heading sits on the line, so its pages start 7 px above the
-/// next ones (18 + 11 = 29, not 36). Shifting it by
-/// `2 * DOT_PITCH - SIDEBAR_HEADING_HEIGHT - SIDEBAR_HEADING_TO_ROWS_GAP`
-/// (7) would put the pages back on the grid instead.
-pub const SIDEBAR_HEADING_TOP_SHIFT: f32 = 0.;
+/// Space between the "Private" heading and its first page: with the
+/// heading, two grid steps, so that the pages stay between the dots.
+pub const SIDEBAR_HEADING_TO_ROWS_GAP: f32 = 2. * DOT_PITCH - SIDEBAR_HEADING_HEIGHT;
 /// Size of the sidebar's icons (navigation, footer).
 pub const SIDEBAR_ICON_SIZE: f32 = 18.;
 /// Space between two icons of the sidebar: icons sit every other column of
 /// dots.
 pub const SIDEBAR_ICON_GAP: f32 = DOT_PITCH;
-/// Space between the controls row and the search field: half a grid step,
-/// so that the field, [`SIDEBAR_SEARCH_HEIGHT`] tall, ends on a grid line.
-pub const SIDEBAR_SEARCH_TOP_GAP: f32 = DOT_PITCH / 2.;
-/// Height of the search field: two and a half grid steps, a larger target
-/// than a page row.
-pub const SIDEBAR_SEARCH_HEIGHT: f32 = 45.;
+/// Space between the controls row and the search field: the field starts
+/// three grid steps down, halfway between two rows of dots, level with the
+/// page under the tab bar.
+pub const SIDEBAR_SEARCH_TOP_GAP: f32 = 3. * DOT_PITCH - PAGE_INSET - SIDEBAR_CONTROLS_HEIGHT;
+/// Height of the search field: two grid steps, a larger target than a page
+/// row.
+pub const SIDEBAR_SEARCH_HEIGHT: f32 = 2. * DOT_PITCH;
 /// Height of the row holding the window buttons and the navigation.
 pub const SIDEBAR_CONTROLS_HEIGHT: f32 = 36.;
 /// Height of the footer's row of icons.

@@ -1,5 +1,5 @@
-//! The date panel (ADR 0014): a click on a date in the text opens it, to
-//! change the date or remove it.
+//! The date panel (ADR 0014): a click on a date in the text, or on a row's
+//! "Date" property (ADR 0055), opens it, to change the date or remove it.
 //!
 //! From top to bottom: a field for the date, which understands what the
 //! `@` menu does (`friday at 9am`, `dec 31`, `in 2 weeks`) and periods
@@ -25,8 +25,8 @@
 use std::ops::Range;
 
 use atelier_core::{
-    CalendarDate, CalendarMonth, Caret, EditKind, INLINE_OBJECT_CHARACTER, Reminder, TextDate,
-    TimeOfDay,
+    CalendarDate, CalendarMonth, Caret, DocumentId, EditKind, INLINE_OBJECT_CHARACTER, PropertyId,
+    Reminder, TextDate, TimeOfDay,
 };
 use gpui::{
     AnyElement, Context, CursorStyle, Div, MouseButton, Pixels, Point, Stateful, div, prelude::*,
@@ -58,17 +58,32 @@ enum PanelFocus {
     Calendar { day: CalendarDate, for_end: bool },
 }
 
+/// Where the date the panel changes is kept.
+enum DateTarget {
+    /// A date in the page's text.
+    Text {
+        /// The block holding the date.
+        block_index: usize,
+        /// The offset of the date's character.
+        offset: usize,
+        /// Where the panel opens, under the date, in the window.
+        position: Point<Pixels>,
+        /// For a new date: the selected text it replaces. `None` once the
+        /// date is in the text.
+        replaced_text: Option<Range<usize>>,
+    },
+    /// A row's "Date" property; the panel opens under its cell.
+    Cell {
+        row: DocumentId,
+        property: PropertyId,
+        /// Whether the cell is in the side panel (see `CellEditor`).
+        in_panel: bool,
+    },
+}
+
 /// The date being changed.
 pub(super) struct DateEditor {
-    /// The block holding the date.
-    block_index: usize,
-    /// The offset of the date's character.
-    offset: usize,
-    /// Where the panel opens, under the date, in the window.
-    position: Point<Pixels>,
-    /// For a new date: the selected text it replaces. `None` once the date
-    /// is in the text.
-    replaced_text: Option<Range<usize>>,
+    target: DateTarget,
     /// The date the panel shows: it has a time when "Include time" is on,
     /// an end when "End date" is.
     date: TextDate,
@@ -103,18 +118,9 @@ enum TypedDate {
 
 impl DateEditor {
     /// A panel on `date`, its date field holding `typed` all selected.
-    fn new(
-        block_index: usize,
-        offset: usize,
-        position: Point<Pixels>,
-        date: TextDate,
-        typed: String,
-    ) -> Self {
+    fn new(target: DateTarget, date: TextDate, typed: String) -> Self {
         Self {
-            block_index,
-            offset,
-            position,
-            replaced_text: None,
+            target,
             date,
             date_field: TextField::all_selected(typed),
             time_field: time_field_of(date.start),
@@ -264,8 +270,54 @@ impl Editor {
         self.close_fields(cx);
         let position = self.field_position_below(block_index, offset);
         let typed = date.start.with_time(None).to_string();
-        self.date_editor = Some(DateEditor::new(block_index, offset, position, date, typed));
+        let target = DateTarget::Text {
+            block_index,
+            offset,
+            position,
+            replaced_text: None,
+        };
+        self.date_editor = Some(DateEditor::new(target, date, typed));
         cx.notify();
+    }
+
+    /// A click on a "Date" cell: opens the panel on the row's date, or on
+    /// "today" for an empty cell, which stays empty until something is
+    /// chosen or confirmed.
+    pub(super) fn open_cell_date_editor(
+        &mut self,
+        row: DocumentId,
+        property: PropertyId,
+        cx: &mut Context<Self>,
+    ) {
+        let current = self
+            .shown_value(row, property)
+            .and_then(|value| value.date());
+        let typed = current.map_or_else(
+            || "today".to_string(),
+            |date| date.start.with_time(None).to_string(),
+        );
+        let date = current.unwrap_or_else(|| self.today.into());
+        let target = DateTarget::Cell {
+            row,
+            property,
+            in_panel: self.panel_in_place,
+        };
+        self.slash_menu = None;
+        self.date_editor = Some(DateEditor::new(target, date, typed));
+        cx.notify();
+    }
+
+    /// Whether the panel is open on this cell, in the pane in place.
+    pub(super) fn is_editing_date_cell(&self, row: DocumentId, property: PropertyId) -> bool {
+        self.date_editor.as_ref().is_some_and(|date_editor| {
+            matches!(
+                date_editor.target,
+                DateTarget::Cell { row: edited_row, property: edited, in_panel }
+                    if edited_row == row
+                        && edited == property
+                        && in_panel == self.panel_in_place
+            )
+        })
     }
 
     /// "Date" in the text menu: opens the panel for a new date that will
@@ -284,28 +336,42 @@ impl Editor {
         let offset = selected_range.start;
         let typed = "today".to_string();
         let today = self.today.into();
-        let mut date_editor = DateEditor::new(block_index, offset, position, today, typed);
-        date_editor.replaced_text = Some(selected_range);
-        self.date_editor = Some(date_editor);
+        let target = DateTarget::Text {
+            block_index,
+            offset,
+            position,
+            replaced_text: Some(selected_range),
+        };
+        self.date_editor = Some(DateEditor::new(target, today, typed));
         cx.notify();
     }
 
-    /// Writes `new_date` in the page (`None` removes the date), as one undo
-    /// step. Does nothing when the page already says so.
+    /// Writes `new_date` where the date is kept (`None` removes it), as one
+    /// undo step. Does nothing when it already says so.
     fn write_date(&mut self, new_date: Option<TextDate>) {
         let Some(date_editor) = &mut self.date_editor else {
             return;
         };
-        let (block_index, offset) = (date_editor.block_index, date_editor.offset);
-        if let Some(replaced_text) = date_editor.replaced_text.clone() {
+        let (block_index, offset, replaced_text) = match &mut date_editor.target {
+            &mut DateTarget::Cell { row, property, .. } => {
+                return self.write_cell_date(row, property, new_date);
+            }
+            DateTarget::Text {
+                block_index,
+                offset,
+                replaced_text,
+                ..
+            } => (*block_index, *offset, replaced_text),
+        };
+        if let Some(range) = replaced_text.clone() {
             // No date yet: removing leaves the selected text as it was.
             let Some(new_date) = new_date else {
                 return;
             };
-            date_editor.replaced_text = None;
+            *replaced_text = None;
             self.start_undo_step(EditKind::Other);
             self.edit_page(|page| {
-                let start = page.replace_text(block_index, replaced_text, "")?;
+                let start = page.replace_text(block_index, range, "")?;
                 page.insert_date(Caret::new(block_index, start.offset), new_date)
             });
             return;
@@ -321,25 +387,65 @@ impl Editor {
         self.edit_page(|page| page.set_date(block_index, offset, new_date));
     }
 
-    /// Writes `new_date`, closes the panel and puts the cursor right after
-    /// the date (where it was, once removed).
+    /// Writes `new_date` in a row's "Date" property.
+    fn write_cell_date(
+        &mut self,
+        row: DocumentId,
+        property: PropertyId,
+        new_date: Option<TextDate>,
+    ) {
+        let current = self
+            .shown_value(row, property)
+            .and_then(|value| value.date());
+        if current == new_date {
+            return;
+        }
+        self.start_undo_step(EditKind::Other);
+        let result = match new_date {
+            Some(date) => self
+                .workspace
+                .set_property_value(row, property, date.into()),
+            None => self.workspace.clear_property_value(row, property),
+        };
+        if let Err(error) = result {
+            self.show_notice(error.to_string());
+        }
+    }
+
+    /// Writes `new_date`, closes the panel and, for a date in the text, puts
+    /// the cursor right after it (where it was, once removed).
     fn write_date_and_close(&mut self, new_date: Option<TextDate>, cx: &mut Context<Self>) {
-        let was_never_written = self
-            .date_editor
-            .as_ref()
-            .is_some_and(|date_editor| date_editor.replaced_text.is_some() && new_date.is_none());
+        let was_never_written = new_date.is_none()
+            && self.date_editor.as_ref().is_some_and(|date_editor| {
+                matches!(
+                    date_editor.target,
+                    DateTarget::Text {
+                        replaced_text: Some(_),
+                        ..
+                    }
+                )
+            });
         self.write_date(new_date);
         let Some(date_editor) = self.date_editor.take() else {
             return;
         };
+        cx.notify();
+        let DateTarget::Text {
+            block_index,
+            offset,
+            ..
+        } = date_editor.target
+        else {
+            return;
+        };
         if was_never_written {
-            return cx.notify();
+            return;
         }
         let after_date = match new_date {
-            Some(_) => date_editor.offset + INLINE_OBJECT_CHARACTER.len_utf8(),
-            None => date_editor.offset,
+            Some(_) => offset + INLINE_OBJECT_CHARACTER.len_utf8(),
+            None => offset,
         };
-        self.set_caret(Caret::new(date_editor.block_index, after_date), cx);
+        self.set_caret(Caret::new(block_index, after_date), cx);
     }
 
     /// Enter in the panel. Text that isn't a date or a time keeps it open.
@@ -617,7 +723,7 @@ impl Editor {
     }
 
     /// The date panel, when open.
-    pub(super) fn render_date_editor(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_date_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let date_editor = self.date_editor.as_ref()?;
         let meaning = match date_editor.typed(self.today) {
             TypedDate::Date(date) => date.label(self.today),
@@ -696,13 +802,17 @@ impl Editor {
                     .children(reminder_choices)
                     .child(self.with_menu_hover(clear, ("date-editor", 3), cx)),
             );
-        Some(
-            menu::at_position(
-                date_editor.position,
-                menu::fade_in("date-editor-fade", panel),
-            )
-            .into_any_element(),
-        )
+        Some(menu::fade_in("date-editor-fade", panel).into_any_element())
+    }
+
+    /// The panel of a date in the text, drawn over the window. A cell draws
+    /// its own, under it (see [`Editor::render_date_panel`]).
+    pub(super) fn render_date_editor(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let DateTarget::Text { position, .. } = self.date_editor.as_ref()?.target else {
+            return None;
+        };
+        let panel = self.render_date_panel(cx)?;
+        Some(menu::at_position(position, panel).into_any_element())
     }
 
     /// The date or the time field. Only the one with the keyboard shows its

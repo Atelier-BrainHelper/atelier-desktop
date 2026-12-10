@@ -21,9 +21,13 @@ use atelier_core::{
     CalendarDate, DocumentId, EditKind, OptionColor, Property, PropertyId, PropertyType,
     PropertyValue, SelectOptionId, ViewsOwner,
 };
-use gpui::{AnyElement, ClipboardItem, Context, CursorStyle, Div, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, ClipboardItem, Context, CursorStyle, Div, MouseButton, MouseMoveEvent, Window, div,
+    prelude::*, px,
+};
 
 use super::Editor;
+use super::option_drag::{OptionLine, listed_options, option_lines, status_group_name};
 use super::table::option_pill;
 use super::text_field::{FieldKey, TextField};
 use crate::theme;
@@ -72,25 +76,13 @@ pub(super) const OPTION_COLORS: [OptionColor; 10] = [
     OptionColor::Red,
 ];
 
-/// The options of a property with their names and colors, in order.
+/// The options of a property with their names and colors, in the order
+/// they are listed (see [`listed_options`]).
 pub(super) fn options_of(kind: &PropertyType) -> Vec<(SelectOptionId, &str, OptionColor)> {
-    match kind {
-        PropertyType::Select { options } | PropertyType::MultiSelect { options } => options
-            .iter()
-            .map(|option| (option.id, option.name.as_str(), option.color))
-            .collect(),
-        PropertyType::Status { options } => options
-            .iter()
-            .map(|status| {
-                (
-                    status.option.id,
-                    status.option.name.as_str(),
-                    status.option.color,
-                )
-            })
-            .collect(),
-        _ => Vec::new(),
-    }
+    listed_options(kind)
+        .into_iter()
+        .map(|option| (option.id, option.name, option.color))
+        .collect()
 }
 
 /// Whether a property's cells are chosen from a list of options.
@@ -505,11 +497,12 @@ impl Editor {
 
     /// Whether this cell, in the pane in place, is the one being edited.
     pub(super) fn is_editing(&self, row: DocumentId, property: PropertyId) -> bool {
-        self.cell_editor.as_ref().is_some_and(|editor| {
-            editor.row == row
-                && editor.property == property
-                && editor.in_panel == self.panel_in_place
-        })
+        self.is_editing_date_cell(row, property)
+            || self.cell_editor.as_ref().is_some_and(|editor| {
+                editor.row == row
+                    && editor.property == property
+                    && editor.in_panel == self.panel_in_place
+            })
     }
 
     /// The database of a row and the definition of one of its properties.
@@ -529,7 +522,11 @@ impl Editor {
     }
 
     /// The value a row shows for a property, if its cell isn't empty.
-    fn shown_value(&self, row: DocumentId, property: PropertyId) -> Option<PropertyValue> {
+    pub(super) fn shown_value(
+        &self,
+        row: DocumentId,
+        property: PropertyId,
+    ) -> Option<PropertyValue> {
         let database_id = self.workspace.info(row)?.parent?;
         let database = self.workspace.database(database_id)?;
         let values = self.workspace.property_values(row)?;
@@ -552,6 +549,10 @@ impl Editor {
         let Some((_, definition)) = self.row_property(row, property) else {
             return;
         };
+        // A date is chosen in the date panel, not typed in the cell.
+        if definition.kind == PropertyType::Date {
+            return self.open_cell_date_editor(row, property, cx);
+        }
         let field = if has_options(&definition.kind) {
             TextField::default()
         } else if definition.kind == PropertyType::Title {
@@ -781,6 +782,17 @@ impl Editor {
         cell_editor.field.render(container, "", cx)
     }
 
+    /// What opens under the edited cell: the date panel, or the menu of its
+    /// options.
+    pub(super) fn render_cell_popover(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.cell_editor.is_none()
+            && let Some(date_panel) = self.render_date_panel(cx)
+        {
+            return date_panel;
+        }
+        self.render_options_menu(cx)
+    }
+
     /// The menu of an options cell, under it: the filter being typed, then
     /// the options and "Create …". Clicking outside closes it.
     pub(super) fn render_options_menu(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -801,7 +813,19 @@ impl Editor {
             cx,
         );
 
-        let choices: Vec<AnyElement> = self
+        // The options can be reordered while the whole list is shown.
+        let reorderable = self
+            .row_property(cell_editor.row, cell_editor.property)
+            .filter(|_| cell_editor.field.text().is_empty())
+            .and_then(|(database_id, definition)| {
+                let owner = ViewsOwner::Database(database_id);
+                (!self.is_view_frozen(database_id)).then_some((owner, definition))
+            });
+        let lines = reorderable
+            .as_ref()
+            .map_or_else(Vec::new, |(_, definition)| option_lines(&definition.kind));
+
+        let mut choices: Vec<AnyElement> = self
             .option_choices()
             .into_iter()
             .enumerate()
@@ -810,6 +834,27 @@ impl Editor {
                     .when(choice_index == highlighted, |line| {
                         line.bg(theme::palette(cx).hover)
                     });
+                let line = match (&reorderable, &choice) {
+                    (Some((owner, definition)), OptionChoice::Existing { id, .. }) => {
+                        let (owner, property, id) = (*owner, definition.id, *id);
+                        let position = lines.iter().position(
+                            |line| matches!(line, OptionLine::Option(option, _) if *option == id),
+                        );
+                        let line = line
+                            .when(self.is_option_dragged(id), |line| line.opacity(0.4))
+                            .child(self.option_handle(choice_index, owner, property, id, cx));
+                        match position {
+                            Some(position) => self.option_drop_target(
+                                line,
+                                lines[position],
+                                lines.get(position + 1).copied(),
+                                cx,
+                            ),
+                            None => line,
+                        }
+                    }
+                    _ => line,
+                };
                 let line = match &choice {
                     OptionChoice::Existing {
                         name,
@@ -831,14 +876,46 @@ impl Editor {
                         .child(option_pill(name, OptionColor::Default, false, cx)),
                 };
                 line.on_click(cx.listener(move |editor, _, _, cx| {
+                    if editor.press_became_option_drag() {
+                        return;
+                    }
                     editor.pick_choice(choice.clone(), cx);
                 }))
                 .into_any_element()
             })
             .collect();
 
+        // A status's groups are named above their options.
+        for (position, &line) in lines.iter().enumerate() {
+            match line {
+                OptionLine::Heading(group) => {
+                    let heading = div()
+                        .px(px(10.))
+                        .pt(px(6.))
+                        .pb(px(2.))
+                        .text_size(px(12.))
+                        .text_color(theme::palette(cx).text_muted)
+                        .child(status_group_name(group));
+                    let next = lines.get(position + 1).copied();
+                    let heading = self.option_drop_target(heading, line, next, cx);
+                    // After the options and headings listed so far.
+                    choices.insert(position.min(choices.len()), heading.into_any_element());
+                }
+                OptionLine::Option(..) => {}
+            }
+        }
+
         self.menu_panel("options-menu", cx)
             .debug_selector(|| "options-menu".to_string())
+            .on_mouse_move(cx.listener(|editor, event: &MouseMoveEvent, _, cx| {
+                if event.pressed_button == Some(MouseButton::Left) {
+                    editor.update_option_drag(event.position, cx);
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|editor, _, _, cx| editor.finish_option_drag(cx)),
+            )
             .child(filter_line)
             .child(div().pt(px(4.)).children(choices))
             .on_mouse_down_out(cx.listener(|editor, _, _, cx| {

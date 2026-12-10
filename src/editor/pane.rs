@@ -21,7 +21,7 @@ use super::block_drag::BlockDrag;
 use super::block_selection::{BlockSelection, Marquee, PendingMarquee};
 use super::{
     BLOCK_LIST_OVERDRAW, BlockLayouts, ListItem, block_flash, card_drag, caret_motion, column_drag,
-    column_resize, material, page_cover, row_selection, whiteboard_view,
+    column_resize, material, option_drag, page_cover, row_selection, whiteboard_view,
 };
 use crate::navigation::ScrollPlace;
 
@@ -134,6 +134,10 @@ pub(super) struct Pane {
     /// Where the header cells and the view menu's property lines were
     /// drawn in the last frame, for that drag.
     pub(super) column_drag_bounds: column_drag::ColumnDragBounds,
+    /// The option of a property being dragged to another place.
+    pub(super) option_drag: Option<option_drag::OptionDrag>,
+    /// The lines of options drawn, which a dragged one can land between.
+    pub(super) option_drag_bounds: option_drag::OptionDragBounds,
     /// Where the table's rows were drawn in the last frame, for the drag.
     pub(super) table_row_bounds: row_selection::TableRowsBounds,
     /// How wide a full-page gallery was drawn in the last frame: its
@@ -226,6 +230,8 @@ impl Pane {
             column_resize: None,
             column_drag: None,
             column_drag_bounds: Rc::default(),
+            option_drag: None,
+            option_drag_bounds: Rc::default(),
             table_row_bounds: Rc::default(),
             gallery_width: Rc::default(),
             gallery_card_heights: std::cell::RefCell::default(),

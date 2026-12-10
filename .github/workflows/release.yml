@@ -43,7 +43,7 @@ jobs:
       - name: Clone the core at the same tag
         uses: actions/checkout@v4
         with:
-          repository: Atelier-BrainHelper/atelier-core
+          repository: atelier-workspace/atelier-core
           ssh-key: ${{ secrets.CORE_DEPLOY_KEY }}
           ref: ${{ github.ref_name }}
           path: atelier-core
@@ -326,7 +326,7 @@ jobs:
           if curl -sSf -X POST \
               -H "Accept: application/vnd.github+json" \
               -H "Authorization: Bearer ${WEBSITE_TOKEN}" \
-              https://api.github.com/repos/Atelier-BrainHelper/atelier-website/dispatches \
+              https://api.github.com/repos/atelier-workspace/atelier-website/dispatches \
               -d "${payload}"; then
             echo "The website was told about ${TAG} (theme changed: ${theme_changed})."
           else

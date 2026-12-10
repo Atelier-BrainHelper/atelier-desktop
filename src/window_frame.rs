@@ -211,7 +211,11 @@ fn resize_edge(
 /// presses, or pressing them would also move the window.
 pub fn drag_area(id: &'static str, window: &mut Window, cx: &mut App) -> Stateful<Div> {
     let area = div().id(id);
-    if !matches!(window.window_decorations(), Decorations::Client { .. }) {
+    // macOS leaves the dragging to the app too (`app_owns_titlebar_drag`),
+    // so that a press on a tab doesn't move the window.
+    if !cfg!(target_os = "macos")
+        && !matches!(window.window_decorations(), Decorations::Client { .. })
+    {
         return area;
     }
     // Whether the left button went down on this area and the mouse hasn't
@@ -236,7 +240,13 @@ pub fn drag_area(id: &'static str, window: &mut Window, cx: &mut App) -> Statefu
         }
     })
     .on_click(move |event, window, _| {
-        if can_maximize && event.click_count() == 2 {
+        if event.click_count() != 2 {
+            return;
+        }
+        if cfg!(target_os = "macos") {
+            // What the system's settings say a double click does.
+            window.titlebar_double_click();
+        } else if can_maximize {
             window.zoom_window();
         }
     })

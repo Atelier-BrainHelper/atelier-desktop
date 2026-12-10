@@ -451,7 +451,7 @@ dependencies = [
 
 [[package]]
 name = "atelier-core"
-version = "0.0.6"
+version = "0.0.7"
 dependencies = [
  "argon2",
  "bip39",
@@ -462,6 +462,7 @@ dependencies = [
  "rusqlite",
  "scraper",
  "serde",
+ "serde_json",
  "unicode-normalization",
  "unicode-segmentation",
  "uuid",
@@ -471,7 +472,7 @@ dependencies = [
 
 [[package]]
 name = "atelier-desktop"
-version = "0.0.6"
+version = "0.0.7"
 dependencies = [
  "ashpd",
  "atelier-core",

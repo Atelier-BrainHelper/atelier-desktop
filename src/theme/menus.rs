@@ -2,6 +2,8 @@
 //! (Cmd+K), the text menu, tooltips and notification cards. Every size is
 //! in pixels (macOS points).
 
+use super::{DOT_ORIGIN, DOT_PITCH, PAGE_INSET};
+
 /// and bottom.
 pub const TOOLTIP_PADDING_X: f32 = 8.;
 pub const TOOLTIP_PADDING_Y: f32 = 4.;
@@ -25,6 +27,42 @@ pub const MENU_BUTTON_GAP: f32 = 1.;
 /// Space between a table's column header and its property menu, under it.
 pub const HEADER_MENU_GAP: f32 = 4.;
 /// Rounding of a menu's corners.
+/// The toast: how far its top is from the bottom of the window, its
+/// padding and the space before its button.
+pub const TOAST_FROM_BOTTOM: f32 = 72.;
+pub const TOAST_PADDING_X: f32 = 14.;
+pub const TOAST_PADDING_Y: f32 = 10.;
+pub const TOAST_GAP: f32 = 16.;
+/// Where the page starts under the tab bar: three grid steps down, halfway
+/// between two rows of dots (see [`DOT_PITCH`]), like the sidebar's search
+/// field. Columns of tabs start on the grid.
+pub const TAB_BAR_HEIGHT: f32 = 3. * DOT_PITCH;
+/// A tab runs from the page's left edge to a column of dots, and from a row
+/// of dots to the second one under it ([`TAB_BAR_TOP`], [`TAB_HEIGHT`]).
+pub const TAB_WIDTH: f32 = 11. * DOT_PITCH + DOT_ORIGIN - PAGE_INSET;
+pub const TAB_HEIGHT: f32 = 2. * DOT_PITCH;
+/// The space above a tab: its top is on the first row of dots.
+pub const TAB_BAR_TOP: f32 = DOT_ORIGIN;
+pub const TAB_RADIUS: f32 = 8.;
+pub const TAB_PADDING_X: f32 = 10.;
+/// Half a grid step between two tabs.
+pub const TAB_GAP: f32 = DOT_PITCH / 2.;
+pub const TAB_ICON_SIZE: f32 = 16.;
+/// How far the pointer moves before a press on a tab drags it.
+pub const TAB_DRAG_THRESHOLD: f32 = 4.;
+/// How near the window's top the pointer brings the hidden bar out.
+pub const TAB_BAR_TRIGGER_HEIGHT: f32 = 18.;
+/// The line showing where a dragged tab will land.
+pub const TAB_DROP_LINE_WIDTH: f32 = 2.;
+/// How the tab bar slides in and out: a spring's pull and its damping.
+pub const TAB_BAR_STIFFNESS: f32 = 1600.;
+pub const TAB_BAR_DAMPING: f32 = 80.;
+/// The "New tab" page: a creation card's size, the width of what is under
+/// the cards, and the space between the blocks.
+pub const NEW_TAB_CARD_WIDTH: f32 = 200.;
+pub const NEW_TAB_CARD_HEIGHT: f32 = 168.;
+pub const NEW_TAB_WIDTH: f32 = 632.;
+pub const NEW_TAB_GAP: f32 = 16.;
 pub const MENU_RADIUS: f32 = 12.;
 /// Height of a menu button.
 pub const MENU_BUTTON_HEIGHT: f32 = 32.;

@@ -125,7 +125,7 @@ impl Editor {
 
     /// The property menu's "Sort ascending" and "Sort descending": sorts the
     /// shown view by the menu's property, or stops sorting by it if it is
-    /// already sorted that way. Closes the menu.
+    /// already sorted that way. The menu stays open.
     pub(super) fn sort_from_property_menu(
         &mut self,
         direction: SortDirection,
@@ -135,7 +135,6 @@ impl Editor {
             return;
         };
         let database_id = owner.database();
-        self.close_property_menu(cx);
         let Some(database) = self.workspace.database(database_id) else {
             return;
         };
@@ -146,7 +145,20 @@ impl Editor {
             Some(direction)
         };
         let view_id = view.id;
+        let Some(name) = database
+            .source()
+            .property(property)
+            .map(|definition| definition.name.clone())
+        else {
+            return;
+        };
         self.set_view_sort(owner, view_id, property, new_direction, cx);
+        let message = match new_direction {
+            Some(SortDirection::Ascending) => format!("Sorted by “{name}”, ascending"),
+            Some(SortDirection::Descending) => format!("Sorted by “{name}”, descending"),
+            None => format!("No longer sorted by “{name}”"),
+        };
+        self.show_toast(message, None, cx);
     }
 
     // --- Drawing --------------------------------------------------------------
@@ -343,7 +355,8 @@ mod tests {
         let (editor, cx) = open_editor_on(cx, workspace, books, Caret::new(0, 0));
         click("header-cell-0", cx);
         click("sort-ascending", cx);
-        assert!(!is_drawn("property-menu", cx), "the menu closes");
+        assert!(is_drawn("property-menu", cx), "the menu stays open");
+        assert!(is_drawn("toast", cx));
         assert_eq!(shown_titles(&editor, cx), ["Dune", "Emma", "Sapiens"]);
         cx.simulate_keystrokes("secondary-z");
         assert_eq!(shown_titles(&editor, cx), ["Sapiens", "Dune", "Emma"]);
@@ -356,7 +369,6 @@ mod tests {
         click("header-cell-1", cx);
         click("sort-descending", cx);
         assert_eq!(shown_titles(&editor, cx), ["Dune", "Sapiens", "Emma"]);
-        click("header-cell-1", cx);
         click("sort-descending", cx);
         assert_eq!(shown_titles(&editor, cx), ["Sapiens", "Dune", "Emma"]);
     }

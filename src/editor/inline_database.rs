@@ -1324,6 +1324,13 @@ mod tests {
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert!(is_drawn("page-palette", cx));
+        // "Back" returns to the databases, and one can be chosen again.
+        click("page-palette-back", cx);
+        cx.run_until_parked();
+        assert!(!is_drawn("page-palette-back", cx), "the first step");
+        cx.simulate_input("Books");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         editor.read_with(cx, |editor, _| {
@@ -1464,35 +1471,6 @@ mod tests {
             assert_eq!(
                 editor.page().blocks[1].kind,
                 BlockKind::DatabaseView { database: books }
-            );
-        });
-    }
-
-    #[gpui::test]
-    fn the_view_settings_change_a_view_block_source(cx: &mut TestAppContext) {
-        let (mut workspace, notes, books) = notes_with_books(1);
-        workspace.create_database("Films");
-        let block = workspace.page(notes).unwrap().blocks[1].id;
-        let owner = ViewsOwner::Block {
-            page: notes,
-            block,
-            database: books,
-        };
-        let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
-        editor.update(cx, |editor, cx| editor.toggle_view_menu(owner, cx));
-        cx.run_until_parked();
-        click("view-data-source", cx);
-        cx.run_until_parked();
-        assert!(!is_drawn("view-menu", cx));
-        editor.read_with(cx, |editor, _| {
-            let purpose = editor.page_palette.as_ref().map(|palette| palette.purpose);
-            assert_eq!(
-                purpose,
-                Some(super::super::page_palette::PalettePurpose::ChangeSource {
-                    page: notes,
-                    block,
-                    database: books,
-                })
             );
         });
     }

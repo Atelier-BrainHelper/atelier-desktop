@@ -440,8 +440,8 @@ impl Editor {
             }))
     }
 
-    /// The "Import" section: a whole workspace exported from another app,
-    /// imported to the top level.
+    /// The "Import" section: a whole workspace of another app, imported to
+    /// the top level.
     fn render_import_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .mt(px(12.))
@@ -457,14 +457,17 @@ impl Editor {
                     div()
                         .text_size(px(12.))
                         .text_color(theme::palette(cx).text_muted)
-                        .child("A workspace exported from Notion as HTML (.zip)"),
+                        .child(
+                            "Bring your notes from another app: drop its export, and \
+                             edit them here. One undo takes an import back.",
+                        ),
                 ),
             )
             .when(!self.is_read_only(), |section| {
                 section.child(
                     div()
-                        .id("settings-import-workspace")
-                        .debug_selector(|| "settings-import-workspace".to_string())
+                        .id("settings-import")
+                        .debug_selector(|| "settings-import".to_string())
                         .px(px(8.))
                         .py(px(4.))
                         .rounded(px(4.))
@@ -472,10 +475,10 @@ impl Editor {
                         .cursor(CursorStyle::PointingHand)
                         .hover(|style| style.bg(theme::palette(cx).stroke))
                         .flex_none()
-                        .child("Import a Notion workspace…")
+                        .child("Import…")
                         .on_click(cx.listener(|editor, _, _, cx| {
                             editor.close_settings(cx);
-                            editor.choose_import_files(ImportDestination::TopLevel, cx);
+                            editor.open_import_dialog(ImportDestination::TopLevel, cx);
                         })),
                 )
             })
@@ -1126,7 +1129,7 @@ mod tests {
         let (_editor, cx) = open_editor(cx, PAGE, Caret::new(1, 0));
         cx.simulate_keystrokes("secondary-,");
         cx.simulate_input("notion");
-        assert!(is_drawn("settings-import-workspace", cx), "Import");
+        assert!(is_drawn("settings-import", cx), "Import");
         assert!(!is_drawn("settings-shortcuts", cx));
     }
 }

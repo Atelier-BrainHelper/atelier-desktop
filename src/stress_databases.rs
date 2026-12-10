@@ -405,6 +405,7 @@ fn fill_task_rows(
                 PropertyValue::Date {
                     start: due,
                     end: None,
+                    reminder: None,
                 },
             ));
         }

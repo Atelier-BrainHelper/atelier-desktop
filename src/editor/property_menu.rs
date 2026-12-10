@@ -25,17 +25,19 @@ use atelier_core::{
     SortDirection, StatusGroup, StatusOption, ViewsOwner,
 };
 use gpui::{
-    AnyElement, ClickEvent, ClipboardItem, Context, MouseDownEvent, Pixels, Point, SharedString,
-    div, prelude::*, px,
+    AnyElement, ClickEvent, ClipboardItem, Context, MouseButton, MouseDownEvent, MouseMoveEvent,
+    Pixels, Point, SharedString, div, prelude::*, px,
 };
 
 use super::Editor;
 use super::cell_editing::{OPTION_COLORS, has_options, menu_line, options_of};
 use super::icon_picker::IconTarget;
 use super::menu::{self, Shortcut};
-use super::table::{option_pill, property_icon, property_icon_of};
+use super::option_drag::{OptionLine, listed_options, option_lines, status_group_name};
+use super::table::{option_pill, property_icon_of, property_icon_path};
 use super::text_field::TextField;
 use super::view_filters::is_filterable;
+use super::view_menu::ViewMenuPage;
 use super::view_sorts::{direction_icon, is_sortable, sort_direction_of};
 use crate::theme;
 
@@ -55,6 +57,9 @@ pub(super) struct PropertyMenu {
     /// settings button instead of under the property's header (which the
     /// view may hide).
     pub(super) opened_from_view_menu: bool,
+    /// Drawn there without coming from that list: after "Hide", or from a
+    /// toast. Deleting the property then just closes the menu.
+    pub(super) moved_under_view_settings: bool,
 }
 
 /// The press outside the property menu that closed it: which menu, and
@@ -197,6 +202,7 @@ impl Editor {
             name: TextField::new(definition.name.clone()),
             page: MenuPage::Main,
             opened_from_view_menu: false,
+            moved_under_view_settings: false,
         });
         cx.notify();
     }
@@ -210,6 +216,7 @@ impl Editor {
             name: TextField::default(),
             page: MenuPage::NewProperty,
             opened_from_view_menu: false,
+            moved_under_view_settings: false,
         });
         cx.notify();
     }
@@ -249,15 +256,30 @@ impl Editor {
             return;
         };
         cx.notify();
-        let Some(property) = menu.property else {
+        if let Some(property) = menu.property {
+            self.rename_property(menu.owner, property, menu.name.text());
+        }
+    }
+
+    /// Saves the name typed in the open menu, before an action that uses it.
+    fn commit_property_name(&mut self) {
+        let Some((owner, property)) = self.menu_target() else {
             return;
         };
-        let new_name = menu.name.text().trim().to_string();
-        let current_name = self
-            .workspace
-            .database(menu.owner.database())
-            .and_then(|database| database.source().property(property))
-            .map(|definition| definition.name.clone());
+        if let Some(name) = self
+            .property_menu
+            .as_ref()
+            .map(|menu| menu.name.text().to_string())
+        {
+            self.rename_property(owner, property, &name);
+        }
+    }
+
+    /// Gives a property a typed name, as one undo step. A blank name or the
+    /// same one changes nothing.
+    fn rename_property(&mut self, owner: ViewsOwner, property: PropertyId, typed_name: &str) {
+        let new_name = typed_name.trim().to_string();
+        let current_name = self.property_name(owner, property);
         if new_name.is_empty() || current_name.as_deref() == Some(new_name.as_str()) {
             return;
         }
@@ -265,12 +287,29 @@ impl Editor {
         report(
             &mut self.notice,
             self.workspace
-                .edit_database(menu.owner.database(), |database, rows| {
+                .edit_database(owner.database(), |database, rows| {
                     database
                         .source_mut()
                         .rename_property(property, new_name, rows.iter_mut())
                 }),
         );
+    }
+
+    /// The name of a property, `None` if it is gone.
+    fn property_name(&self, owner: ViewsOwner, property: PropertyId) -> Option<String> {
+        self.workspace
+            .database(owner.database())?
+            .source()
+            .property(property)
+            .map(|definition| definition.name.clone())
+    }
+
+    /// "‹ Edit properties": closes the property menu (saving its name) and
+    /// opens the view menu again on the list of properties.
+    fn back_to_view_menu_properties(&mut self, owner: ViewsOwner, cx: &mut Context<Self>) {
+        self.close_property_menu(cx);
+        self.toggle_view_menu(owner, cx);
+        self.show_view_menu_page(ViewMenuPage::EditProperties, cx);
     }
 
     /// Shows another page of the menu.
@@ -310,6 +349,7 @@ impl Editor {
             name: TextField::all_selected(name),
             page: MenuPage::Main,
             opened_from_view_menu: false,
+            moved_under_view_settings: false,
         });
         cx.notify();
     }
@@ -413,61 +453,96 @@ impl Editor {
         cx.notify();
     }
 
-    /// "Duplicate property", with its values.
+    /// "Duplicate property", with its values. The menu stays on the
+    /// original; the toast leads to the copy.
     fn duplicate_property(&mut self, cx: &mut Context<Self>) {
         let Some((owner, property)) = self.menu_target() else {
             return;
         };
-        let database = owner.database();
-        self.close_property_menu(cx);
+        self.commit_property_name();
+        let Some(name) = self.property_name(owner, property) else {
+            return;
+        };
         self.start_undo_step(EditKind::Other);
-        report(
+        let copy = report(
             &mut self.notice,
-            self.workspace.edit_database(database, |database, rows| {
-                database
-                    .source_mut()
-                    .duplicate_property(property, rows.iter_mut())
-            }),
+            self.workspace
+                .edit_database(owner.database(), |database, rows| {
+                    database
+                        .source_mut()
+                        .duplicate_property(property, rows.iter_mut())
+                }),
         );
+        if let Some(copy) = copy {
+            let message = format!(
+                "“{}” created",
+                self.property_name(owner, copy).unwrap_or(name)
+            );
+            self.show_toast(message, Some((owner, copy)), cx);
+        }
+        cx.notify();
     }
 
-    /// "Hide": the shown view stops showing the property (the view menu's
-    /// "Property visibility" shows it again). The values stay.
-    fn hide_property(&mut self, cx: &mut Context<Self>) {
+    /// "Hide" and "Show": the shown view stops or starts showing the
+    /// property. The values stay. The menu stays open, under the view
+    /// settings button: the column it was under may be gone.
+    fn toggle_property_hidden(&mut self, cx: &mut Context<Self>) {
         let Some((owner, property)) = self.menu_target() else {
             return;
         };
-        let database_id = owner.database();
-        self.close_property_menu(cx);
-        let Some(database) = self.workspace.database(database_id) else {
+        let Some(database) = self.workspace.database(owner.database()) else {
             return;
         };
-        let view = self.shown_view(owner, database).id;
-        self.set_property_hidden(owner, view, property, true, cx);
+        let view = self.shown_view(owner, database);
+        let (view_id, is_shown) = (view.id, view.shows(property));
+        if let Some(menu) = &mut self.property_menu {
+            menu.moved_under_view_settings |= !menu.opened_from_view_menu;
+            menu.opened_from_view_menu = true;
+        }
+        self.set_property_hidden(owner, view_id, property, is_shown, cx);
     }
 
-    /// "Copy": puts the property's name in the clipboard.
+    /// "Copy": keeps the property for "Paste", and puts its name in the
+    /// clipboard. The title can't be pasted.
     fn copy_property_name(&mut self, cx: &mut Context<Self>) {
         let Some((owner, property)) = self.menu_target() else {
             return;
         };
-        let database = owner.database();
-        if let Some(definition) = self
-            .workspace
-            .database(database)
-            .and_then(|database| database.source().property(property))
-        {
-            cx.write_to_clipboard(ClipboardItem::new_string(definition.name.clone()));
-        }
-        self.close_property_menu(cx);
+        self.commit_property_name();
+        let Some(database) = self.workspace.database(owner.database()) else {
+            return;
+        };
+        let Some(copied) = database.source().property(property).cloned() else {
+            return;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(copied.name.clone()));
+        let message = format!("“{}” was copied", copied.name);
+        self.copied_property = (copied.kind != PropertyType::Title).then_some(copied);
+        self.show_toast(message, None, cx);
+        cx.notify();
     }
 
-    /// "Delete property", with its values (Cmd+Z brings them back).
+    /// "Paste": adds the copied property after the menu's one. The menu
+    /// stays open.
+    fn paste_property(&mut self, cx: &mut Context<Self>) {
+        let Some((owner, after)) = self.menu_target() else {
+            return;
+        };
+        self.commit_property_name();
+        self.paste_property_after(owner, after, cx);
+    }
+
+    /// "Delete property", with its values (Cmd+Z brings them back). Opened
+    /// from "Edit properties", the list of the properties left comes back.
     fn delete_property(&mut self, cx: &mut Context<Self>) {
         let Some((owner, property)) = self.menu_target() else {
             return;
         };
         let database = owner.database();
+        let returns_to_list = self
+            .property_menu
+            .as_ref()
+            .is_some_and(|menu| menu.opened_from_view_menu && !menu.moved_under_view_settings);
         self.property_menu = None;
         self.start_undo_step(EditKind::Other);
         report(
@@ -476,7 +551,57 @@ impl Editor {
                 database.remove_property(property, rows.iter_mut())
             }),
         );
+        if returns_to_list {
+            self.toggle_view_menu(owner, cx);
+            self.show_view_menu_page(ViewMenuPage::EditProperties, cx);
+        }
         cx.notify();
+    }
+
+    /// "Paste" of the "+" menu: adds the copied property last, then shows
+    /// its menu, like a new property.
+    fn paste_as_new_property(&mut self, cx: &mut Context<Self>) {
+        let Some(owner) = self.property_menu.as_ref().map(|menu| menu.owner) else {
+            return;
+        };
+        let Some(last) = self
+            .workspace
+            .database(owner.database())
+            .and_then(|database| database.source().properties().last())
+            .map(|definition| definition.id)
+        else {
+            return;
+        };
+        let Some(pasted) = self.paste_property_after(owner, last, cx) else {
+            return;
+        };
+        self.open_property_menu(owner, pasted, cx);
+    }
+
+    /// Adds the copied property after `after`, as one undo step, and says
+    /// so. Returns the new property.
+    fn paste_property_after(
+        &mut self,
+        owner: ViewsOwner,
+        after: PropertyId,
+        cx: &mut Context<Self>,
+    ) -> Option<PropertyId> {
+        let copied = self.copied_property.clone()?;
+        self.start_undo_step(EditKind::Other);
+        let pasted = report(
+            &mut self.notice,
+            self.workspace
+                .edit_database(owner.database(), |database, rows| {
+                    database
+                        .source_mut()
+                        .paste_property(&copied, after, rows.iter_mut())
+                }),
+        )?;
+        if let Some(name) = self.property_name(owner, pasted) {
+            self.show_toast(format!("“{name}” was pasted"), None, cx);
+        }
+        cx.notify();
+        Some(pasted)
     }
 
     // --- Drawing ------------------------------------------------------------------
@@ -493,49 +618,15 @@ impl Editor {
         });
         let mut lines: Vec<AnyElement> = Vec::new();
         match (menu.page, definition) {
-            (MenuPage::NewProperty, _) => {
-                lines.push(menu_heading("Type", cx));
-                lines.extend(
-                    offered_types()
-                        .into_iter()
-                        .enumerate()
-                        .map(|(index, kind)| {
-                            let label = kind.label();
-                            menu_line(("new-property-type", index), cx)
-                                .child(property_icon(&kind, cx))
-                                .child(label)
-                                .on_click(cx.listener(move |editor, _, _, cx| {
-                                    editor.add_property_of_type(kind.clone(), cx);
-                                }))
-                                .into_any_element()
-                        }),
-                );
-            }
+            (MenuPage::NewProperty, _) => return self.render_new_property_menu(cx),
             (MenuPage::Main, Some(definition)) => {
                 return self.render_property_menu_main(menu, definition, cx);
             }
             (MenuPage::ChangeType, Some(definition)) => {
-                lines.push(back_line("Change type", cx));
-                lines.extend(
-                    offered_types()
-                        .into_iter()
-                        .enumerate()
-                        .map(|(index, kind)| {
-                            let is_current = discriminant(&kind) == discriminant(&definition.kind);
-                            menu_line(("change-type-to", index), cx)
-                                .child(property_icon(&kind, cx))
-                                .child(kind.label())
-                                .child(div().flex_1())
-                                .when(is_current, |line| line.child("✓"))
-                                .on_click(cx.listener(move |editor, _, _, cx| {
-                                    editor.change_property_type(kind.clone(), cx);
-                                }))
-                                .into_any_element()
-                        }),
-                );
+                return self.render_change_type_menu(definition, cx);
             }
             (MenuPage::EditProperty, Some(definition)) => {
-                lines.push(back_line("Edit property", cx));
+                lines.push(self.back_line("Edit property", cx));
                 if let PropertyType::Number { format } = &definition.kind {
                     lines.push(menu_heading("Number format", cx));
                     lines.extend(number_formats().into_iter().enumerate().map(
@@ -552,34 +643,7 @@ impl Editor {
                     ));
                 } else {
                     lines.push(menu_heading("Options · click one to change its colour", cx));
-                    lines.extend(options_of(&definition.kind).into_iter().enumerate().map(
-                        |(index, (option, name, color))| {
-                            menu_line(("edit-option", index), cx)
-                                .child(option_pill(name, color, false, cx))
-                                .child(div().flex_1())
-                                .child(
-                                    div()
-                                        .id(("remove-option", index))
-                                        .px(px(6.))
-                                        .rounded(px(4.))
-                                        .text_color(theme::palette(cx).text_muted)
-                                        .hover(|style| {
-                                            style
-                                                .bg(theme::palette(cx).stroke)
-                                                .text_color(theme::palette(cx).danger)
-                                        })
-                                        .child("×")
-                                        .on_click(cx.listener(move |editor, _, _, cx| {
-                                            cx.stop_propagation();
-                                            editor.remove_option(option, cx);
-                                        })),
-                                )
-                                .on_click(cx.listener(move |editor, _, _, cx| {
-                                    editor.recolor_option(option, cx);
-                                }))
-                                .into_any_element()
-                        },
-                    ));
+                    lines.extend(self.render_edited_options(menu.owner, definition, cx));
                 }
             }
             // The property was removed meanwhile (undo): nothing to show.
@@ -590,6 +654,170 @@ impl Editor {
             .into_any_element()
     }
 
+    /// The "+" menu: "Paste …" when a property is copied, then the types of
+    /// a new property.
+    fn render_new_property_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut panel = self.property_menu_panel(cx);
+        if let Some(copied) = &self.copied_property {
+            let paste = menu::button(
+                "paste-new-property",
+                "icons/clipboard-paste.svg",
+                action_label("Paste", &copied.name),
+                Shortcut::None,
+                cx,
+            )
+            .debug_selector(|| "paste-new-property".to_string())
+            .on_click(cx.listener(|editor, _, _, cx| editor.paste_as_new_property(cx)));
+            panel = panel
+                .child(menu::group().child(self.with_menu_hover(
+                    paste,
+                    ("property-menu-paste", 0),
+                    cx,
+                )))
+                .child(menu::separator(cx));
+        }
+        let types: Vec<AnyElement> = offered_types()
+            .into_iter()
+            .enumerate()
+            .map(|(index, kind)| {
+                let line = menu::button(
+                    ("new-property-type", index),
+                    property_icon_path(&kind),
+                    kind.label(),
+                    Shortcut::None,
+                    cx,
+                )
+                .on_click(cx.listener(move |editor, _, _, cx| {
+                    editor.add_property_of_type(kind.clone(), cx);
+                }));
+                self.with_menu_hover(line, ("property-menu-new-type", index), cx)
+                    .into_any_element()
+            })
+            .collect();
+        panel
+            .child(menu::title("Type", cx))
+            .child(menu::group().children(types))
+            .into_any_element()
+    }
+
+    /// "Change type": the types the property can become, its own ticked.
+    fn render_change_type_menu(
+        &self,
+        definition: &atelier_core::Property,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let types: Vec<AnyElement> = offered_types()
+            .into_iter()
+            .enumerate()
+            .map(|(index, kind)| {
+                let tick = if discriminant(&kind) == discriminant(&definition.kind) {
+                    Shortcut::Hint("✓")
+                } else {
+                    Shortcut::None
+                };
+                let line = menu::button(
+                    ("change-type-to", index),
+                    property_icon_path(&kind),
+                    kind.label(),
+                    tick,
+                    cx,
+                )
+                .on_click(cx.listener(move |editor, _, _, cx| {
+                    editor.change_property_type(kind.clone(), cx);
+                }));
+                self.with_menu_hover(line, ("property-menu-change-type", index), cx)
+                    .into_any_element()
+            })
+            .collect();
+        self.property_menu_panel(cx)
+            .child(menu::group().child(self.back_line("Change type", cx)))
+            .child(menu::group().children(types))
+            .into_any_element()
+    }
+
+    /// The first line of a sub-page: "‹" and its title, back to the first
+    /// page.
+    fn back_line(&self, title: &'static str, cx: &mut Context<Self>) -> AnyElement {
+        let back = menu::button(
+            "menu-back",
+            "icons/chevron-left.svg",
+            title,
+            Shortcut::None,
+            cx,
+        )
+        .on_click(cx.listener(|editor, _, _, cx| editor.show_menu_page(MenuPage::Main, cx)));
+        self.with_menu_hover(back, ("property-menu-sub-back", 0), cx)
+            .into_any_element()
+    }
+
+    /// The lines of "Edit property" for a property with options: each one
+    /// with the handle that moves it, its colour changed by a click, and
+    /// "×". A status's options are under their group's name.
+    fn render_edited_options(
+        &self,
+        owner: ViewsOwner,
+        definition: &atelier_core::Property,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let options = listed_options(&definition.kind);
+        let lines = option_lines(&definition.kind);
+        let property = definition.id;
+        let mut drawn = Vec::with_capacity(lines.len());
+        for (position, &line) in lines.iter().enumerate() {
+            let next = lines.get(position + 1).copied();
+            let OptionLine::Option(option, _) = line else {
+                if let OptionLine::Heading(group) = line {
+                    let heading = div().child(menu_heading(status_group_name(group), cx));
+                    drawn.push(
+                        self.option_drop_target(heading, line, next, cx)
+                            .into_any_element(),
+                    );
+                }
+                continue;
+            };
+            let Some((index, listed)) = options
+                .iter()
+                .enumerate()
+                .find(|(_, listed)| listed.id == option)
+            else {
+                continue;
+            };
+            let remove = div()
+                .id(("remove-option", index))
+                .px(px(6.))
+                .rounded(px(4.))
+                .text_color(theme::palette(cx).text_muted)
+                .hover(|style| {
+                    style
+                        .bg(theme::palette(cx).stroke)
+                        .text_color(theme::palette(cx).danger)
+                })
+                .child("×")
+                .on_click(cx.listener(move |editor, _, _, cx| {
+                    cx.stop_propagation();
+                    editor.remove_option(option, cx);
+                }));
+            let row = menu_line(("edit-option", index), cx)
+                .debug_selector(move || format!("edit-option-{index}"))
+                .when(self.is_option_dragged(option), |row| row.opacity(0.4))
+                .child(self.option_handle(index, owner, property, option, cx))
+                .child(option_pill(listed.name, listed.color, false, cx))
+                .child(div().flex_1())
+                .child(remove)
+                .on_click(cx.listener(move |editor, _, _, cx| {
+                    if editor.press_became_option_drag() {
+                        return;
+                    }
+                    editor.recolor_option(option, cx);
+                }));
+            drawn.push(
+                self.option_drop_target(row, line, next, cx)
+                    .into_any_element(),
+            );
+        }
+        drawn
+    }
+
     /// The panel of the property menu, closing it on a click outside.
     fn property_menu_panel(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         menu::panel("property-menu", cx)
@@ -598,6 +826,17 @@ impl Editor {
             .on_mouse_down_out(cx.listener(|editor, event, _, cx| {
                 editor.close_property_menu_on_press(event, cx);
             }))
+            // The menu hides the page from the mouse, so the page's own
+            // handlers don't see an option being dragged over it.
+            .on_mouse_move(cx.listener(|editor, event: &MouseMoveEvent, _, cx| {
+                if event.pressed_button == Some(MouseButton::Left) {
+                    editor.update_option_drag(event.position, cx);
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|editor, _, _, cx| editor.finish_option_drag(cx)),
+            )
     }
 
     /// The first page of the menu: the name, then the actions. The title
@@ -692,15 +931,18 @@ impl Editor {
             view_group = view_group.child(self.with_menu_hover(filter, hover_key(8), cx));
         }
         if !is_title {
-            let hide = menu::button(
-                "hide-property",
-                "icons/eye-off.svg",
-                "Hide",
-                Shortcut::None,
-                cx,
-            )
-            .debug_selector(|| "hide-property".to_string())
-            .on_click(cx.listener(|editor, _, _, cx| editor.hide_property(cx)));
+            let is_shown = self
+                .workspace
+                .database(menu.owner.database())
+                .is_some_and(|database| self.shown_view(menu.owner, database).shows(definition.id));
+            let (hide_icon, hide_label) = if is_shown {
+                ("icons/eye-off.svg", "Hide")
+            } else {
+                ("icons/eye.svg", "Show")
+            };
+            let hide = menu::button("hide-property", hide_icon, hide_label, Shortcut::None, cx)
+                .debug_selector(|| "hide-property".to_string())
+                .on_click(cx.listener(|editor, _, _, cx| editor.toggle_property_hidden(cx)));
             view_group = view_group.child(self.with_menu_hover(hide, hover_key(2), cx));
         }
 
@@ -720,13 +962,25 @@ impl Editor {
         let copy = menu::button(
             "copy-property",
             "icons/copy.svg",
-            "Copy",
+            action_label("Copy", &definition.name),
             Shortcut::None,
             cx,
         )
         .debug_selector(|| "copy-property".to_string())
         .on_click(cx.listener(|editor, _, _, cx| editor.copy_property_name(cx)));
         copy_group = copy_group.child(self.with_menu_hover(copy, hover_key(4), cx));
+        if let Some(copied) = &self.copied_property {
+            let paste = menu::button(
+                "paste-property",
+                "icons/clipboard-paste.svg",
+                action_label("Paste", &copied.name),
+                Shortcut::None,
+                cx,
+            )
+            .debug_selector(|| "paste-property".to_string())
+            .on_click(cx.listener(|editor, _, _, cx| editor.paste_property(cx)));
+            copy_group = copy_group.child(self.with_menu_hover(paste, hover_key(6), cx));
+        }
         if !is_title {
             let delete = menu::destructive_button(
                 "delete-property",
@@ -752,7 +1006,26 @@ impl Editor {
         .on_click(cx.listener(move |editor, _, window, cx| {
             editor.open_icon_picker_for(target, window.mouse_position(), cx)
         }));
+        // Opened from the view menu's "Edit properties", it leads back there.
+        let back_to_view_menu = menu.opened_from_view_menu.then(|| {
+            let owner = menu.owner;
+            let back = menu::button(
+                "property-menu-back",
+                "icons/chevron-left.svg",
+                "Edit properties",
+                Shortcut::None,
+                cx,
+            )
+            .debug_selector(|| "property-menu-back".to_string())
+            .on_click(cx.listener(move |editor, _, _, cx| {
+                editor.back_to_view_menu_properties(owner, cx);
+            }));
+            div()
+                .w_full()
+                .child(self.with_menu_hover(back, hover_key(9), cx))
+        });
         self.property_menu_panel(cx)
+            .children(back_to_view_menu)
             .child(menu::name_header(icon_square, name_field))
             .when(!is_title, |panel| {
                 panel.child(type_group).child(menu::separator(cx))
@@ -780,6 +1053,17 @@ fn report<T>(
         .ok()
 }
 
+/// "Copy Release date": an action and the property it is about, a long
+/// name cut so the menu keeps its width.
+fn action_label(action: &str, property_name: &str) -> String {
+    const LONGEST: usize = 22;
+    if property_name.chars().count() <= LONGEST {
+        return format!("{action} {property_name}");
+    }
+    let start: String = property_name.chars().take(LONGEST - 1).collect();
+    format!("{action} {}…", start.trim_end())
+}
+
 /// A small grey title inside a menu.
 fn menu_heading(text: &'static str, cx: &gpui::App) -> AnyElement {
     div()
@@ -789,15 +1073,5 @@ fn menu_heading(text: &'static str, cx: &gpui::App) -> AnyElement {
         .text_size(px(12.))
         .text_color(theme::palette(cx).text_muted)
         .child(text)
-        .into_any_element()
-}
-
-/// The first line of a sub-page: "‹" and its title, back to the first page.
-fn back_line(title: &'static str, cx: &mut Context<Editor>) -> AnyElement {
-    menu_line("menu-back", cx)
-        .font_weight(theme::UI_MEDIUM_WEIGHT)
-        .child(div().text_color(theme::palette(cx).text_muted).child("‹"))
-        .child(title)
-        .on_click(cx.listener(|editor, _, _, cx| editor.show_menu_page(MenuPage::Main, cx)))
         .into_any_element()
 }

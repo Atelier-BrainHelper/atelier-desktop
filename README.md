@@ -10,9 +10,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Atelier-BrainHelper/atelier-desktop/releases">Download</a>
+  <a href="https://github.com/atelier-workspace/atelier-desktop/releases">Download</a>
   ·
-  <a href="https://github.com/Atelier-BrainHelper/atelier-desktop/issues">Report a problem</a>
+  <a href="https://github.com/atelier-workspace/atelier-desktop/issues">Report a problem</a>
   ·
   <a href="DEVELOPING.md">Build it yourself</a>
 </p>
@@ -55,7 +55,7 @@ them in databases, and lay them out on whiteboards. Its principles:
 ## Install
 
 Download the latest version from the
-[Releases](https://github.com/Atelier-BrainHelper/atelier-desktop/releases):
+[Releases](https://github.com/atelier-workspace/atelier-desktop/releases):
 
 - **macOS** (Apple silicon): the `.dmg`. The app is not
   notarised yet: the first time, open it with a right-click › Open.
@@ -78,6 +78,15 @@ Atelier is built in three repositories:
 Because `atelier-core` isn't public yet, this repository can't be built on
 its own for now. [DEVELOPING.md](DEVELOPING.md) explains how the app is
 built, run and tested.
+
+**Made by a human, with Claude's help.** Atelier is developed with the help
+of Claude, Anthropic's AI, on the technical side (the Rust code): to get the
+most out of the technology and keep development moving. The concept and the
+design stay human-made as far as possible. I'm Alexandre, I design the
+project and its architecture, and I'm always glad to talk about the app: its
+direction, its problems and what comes next. Open an
+[issue](https://github.com/atelier-workspace/atelier-desktop/issues) to
+start.
 
 ## Licence
 
