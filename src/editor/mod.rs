@@ -119,6 +119,7 @@ mod mentions;
 mod menu;
 mod motion;
 mod navigation_gestures;
+mod new_tab_page;
 mod notice;
 mod notification_card;
 mod omnisearch;
@@ -144,6 +145,7 @@ mod sidebar_drag;
 mod sidebar_folds;
 mod sidebar_keyboard;
 mod sidebar_motion;
+mod tab_bar;
 mod table;
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -266,6 +268,23 @@ actions!(
         ToggleItalic,
         ToggleUnderline,
         ToggleStrikethrough,
+        NewTab,
+        CloseTab,
+        ReopenTab,
+        NextTab,
+        PreviousTab,
+        SelectTab1,
+        SelectTab2,
+        SelectTab3,
+        SelectTab4,
+        SelectTab5,
+        SelectTab6,
+        SelectTab7,
+        SelectTab8,
+        SelectLastTab,
+        NewPage,
+        NewDatabase,
+        NewWhiteboard,
         ToggleInlineCode,
         EditLink,
         ToggleEquation,
@@ -587,6 +606,26 @@ pub struct Editor {
     notice: Option<SharedString>,
     /// What was just done, said for a few seconds.
     toast: Option<toast::Toast>,
+    /// The window's tabs; the shown one's state is the editor's own fields.
+    tabs: tab_bar::EditorTabs,
+    /// Hidden by its shortcut, though there are several tabs.
+    tab_bar_hidden: bool,
+    /// Out because the pointer went to the top of the window.
+    tab_bar_revealed: bool,
+    /// How far the tabs are scrolled sideways.
+    tab_bar_scroll: ScrollHandle,
+    /// The tab being dragged along the bar.
+    tab_drag: Option<tab_bar::TabDrag>,
+    /// Where the tabs are saved, and what was last written there.
+    tabs_file: Option<crate::tabs_file::TabsFile>,
+    saved_tabs: crate::tabs_file::SavedTabs,
+    /// The bar sliding in or out.
+    tab_bar_motion: tab_bar::TabBarMotion,
+    /// The shown tab is on the "New tab" page: no document is.
+    on_new_tab: bool,
+    /// The last press held ⌘ (Ctrl elsewhere): what it opens goes in a new
+    /// tab.
+    press_wants_new_tab: bool,
     /// The property chosen with "Copy", for "Paste".
     copied_property: Option<Property>,
     /// The notification card shown in the window's corner, if any.
@@ -781,6 +820,7 @@ impl Editor {
         // Quitting (Cmd+Q, or closing the last window) saves, then tidies the
         // workspace up.
         cx.on_app_quit(|editor, cx| {
+            editor.save_tabs();
             editor.close_workspace(cx);
             async {}
         })
@@ -851,6 +891,16 @@ impl Editor {
             today: CalendarDate::today(),
             notice: None,
             toast: None,
+            tabs: crate::tabs::Tabs::new(None),
+            tab_bar_hidden: false,
+            tab_bar_revealed: false,
+            tab_bar_scroll: ScrollHandle::new(),
+            tab_drag: None,
+            tabs_file: None,
+            saved_tabs: Default::default(),
+            tab_bar_motion: Default::default(),
+            on_new_tab: false,
+            press_wants_new_tab: false,
             copied_property: None,
             notification_card: None,
             trash_panel_open: false,
@@ -1729,6 +1779,7 @@ impl Editor {
             || self.cancel_column_resize(cx)
             || self.cancel_column_drag(cx)
             || self.cancel_option_drag(cx)
+            || self.cancel_tab_drag(cx)
             || self.close_cover_picker(cx)
             || self.close_import_dialog(cx)
             || self.cancel_cover_reposition(cx)
@@ -2066,8 +2117,13 @@ impl Editor {
         if !readable {
             return self.report_unreadable_page(document_id, cx);
         }
-        let place_left = self.scroll_place();
-        self.history.visit(document_id, place_left);
+        if std::mem::take(&mut self.on_new_tab) {
+            // The "New tab" page is no step of the history.
+            self.history = NavigationHistory::new(document_id);
+        } else {
+            let place_left = self.scroll_place();
+            self.history.visit(document_id, place_left);
+        }
         self.show_current_document(cx);
     }
 
@@ -2215,6 +2271,16 @@ impl Editor {
             self.forget_deleted_pages();
             return cx.notify();
         };
+        if self.on_new_tab && self.other_tab_showing(restored_caret.page).is_none() {
+            self.open_document(restored_caret.page, cx);
+        }
+        // The change was in another tab's page: that tab shows it.
+        if self.panel_page() != Some(restored_caret.page)
+            && self.history.current_document() != restored_caret.page
+            && let Some(tab) = self.other_tab_showing(restored_caret.page)
+        {
+            self.select_tab(tab, cx);
+        }
         // The change was in the side panel's page: the panel shows it.
         if self.panel_page() == Some(restored_caret.page) {
             self.focus_pane(true, cx);
@@ -2245,6 +2311,7 @@ impl Editor {
         self.toast = None;
         // Leaving a document saves it at once, rather than 1 second later.
         self.save_now();
+        self.save_tabs();
         let document_id = self.history.current_document();
         self.expanded_in_sidebar
             .extend(self.workspace.ancestors(document_id));
@@ -2299,6 +2366,7 @@ impl Editor {
         self.pending_timing = Some(("page opened", Instant::now()));
         self.notice = None;
         self.save_now();
+        self.save_tabs();
         self.expanded_in_sidebar
             .extend(self.workspace.ancestors(page));
         self.forget_window_hover_state();
@@ -2517,7 +2585,10 @@ impl Editor {
             && let Some((object_start, object)) = self.object_at_point(block_index, event.position)
         {
             return match object {
-                InlineObject::Mention(page) => self.open_document(page, cx),
+                InlineObject::Mention(page) => {
+                    let in_new_tab = std::mem::take(&mut self.press_wants_new_tab);
+                    self.follow_link(page, in_new_tab, cx);
+                }
                 InlineObject::Equation => {
                     self.open_equation_editor_on(block_index, object_start, cx)
                 }
@@ -2621,6 +2692,12 @@ impl Editor {
             }
             return;
         }
+        if self.tab_drag.is_some() {
+            if button_is_held {
+                self.update_tab_drag(event.position, cx);
+            }
+            return;
+        }
         if self.pane.option_drag.is_some() {
             if button_is_held {
                 self.update_option_drag(event.position, cx);
@@ -2683,6 +2760,7 @@ impl Editor {
         self.finish_column_resize(cx);
         self.finish_column_drag(cx);
         self.finish_option_drag(cx);
+        self.finish_tab_drag(cx);
         self.finish_panel_resize(cx);
         self.finish_block_drag(cx);
         self.finish_marquee(cx);
@@ -3782,7 +3860,8 @@ impl Editor {
                             return;
                         }
                         window.focus(&editor.focus_handle, cx);
-                        editor.open_document(sub_page, cx);
+                        let in_new_tab = window.modifiers().secondary(cx);
+                        editor.follow_link(sub_page, in_new_tab, cx);
                     })),
             )
             .into_any_element()
@@ -4329,6 +4408,7 @@ impl EntityInputHandler for Editor {
         if self.pane.block_selection.is_some()
             || self.confirmation.is_some()
             || self.shows_whiteboard()
+            || self.on_new_tab
             || self.is_read_only()
         {
             return;
@@ -4351,7 +4431,11 @@ impl EntityInputHandler for Editor {
             let range = range_utf16.map(|utf16_range| self.field_range_from_utf16(&utf16_range));
             return self.field_replace_text(range, new_text, true, cx);
         }
-        if self.pane.block_selection.is_some() || self.shows_whiteboard() || self.is_read_only() {
+        if self.pane.block_selection.is_some()
+            || self.shows_whiteboard()
+            || self.on_new_tab
+            || self.is_read_only()
+        {
             return;
         }
         if !self.page().blocks[self.pane.caret.block].kind.has_text() {
@@ -4501,12 +4585,22 @@ impl Render for Editor {
         // draws itself with its own (see `side_panel`).
         self.put_in_place(false);
         self.keep_open_documents_valid(cx);
+        let wanted = self.tab_bar_is_wanted();
+        if self.tab_bar_motion.advance(wanted, Instant::now()) {
+            window.request_animation_frame();
+        }
+        if cx.reduce_motion() {
+            self.tab_bar_motion.settle();
+        }
         let showing_whiteboard = self.shows_whiteboard();
         if let Some(view) = &self.pane.whiteboard {
             // Neither the board nor the page under it may leave memory.
             self.workspace
                 .set_pages_in_view([view.id, self.pane.shown_page]);
             self.advance_whiteboard_glide(window);
+            self.forget_last_frame_bounds();
+            self.reset_block_layouts();
+        } else if self.on_new_tab {
             self.forget_last_frame_bounds();
             self.reset_block_layouts();
         } else {
@@ -4720,12 +4814,49 @@ impl Render for Editor {
                     editor.toggle_text_style(TextStyle::Underline, cx);
                 },
             ))
-            .on_action(Self::page_action(
-                cx,
-                |editor, _: &ToggleStrikethrough, _, cx| {
+            // With text selected, it strikes it; otherwise it hides or
+            // shows the tab bar.
+            .on_action(cx.listener(|editor, _: &ToggleStrikethrough, _, cx| {
+                let has_selection = editor.keys_go_to_page()
+                    && (!editor.selected_range().is_empty()
+                        || editor.pane.block_selection.is_some());
+                if has_selection {
                     editor.toggle_text_style(TextStyle::Strikethrough, cx);
-                },
-            ))
+                } else {
+                    editor.tab_bar_hidden = !editor.tab_bar_hidden;
+                    cx.notify();
+                }
+            }))
+            .on_action(cx.listener(|editor, _: &NewTab, _, cx| editor.open_new_tab(cx)))
+            .on_action(cx.listener(|editor, _: &NewPage, _, cx| {
+                editor.create_top_level_page(cx);
+            }))
+            .on_action(cx.listener(|editor, _: &NewDatabase, _, cx| {
+                editor.create_top_level_database(cx);
+            }))
+            .on_action(cx.listener(|editor, _: &NewWhiteboard, _, cx| {
+                editor.create_top_level_whiteboard(cx);
+            }))
+            .capture_any_mouse_down(cx.listener(|editor, event: &gpui::MouseDownEvent, _, cx| {
+                editor.press_wants_new_tab = event.modifiers.secondary(cx);
+            }))
+            .on_action(cx.listener(|editor, _: &CloseTab, _, cx| {
+                editor.close_tab(editor.tabs.active_index(), cx);
+            }))
+            .on_action(cx.listener(|editor, _: &ReopenTab, _, cx| editor.reopen_tab(cx)))
+            .on_action(cx.listener(|editor, _: &NextTab, _, cx| editor.cycle_tabs(true, cx)))
+            .on_action(cx.listener(|editor, _: &PreviousTab, _, cx| editor.cycle_tabs(false, cx)))
+            .on_action(cx.listener(|editor, _: &SelectTab1, _, cx| editor.select_tab(0, cx)))
+            .on_action(cx.listener(|editor, _: &SelectTab2, _, cx| editor.select_tab(1, cx)))
+            .on_action(cx.listener(|editor, _: &SelectTab3, _, cx| editor.select_tab(2, cx)))
+            .on_action(cx.listener(|editor, _: &SelectTab4, _, cx| editor.select_tab(3, cx)))
+            .on_action(cx.listener(|editor, _: &SelectTab5, _, cx| editor.select_tab(4, cx)))
+            .on_action(cx.listener(|editor, _: &SelectTab6, _, cx| editor.select_tab(5, cx)))
+            .on_action(cx.listener(|editor, _: &SelectTab7, _, cx| editor.select_tab(6, cx)))
+            .on_action(cx.listener(|editor, _: &SelectTab8, _, cx| editor.select_tab(7, cx)))
+            .on_action(cx.listener(|editor, _: &SelectLastTab, _, cx| {
+                editor.select_tab(editor.tabs.count() - 1, cx);
+            }))
             .on_action(Self::page_action(
                 cx,
                 |editor, _: &ToggleInlineCode, _, cx| {
@@ -4767,6 +4898,14 @@ impl Render for Editor {
             .on_action(Self::page_action(cx, Self::show_character_palette))
             .on_action(cx.listener(Self::go_back))
             .on_action(cx.listener(|editor, _: &OpenInFullPage, _, cx| {
+                // On the "New tab" page, the same keys open its search.
+                if editor.on_new_tab {
+                    return editor.open_page_palette(
+                        page_palette::PalettePurpose::Search,
+                        None,
+                        cx,
+                    );
+                }
                 editor.open_panel_in_full_page(cx);
             }))
             .on_action(cx.listener(Self::go_forward))
@@ -4808,13 +4947,13 @@ impl Render for Editor {
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .child(material::app_background(if showing_whiteboard {
+            .child(if showing_whiteboard {
                 // No dot of its own: the board draws its dots everywhere,
                 // under the sidebar too, following its zoom.
-                -theme::PAGE_CORNER_RADIUS - theme::DOT_ORIGIN
+                material::app_background(-theme::PAGE_CORNER_RADIUS - theme::DOT_ORIGIN, 0.)
             } else {
-                sidebar_layout.page_left
-            }))
+                material::app_background(sidebar_layout.page_left, self.page_top())
+            })
             .children(showing_whiteboard.then(|| {
                 // The board fills the window: a pinned sidebar is
                 // transparent, so the board shows through it.
@@ -4832,6 +4971,8 @@ impl Render for Editor {
                             .right_0()
                             .flex()
                             .flex_col()
+                            // Under the tab bar, when it has its room.
+                            .pt(px(self.tab_bar_room()))
                             .child(self.render_top_bar(window, cx))
                             .children(self.render_read_only_banner(cx))
                             .children(self.render_notice(cx))
@@ -4855,7 +4996,7 @@ impl Render for Editor {
                 div()
                     .absolute()
                     .left(px(sidebar_layout.page_left))
-                    .top(px(theme::PAGE_INSET))
+                    .top(px(self.page_top()))
                     .right(px(theme::PAGE_INSET))
                     .bottom(px(theme::PAGE_INSET))
                     .rounded(px(theme::PAGE_CORNER_RADIUS))
@@ -4870,36 +5011,44 @@ impl Render for Editor {
                     .capture_any_mouse_down(cx.listener(|editor, _, _, cx| {
                         editor.focus_pane(false, cx);
                     }))
-                    .child(self.render_top_bar(window, cx))
-                    .children(self.render_read_only_banner(cx))
-                    .children(self.render_notice(cx))
-                    .children(self.render_trash_bar(cx))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .relative()
-                            // After ⌘O, the page's content appears while
-                            // the side panel grows into the page.
-                            .opacity(self.panel_motion.page_content_opacity())
-                            .on_scroll(cx.listener(Self::scroll_table_sideways))
+                    .map(|card| {
+                        if self.on_new_tab {
+                            return card
+                                .child(self.render_new_tab_page(window, cx))
+                                // The search's field receives typed text.
+                                .child(self.render_input_fallback(cx));
+                        }
+                        card.child(self.render_top_bar(window, cx))
+                            .children(self.render_read_only_banner(cx))
+                            .children(self.render_notice(cx))
+                            .children(self.render_trash_bar(cx))
                             .child(
-                                list(
-                                    self.pane.block_list.clone(),
-                                    cx.processor(|editor, item_index, window, cx| {
-                                        editor.with_pane(false, |editor| {
-                                            editor.render_list_item(item_index, window, cx)
-                                        })
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .relative()
+                                    // After ⌘O, the page's content appears while
+                                    // the side panel grows into the page.
+                                    .opacity(self.panel_motion.page_content_opacity())
+                                    .on_scroll(cx.listener(Self::scroll_table_sideways))
+                                    .child(
+                                        list(
+                                            self.pane.block_list.clone(),
+                                            cx.processor(|editor, item_index, window, cx| {
+                                                editor.with_pane(false, |editor| {
+                                                    editor.render_list_item(item_index, window, cx)
+                                                })
+                                            }),
+                                        )
+                                        .size_full(),
+                                    )
+                                    .when(!self.draws_unfocused_pane(), |blocks| {
+                                        blocks.child(self.render_input_fallback(cx))
                                     }),
-                                )
-                                .size_full(),
                             )
-                            .when(!self.draws_unfocused_pane(), |blocks| {
-                                blocks.child(self.render_input_fallback(cx))
-                            }),
-                    )
-                    .children(self.render_database_drop_outline(cx))
-                    .children(side_panel)
+                            .children(self.render_database_drop_outline(cx))
+                            .children(side_panel)
+                    })
                     .child({
                         // Measures the page's area, for the page a side
                         // panel grows over (see `side_panel`).
@@ -4915,7 +5064,10 @@ impl Render for Editor {
         // The floating menus belong to the pane with the keyboard.
         self.put_in_place(self.panel_has_focus);
         let content = content
+            .child(self.render_tab_bar_reveal(sidebar_layout.page_left, cx))
+            .children(self.render_tab_bar(sidebar_layout.page_left, window, cx))
             .child(self.render_sidebar(window, cx))
+            .children(self.render_tab_drag_cursor())
             .children(self.render_panel_resize_cursor())
             .children(self.render_swipe_arrow(window, cx))
             .children(self.render_marquee(cx))

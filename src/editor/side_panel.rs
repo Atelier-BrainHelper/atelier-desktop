@@ -145,6 +145,9 @@ impl Editor {
                 Some(self.shown_view(owner, database).page_opening)
             })
             .unwrap_or_default();
+        if std::mem::take(&mut self.press_wants_new_tab) {
+            return self.open_in_new_tab(row, cx);
+        }
         match page_opening {
             PageOpening::FullPage => self.open_document(row, cx),
             PageOpening::SidePanel => self.open_row_in_panel(row, false, cx),
@@ -157,7 +160,12 @@ impl Editor {
     /// its title, and gives the panel the keyboard. It replaces the
     /// panel's page if the panel is open. The history doesn't change. A row
     /// that can't be read is reported.
-    fn open_row_in_panel(&mut self, row: DocumentId, centred: bool, cx: &mut Context<Self>) {
+    pub(super) fn open_row_in_panel(
+        &mut self,
+        row: DocumentId,
+        centred: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self.workspace.open_page(row).is_none() {
             return self.report_unreadable_page(row, cx);
         }
@@ -202,7 +210,7 @@ impl Editor {
 
     /// Forgets the parked pane: the panel's, or the page a panel grew
     /// over. The page's pane stays in place.
-    fn drop_parked_pane(&mut self) {
+    pub(super) fn drop_parked_pane(&mut self) {
         self.put_in_place(false);
         self.parked_pane = None;
         self.parked_role = ParkedRole::Panel;

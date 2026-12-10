@@ -43,23 +43,24 @@ static GRAIN_TILE: LazyLock<Arc<Image>> = LazyLock::new(|| {
 /// The sheet behind the page: dots, then grain. The dots cover the whole
 /// window, edge to edge, on the grid the panels line up on; those under the
 /// page are skipped.
-pub(super) fn app_background(page_left: f32) -> impl IntoElement {
+pub(super) fn app_background(page_left: f32, page_top: f32) -> impl IntoElement {
     let dots = canvas(
         |_, _, _| (),
         move |bounds, _, window, cx| {
             let dot_colour = theme::palette(cx).dot;
             let width = f32::from(bounds.size.width);
             let height = f32::from(bounds.size.height);
-            let last_x = (page_left + theme::PAGE_CORNER_RADIUS).min(width);
             let mut dot_y = theme::DOT_ORIGIN;
             while dot_y <= height {
                 let mut dot_x = theme::DOT_ORIGIN;
-                while dot_x <= last_x {
-                    paint_background_dot(
-                        bounds.origin + point(px(dot_x), px(dot_y)),
-                        dot_colour,
-                        window,
-                    );
+                while dot_x <= width {
+                    if is_background_dot_seen(dot_x, dot_y, page_left, page_top) {
+                        paint_background_dot(
+                            bounds.origin + point(px(dot_x), px(dot_y)),
+                            dot_colour,
+                            window,
+                        );
+                    }
                     dot_x += theme::DOT_PITCH;
                 }
                 dot_y += theme::DOT_PITCH;
@@ -77,6 +78,13 @@ pub(super) fn app_background(page_left: f32) -> impl IntoElement {
         .size_full()
         .child(dots)
         .child(paper_grain(PaperCorners::Square, theme::BACKGROUND_GRAIN))
+}
+
+/// Whether a dot shows: left of the page, or above it when the tab bar has
+/// pushed it down. The page's rounded corners show the dots under them.
+fn is_background_dot_seen(x: f32, y: f32, page_left: f32, page_top: f32) -> bool {
+    x <= page_left + theme::PAGE_CORNER_RADIUS
+        || (page_top > theme::PAGE_INSET && y <= page_top + theme::PAGE_CORNER_RADIUS)
 }
 
 /// Paints one dot of the app's background (or of a whiteboard) centred on
@@ -767,6 +775,14 @@ fn paint_grain_tiles(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dots_show_above_a_page_the_tab_bar_pushed_down() {
+        let above_the_page = |page_top| is_background_dot_seen(600., 27., 252., page_top);
+        assert!(above_the_page(theme::TAB_BAR_HEIGHT));
+        assert!(!above_the_page(theme::PAGE_INSET));
+        assert!(is_background_dot_seen(9., 600., 252., theme::PAGE_INSET));
+    }
     use atelier_core::{Block, BlockKind, Caret, Workspace};
     use gpui::TestAppContext;
 

@@ -169,6 +169,19 @@ impl Editor {
             editor.close_page_menu(cx);
             editor.copy_page_after(page, page, cx);
         }));
+        let new_tab = menu::button(
+            "page-menu-new-tab",
+            "icons/plus.svg",
+            "Open in new tab",
+            Shortcut::None,
+            cx,
+        )
+        .debug_selector(|| "page-menu-new-tab".to_string())
+        .on_click(cx.listener(move |editor, _, window, cx| {
+            window.focus(&editor.focus_handle, cx);
+            editor.close_page_menu(cx);
+            editor.open_in_new_tab(page, cx);
+        }));
         let rename = menu::button(
             "page-menu-rename",
             "icons/pencil-line.svg",
@@ -281,6 +294,7 @@ impl Editor {
         );
         let export = self.with_menu_hover(export, ("page-menu", 6), cx);
         let copy = self.with_menu_hover(copy, ("page-menu", 0), cx);
+        let new_tab = self.with_menu_hover(new_tab, ("page-menu", 9), cx);
         let import_here = self.with_menu_hover(import_here, ("page-menu", 5), cx);
         let duplicate = self.with_menu_hover(duplicate, ("page-menu", 1), cx);
         let rename = self.with_menu_hover(rename, ("page-menu", 2), cx);
@@ -293,6 +307,7 @@ impl Editor {
                 .child(menu::title(title, cx))
                 .child(
                     menu::group()
+                        .child(new_tab)
                         .child(copy)
                         .when(!read_only, |group| {
                             group

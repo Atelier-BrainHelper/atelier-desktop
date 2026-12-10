@@ -46,6 +46,8 @@ mod sample;
 mod startup;
 mod stress_databases;
 mod system_accent;
+mod tabs;
+mod tabs_file;
 mod theme;
 mod update_atelier_button;
 mod updates;
@@ -200,6 +202,8 @@ fn open_editor_window_after_update(
     let window = cx
         .open_window(
             WindowOptions {
+                // The app moves its windows itself (`window_frame::drag_area`).
+                app_owns_titlebar_drag: true,
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 // Transparent title bar: our content goes up to the top edge
                 // of the window.
@@ -237,6 +241,9 @@ fn open_editor_window_after_update(
                     if let Ok(preferences_file) = preferences::PreferencesFile::in_app_data_folder()
                     {
                         editor.use_preferences_file(preferences_file);
+                    }
+                    if let Ok(tabs_file) = tabs_file::TabsFile::in_app_data_folder() {
+                        editor.use_tabs_file(tabs_file, cx);
                     }
                     editor.start_backups(cx);
                     editor.use_reminder_scheduler(std::rc::Rc::new(reminders::SystemReminders));
@@ -283,6 +290,8 @@ fn open_small_window<V: Render + 'static>(
     let window = cx
         .open_window(
             WindowOptions {
+                // The app moves its windows itself (`window_frame::drag_area`).
+                app_owns_titlebar_drag: true,
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Atelier".into()),

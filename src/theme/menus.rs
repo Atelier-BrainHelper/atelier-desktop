@@ -2,6 +2,8 @@
 //! (Cmd+K), the text menu, tooltips and notification cards. Every size is
 //! in pixels (macOS points).
 
+use super::{DOT_PITCH, PAGE_INSET};
+
 /// and bottom.
 pub const TOOLTIP_PADDING_X: f32 = 8.;
 pub const TOOLTIP_PADDING_Y: f32 = 4.;
@@ -31,6 +33,33 @@ pub const TOAST_FROM_BOTTOM: f32 = 72.;
 pub const TOAST_PADDING_X: f32 = 14.;
 pub const TOAST_PADDING_Y: f32 = 10.;
 pub const TOAST_GAP: f32 = 16.;
+/// The tab bar (ADR 0056): the room it takes above the page, a tab's size,
+/// rounding and inner padding, the space between tabs and the size of the
+/// "+" and "×" icons.
+/// Every edge is on the dot grid (see [`DOT_PITCH`]): a tab starts on the
+/// first line, two steps high, and the page under the bar three steps down.
+pub const TAB_BAR_HEIGHT: f32 = PAGE_INSET + 3. * DOT_PITCH;
+pub const TAB_WIDTH: f32 = 12. * DOT_PITCH - TAB_GAP;
+pub const TAB_HEIGHT: f32 = 2. * DOT_PITCH;
+pub const TAB_RADIUS: f32 = 8.;
+pub const TAB_PADDING_X: f32 = 10.;
+pub const TAB_GAP: f32 = PAGE_INSET;
+pub const TAB_ICON_SIZE: f32 = 16.;
+/// How far the pointer moves before a press on a tab drags it.
+pub const TAB_DRAG_THRESHOLD: f32 = 4.;
+/// How near the window's top the pointer brings the hidden bar out.
+pub const TAB_BAR_TRIGGER_HEIGHT: f32 = 18.;
+/// The line showing where a dragged tab will land.
+pub const TAB_DROP_LINE_WIDTH: f32 = 2.;
+/// How the tab bar slides in and out: a spring's pull and its damping.
+pub const TAB_BAR_STIFFNESS: f32 = 1600.;
+pub const TAB_BAR_DAMPING: f32 = 80.;
+/// The "New tab" page: a creation card's size, the width of what is under
+/// the cards, and the space between the blocks.
+pub const NEW_TAB_CARD_WIDTH: f32 = 200.;
+pub const NEW_TAB_CARD_HEIGHT: f32 = 168.;
+pub const NEW_TAB_WIDTH: f32 = 632.;
+pub const NEW_TAB_GAP: f32 = 16.;
 pub const MENU_RADIUS: f32 = 12.;
 /// Height of a menu button.
 pub const MENU_BUTTON_HEIGHT: f32 = 32.;

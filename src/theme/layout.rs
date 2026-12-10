@@ -82,12 +82,13 @@ pub const SIDEBAR_ICON_SIZE: f32 = 18.;
 /// Space between two icons of the sidebar: icons sit every other column of
 /// dots.
 pub const SIDEBAR_ICON_GAP: f32 = DOT_PITCH;
-/// Space between the controls row and the search field: half a grid step,
-/// so that the field, [`SIDEBAR_SEARCH_HEIGHT`] tall, ends on a grid line.
-pub const SIDEBAR_SEARCH_TOP_GAP: f32 = DOT_PITCH / 2.;
-/// Height of the search field: two and a half grid steps, a larger target
-/// than a page row.
-pub const SIDEBAR_SEARCH_HEIGHT: f32 = 45.;
+/// Space between the controls row and the search field: one grid step, so
+/// that the field starts on a grid line, level with the page under the tab
+/// bar.
+pub const SIDEBAR_SEARCH_TOP_GAP: f32 = DOT_PITCH;
+/// Height of the search field: two grid steps, a larger target than a page
+/// row.
+pub const SIDEBAR_SEARCH_HEIGHT: f32 = 2. * DOT_PITCH;
 /// Height of the row holding the window buttons and the navigation.
 pub const SIDEBAR_CONTROLS_HEIGHT: f32 = 36.;
 /// Height of the footer's row of icons.
