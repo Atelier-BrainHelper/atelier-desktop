@@ -67,26 +67,6 @@ fn sidebar_icon_button(
         .child(sidebar_icon(icon_path, icon_size, theme::palette(cx).icon))
 }
 
-/// The row of favourite tiles under the search field. Favourites don't
-/// exist yet: the tiles are empty and do nothing, they only hold the place
-/// in the layout. `floating_amount` says how far the sidebar floats, which
-/// sets the tiles' fill.
-fn render_favourites_placeholder(floating_amount: f32, cx: &gpui::App) -> impl IntoElement {
-    div()
-        .id("sidebar-favourites")
-        .debug_selector(|| "sidebar-favourites".to_string())
-        .flex_none()
-        .flex()
-        .justify_between()
-        .children((0..theme::FAVOURITE_TILE_COUNT).map(|_| {
-            div()
-                .w(px(theme::FAVOURITE_TILE_WIDTH))
-                .h(px(theme::FAVOURITE_TILE_HEIGHT))
-                .rounded(px(theme::FAVOURITE_TILE_RADIUS))
-                .bg(theme::palette(cx).sidebar_field(floating_amount))
-        }))
-}
-
 /// The action of a back or forward button, for its tooltip.
 fn history_action(element_id: &str) -> Box<dyn gpui::Action> {
     if element_id.ends_with("back") {
@@ -103,15 +83,15 @@ impl Editor {
     /// The rows of a database are never listed (there may be thousands):
     /// its table shows them. A database made by a view block is listed only
     /// through the pages that show it, as long as one does. None while the
-    /// "Private" section is folded; all of them, fading, while it folds.
+    /// "Documents" section is folded; all of them, fading, while it folds.
     fn sidebar_rows(&self) -> Vec<SidebarRow> {
         let mut rows = Vec::new();
-        let private_section_shows_pages =
-            self.private_section_open || self.sidebar_folds.is_moving(FoldTarget::PrivateSection);
+        let private_section_shows_pages = self.documents_section_open
+            || self.sidebar_folds.is_moving(FoldTarget::DocumentsSection);
         if !private_section_shows_pages {
             return rows;
         }
-        let section_fold = self.sidebar_folds.amount(FoldTarget::PrivateSection);
+        let section_fold = self.sidebar_folds.amount(FoldTarget::DocumentsSection);
         // Rows still to place, the next one last: popping from the end walks
         // the tree depth first, which is the order of the sidebar.
         let mut pending_rows: Vec<SidebarRow> = self
@@ -161,7 +141,7 @@ impl Editor {
     /// The pages of the visible rows, top to bottom: what the keyboard
     /// walks through.
     pub(super) fn visible_sidebar_pages(&self) -> Vec<DocumentId> {
-        if !self.private_section_open {
+        if !self.documents_section_open {
             return Vec::new();
         }
         self.sidebar_rows()
@@ -200,12 +180,12 @@ impl Editor {
         cx.notify();
     }
 
-    /// Folds or unfolds the "Private" section's pages, with the same
+    /// Folds or unfolds the "Documents" section's pages, with the same
     /// two-beat animation as a page's sub-pages.
-    pub(super) fn toggle_private_section(&mut self, cx: &mut Context<Self>) {
-        self.private_section_open = !self.private_section_open;
+    pub(super) fn toggle_documents_section(&mut self, cx: &mut Context<Self>) {
+        self.documents_section_open = !self.documents_section_open;
         self.sidebar_folds
-            .start(FoldTarget::PrivateSection, self.private_section_open);
+            .start(FoldTarget::DocumentsSection, self.documents_section_open);
         cx.notify();
     }
 
@@ -262,7 +242,7 @@ impl Editor {
     }
 
     /// The sidebar, as designed in Figma ("Paper Mac"): the window controls,
-    /// search, the favourites, the "Private" pages, and the workspace
+    /// search, the "Favourites" list, the "Documents" pages, and the workspace
     /// footer. Pinned, every part starts on a line of the dot grid: the
     /// rows are one or two grid steps tall (see `theme::DOT_PITCH`).
     /// Pinned, it sits on the app's background; floating, it is a frosted
@@ -335,13 +315,13 @@ impl Editor {
                             .flex_col()
                             .gap(px(theme::SIDEBAR_SECTION_GAP))
                             .child(self.render_search_field(layout.floating_amount, cx))
-                            .child(render_favourites_placeholder(layout.floating_amount, cx))
+                            .child(self.render_favourites_section(cx))
                             .child(
                                 div()
                                     .flex()
                                     .flex_col()
                                     .gap(px(theme::SIDEBAR_HEADING_TO_ROWS_GAP))
-                                    .child(self.render_private_heading(cx))
+                                    .child(self.render_documents_heading(cx))
                                     .child(div().flex().flex_col().children(rows)),
                             )
                             // The empty space under the pages moves the
@@ -497,15 +477,15 @@ impl Editor {
             }))
     }
 
-    /// The "Private" heading: a click folds or unfolds its pages.
-    fn render_private_heading(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let chevron = if self.private_section_open {
+    /// The "Documents" heading: a click folds or unfolds its pages.
+    fn render_documents_heading(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let chevron = if self.documents_section_open {
             "icons/chevron-down.svg"
         } else {
             "icons/chevron-right.svg"
         };
         div()
-            .id("private-section")
+            .id("documents-section")
             .h(px(theme::SIDEBAR_HEADING_HEIGHT))
             .flex_none()
             .flex()
@@ -518,13 +498,13 @@ impl Editor {
             .text_size(px(theme::SIDEBAR_HEADING_TEXT_SIZE))
             .line_height(px(theme::SIDEBAR_HEADING_HEIGHT))
             .text_color(theme::palette(cx).text_muted)
-            .child("Private")
+            .child("Documents")
             .child(sidebar_icon(
                 chevron,
                 theme::SIDEBAR_ICON_SIZE,
                 theme::palette(cx).text_muted,
             ))
-            .on_click(cx.listener(|editor, _, _, cx| editor.toggle_private_section(cx)))
+            .on_click(cx.listener(|editor, _, _, cx| editor.toggle_documents_section(cx)))
     }
 
     /// The footer: a new page, the settings, a new database and the trash,
@@ -1018,6 +998,7 @@ impl Editor {
                         .child(div().w(px(8.)))
                 },
             )
+            .children(self.render_favourite_star(cx))
             .child(
                 // A long path scrolls sideways (a vertical wheel scrolls it
                 // too) instead of pushing the window buttons out.
@@ -1164,7 +1145,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_private_section_folds_and_unfolds_like_a_page(cx: &mut TestAppContext) {
+    fn the_documents_section_folds_and_unfolds_like_a_page(cx: &mut TestAppContext) {
         let mut workspace = Workspace::new();
         let page = workspace.create_page("Today");
         workspace.create_page("Tomorrow");
@@ -1179,7 +1160,7 @@ mod tests {
                 }
             };
 
-            editor.toggle_private_section(cx);
+            editor.toggle_documents_section(cx);
             assert_eq!(editor.sidebar_rows().len(), 2, "still drawn while folding");
             assert!(
                 editor.visible_sidebar_pages().is_empty(),
@@ -1189,7 +1170,7 @@ mod tests {
             play_to_the_end(editor, later);
             assert!(editor.sidebar_rows().is_empty(), "gone once folded");
 
-            editor.toggle_private_section(cx);
+            editor.toggle_documents_section(cx);
             let rows = editor.sidebar_rows();
             assert_eq!(rows.len(), 2, "unfolding shows the pages");
             assert_eq!(rows[0].fold.push, 0., "room not open yet");
