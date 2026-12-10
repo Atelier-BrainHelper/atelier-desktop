@@ -569,6 +569,8 @@ pub struct Editor {
     sidebar_row_bounds: SidebarRowsBounds,
     /// The sidebar row the keyboard acts on, after a click on it.
     sidebar_keyboard_page: Option<DocumentId>,
+    /// The pages selected in the sidebar with Shift+click.
+    sidebar_selection: Vec<DocumentId>,
     /// The sidebar rows' hover highlights, fading after the mouse leaves.
     sidebar_hover_trail: hover_trail::HoverTrail<DocumentId>,
     /// The hover highlights of the links to sub-pages in the page.
@@ -875,6 +877,7 @@ impl Editor {
             sidebar_press_dragged: false,
             sidebar_row_bounds: Rc::default(),
             sidebar_keyboard_page: None,
+            sidebar_selection: Vec::new(),
             sidebar_hover_trail: hover_trail::HoverTrail::default(),
             page_link_hover_trail: hover_trail::HoverTrail::default(),
             menu_hover_trail: hover_trail::HoverTrail::default(),
@@ -1218,6 +1221,7 @@ impl Editor {
         // and takes the keyboard back from the sidebar's tree.
         self.close_fields(cx);
         self.sidebar_keyboard_page = None;
+        self.sidebar_selection.clear();
         self.pane.caret = caret;
         self.pane.selection_anchor = caret.offset;
         self.pane.block_selection = None;

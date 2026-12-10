@@ -61,6 +61,30 @@ impl Editor {
         self.after_page_left_the_tree(&trashed, cx);
     }
 
+    /// Delete on a selection of the sidebar: they all go to the Bin, in one
+    /// undo step. A page under another selected one goes with it.
+    pub(super) fn move_pages_to_trash(&mut self, pages: &[DocumentId], cx: &mut Context<Self>) {
+        self.page_menu = None;
+        if pages.iter().any(|&page| self.refuses_for_import(page)) {
+            return cx.notify();
+        }
+        let topmost: Vec<DocumentId> = pages
+            .iter()
+            .copied()
+            .filter(|&page| {
+                let ancestors = self.workspace.ancestors(page);
+                !ancestors.iter().any(|ancestor| pages.contains(ancestor))
+            })
+            .collect();
+        self.start_undo_step(EditKind::Other);
+        for page in topmost {
+            if let Some(trashed) = self.workspace.move_to_trash(page) {
+                self.after_page_left_the_tree(&trashed, cx);
+            }
+        }
+        cx.notify();
+    }
+
     /// "Restore", from the trash panel or the bar of a trashed page: the page
     /// goes back where it was (or at the top level), and the sidebar shows
     /// it there.

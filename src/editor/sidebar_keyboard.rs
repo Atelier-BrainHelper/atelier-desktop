@@ -43,6 +43,25 @@ impl Editor {
         cx.notify();
     }
 
+    /// Shift+click: selects the pages listed from the active row (or the
+    /// open page) to `page`. The active row stays, so that another
+    /// Shift+click changes the other end.
+    pub(super) fn select_sidebar_range(&mut self, page: DocumentId, cx: &mut Context<Self>) {
+        let listed = self.visible_sidebar_pages();
+        let anchor = self
+            .sidebar_keyboard_page
+            .filter(|anchor| listed.contains(anchor))
+            .unwrap_or_else(|| self.history.current_document());
+        let position = |wanted| listed.iter().position(|&listed_page| listed_page == wanted);
+        let Some(end) = position(page) else {
+            return;
+        };
+        let start = position(anchor).unwrap_or(end);
+        self.sidebar_selection = listed[start.min(end)..=start.max(end)].to_vec();
+        self.sidebar_keyboard_page = Some(listed[start]);
+        cx.notify();
+    }
+
     /// The active row's page, for Cmd+C, Cmd+V and Cmd+D: only while the
     /// mouse is over the sidebar and no block of the page is selected.
     fn sidebar_shortcut_target(&self) -> Option<DocumentId> {
@@ -64,6 +83,7 @@ impl Editor {
     pub(super) fn leave_sidebar_keyboard(&mut self, cx: &mut Context<Self>) -> bool {
         let was_on_tree = self.sidebar_keyboard_target().is_some();
         self.sidebar_keyboard_page = None;
+        self.sidebar_selection.clear();
         if was_on_tree {
             cx.notify();
         }
@@ -181,7 +201,12 @@ impl Editor {
         let Some(page) = self.sidebar_shortcut_target() else {
             return false;
         };
-        self.move_page_to_trash(page, cx);
+        let selection = std::mem::take(&mut self.sidebar_selection);
+        if selection.contains(&page) {
+            self.move_pages_to_trash(&selection, cx);
+        } else {
+            self.move_page_to_trash(page, cx);
+        }
         true
     }
 
@@ -361,6 +386,60 @@ mod tests {
         editor.read_with(cx, |editor, _| {
             editor.workspace.info(page).unwrap().title.clone()
         })
+    }
+
+    fn shift_click_row(editor: &Entity<Editor>, page: DocumentId, cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        let center = editor.read_with(cx, |editor, _| {
+            let rows = editor.sidebar_row_bounds.borrow();
+            rows.iter()
+                .find(|row| row.page == page)
+                .unwrap()
+                .bounds
+                .center()
+        });
+        cx.simulate_mouse_move(center, None, Modifiers::none());
+        cx.simulate_click(center, Modifiers::shift());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn shift_click_selects_a_range_and_delete_bins_it(cx: &mut TestAppContext) {
+        let (editor, cx, pages) = tree(cx);
+        let listed = roots(&editor, cx);
+        click_row(&editor, listed[0], cx);
+        shift_click_row(&editor, listed[2], cx);
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.sidebar_selection, listed[..3]);
+            assert_eq!(editor.history.current_document(), listed[0], "not opened");
+        });
+        shift_click_row(&editor, listed[1], cx);
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.sidebar_selection, listed[..2]);
+        });
+        cx.simulate_keystrokes("delete");
+        assert_eq!(roots(&editor, cx), listed[2..]);
+        cx.simulate_keystrokes("secondary-z");
+        assert_eq!(roots(&editor, cx), listed, "one undo brings them all back");
+        assert!(!pages.is_empty());
+    }
+
+    #[gpui::test]
+    fn a_click_or_escape_drops_the_selection(cx: &mut TestAppContext) {
+        let (editor, cx, _) = tree(cx);
+        let listed = roots(&editor, cx);
+        let selected = |editor: &Entity<Editor>, cx: &mut VisualTestContext| {
+            editor.read_with(cx, |editor, _| editor.sidebar_selection.len())
+        };
+        click_row(&editor, listed[0], cx);
+        shift_click_row(&editor, listed[1], cx);
+        assert_eq!(selected(&editor, cx), 2);
+        cx.simulate_keystrokes("escape");
+        assert_eq!(selected(&editor, cx), 0);
+        click_row(&editor, listed[0], cx);
+        shift_click_row(&editor, listed[1], cx);
+        click_row(&editor, listed[1], cx);
+        assert_eq!(selected(&editor, cx), 0);
     }
 
     #[gpui::test]

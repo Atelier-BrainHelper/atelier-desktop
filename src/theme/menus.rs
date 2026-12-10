@@ -2,7 +2,7 @@
 //! (Cmd+K), the text menu, tooltips and notification cards. Every size is
 //! in pixels (macOS points).
 
-use super::{DOT_PITCH, PAGE_INSET};
+use super::{DOT_ORIGIN, DOT_PITCH, PAGE_INSET};
 
 /// and bottom.
 pub const TOOLTIP_PADDING_X: f32 = 8.;
@@ -33,17 +33,20 @@ pub const TOAST_FROM_BOTTOM: f32 = 72.;
 pub const TOAST_PADDING_X: f32 = 14.;
 pub const TOAST_PADDING_Y: f32 = 10.;
 pub const TOAST_GAP: f32 = 16.;
-/// The tab bar (ADR 0056): the room it takes above the page, a tab's size,
-/// rounding and inner padding, the space between tabs and the size of the
-/// "+" and "×" icons.
-/// Every edge is on the dot grid (see [`DOT_PITCH`]): a tab starts on the
-/// first line, two steps high, and the page under the bar three steps down.
-pub const TAB_BAR_HEIGHT: f32 = PAGE_INSET + 3. * DOT_PITCH;
-pub const TAB_WIDTH: f32 = 12. * DOT_PITCH - TAB_GAP;
+/// Where the page starts under the tab bar: three grid steps down, halfway
+/// between two rows of dots (see [`DOT_PITCH`]), like the sidebar's search
+/// field. Columns of tabs start on the grid.
+pub const TAB_BAR_HEIGHT: f32 = 3. * DOT_PITCH;
+/// A tab runs from the page's left edge to a column of dots, and from a row
+/// of dots to the second one under it ([`TAB_BAR_TOP`], [`TAB_HEIGHT`]).
+pub const TAB_WIDTH: f32 = 11. * DOT_PITCH + DOT_ORIGIN - PAGE_INSET;
 pub const TAB_HEIGHT: f32 = 2. * DOT_PITCH;
+/// The space above a tab: its top is on the first row of dots.
+pub const TAB_BAR_TOP: f32 = DOT_ORIGIN;
 pub const TAB_RADIUS: f32 = 8.;
 pub const TAB_PADDING_X: f32 = 10.;
-pub const TAB_GAP: f32 = PAGE_INSET;
+/// Half a grid step between two tabs.
+pub const TAB_GAP: f32 = DOT_PITCH / 2.;
 pub const TAB_ICON_SIZE: f32 = 16.;
 /// How far the pointer moves before a press on a tab drags it.
 pub const TAB_DRAG_THRESHOLD: f32 = 4.;

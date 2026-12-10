@@ -21,6 +21,7 @@ use super::motion::Spring;
 use super::sidebar_motion::SidebarMode;
 use super::table::ui_icon;
 use super::{Editor, displayed_title};
+use crate::haptics::{self, HapticFeedback};
 use crate::navigation::{NavigationHistory, ScrollPlace};
 use crate::tabs::Tabs;
 use crate::tabs_file::{SavedTabs, TabsFile};
@@ -230,6 +231,7 @@ impl Editor {
         let target = (slot.max(0.) as usize).min(last);
         if drag.target != target {
             drag.target = target;
+            haptics::perform(HapticFeedback::Alignment, cx);
             cx.notify();
         }
     }
@@ -280,7 +282,7 @@ impl Editor {
                 .debug_selector(move || format!("tab-drop-{gap}"))
                 .absolute()
                 .left(left)
-                .top(px(theme::PAGE_INSET))
+                .top(px(theme::TAB_BAR_TOP))
                 .w(px(theme::TAB_DROP_LINE_WIDTH))
                 .h(px(theme::TAB_HEIGHT))
                 .rounded_full()
@@ -575,7 +577,7 @@ impl Editor {
                 .opacity(self.tab_bar_motion.amount())
                 .flex()
                 .items_start()
-                .pt(px(theme::PAGE_INSET))
+                .pt(px(theme::TAB_BAR_TOP))
                 .gap(px(theme::TAB_GAP))
                 .pr(px(theme::PAGE_INSET))
                 .font_weight(theme::UI_MEDIUM_WEIGHT)
@@ -889,6 +891,7 @@ mod tests {
                     .collect::<Vec<_>>()
             })
         };
+        let haptics = haptics::HapticRecorder::install(cx);
         let left = cx.debug_bounds("tab-0").unwrap().center();
         let right = cx.debug_bounds("tab-1").unwrap().center();
         let none = gpui::Modifiers::none();
@@ -900,6 +903,7 @@ mod tests {
         editor.read_with(cx, |editor, _| assert_eq!(editor.dragged_tab(), Some(1)));
         assert_eq!(order(&editor, cx), [false, true], "nothing moves yet");
         assert!(is_drawn("tab-drop-0", cx));
+        assert_eq!(haptics.played(), [HapticFeedback::Alignment]);
         cx.simulate_keystrokes("escape");
         assert!(!is_drawn("tab-drop-0", cx));
         cx.simulate_mouse_up(left, MouseButton::Left, none);
@@ -916,15 +920,18 @@ mod tests {
         let (editor, cx) = open_editor_on(cx, workspace, first, Caret::new(0, 0));
         editor.update(cx, |editor, cx| editor.open_in_new_tab(second, cx));
         settle_bar(&editor, cx);
-        // Panels start on the first dot's edge, then every step after it.
-        let on_grid = |at: Pixels| (f32::from(at) - theme::PAGE_INSET) % theme::DOT_PITCH == 0.;
-        for tab in ["tab-0", "tab-1", "new-tab"] {
-            let bounds = cx.debug_bounds(tab).unwrap();
-            assert!(on_grid(bounds.left()) && on_grid(bounds.top()), "{tab}");
-        }
+        // A tab's top, bottom and right edge are on the dots, and the next
+        // one starts half a step further.
+        let on_a_dot = |at: Pixels| (f32::from(at) - theme::DOT_ORIGIN) % theme::DOT_PITCH == 0.;
+        let first = cx.debug_bounds("tab-0").unwrap();
+        let second = cx.debug_bounds("tab-1").unwrap();
+        assert!(on_a_dot(first.top()) && on_a_dot(first.bottom()));
+        assert!(on_a_dot(first.right()));
+        assert_eq!(second.left() - first.right(), px(theme::DOT_PITCH / 2.));
+        let between_rows = |at: Pixels| f32::from(at) % theme::DOT_PITCH == 0.;
         let search = cx.debug_bounds("sidebar-search").unwrap();
         let page_top = editor.read_with(cx, |editor, _| editor.page_top());
-        assert!(on_grid(search.top()) && on_grid(search.bottom()));
+        assert!(between_rows(search.top()) && between_rows(search.bottom()));
         assert_eq!(search.top(), px(page_top));
     }
 
