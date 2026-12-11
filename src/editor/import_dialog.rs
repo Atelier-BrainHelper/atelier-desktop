@@ -35,6 +35,7 @@ impl ImportSource {
             Self::HtmlExport => "import-tab-notion",
             Self::MarkdownFolder => "import-tab-obsidian",
             Self::WorkspaceBackup => "import-tab-appflowy",
+            Self::ObjectBundle => "import-tab-anytype",
         }
     }
 
@@ -44,6 +45,7 @@ impl ImportSource {
             Self::HtmlExport => "Notion",
             Self::MarkdownFolder => "Obsidian",
             Self::WorkspaceBackup => "AppFlowy",
+            Self::ObjectBundle => "Anytype",
         }
     }
 
@@ -61,6 +63,10 @@ impl ImportSource {
                 "In AppFlowy, go to Settings, Manage data, then Backup, and take the .zip \
                  you get."
             }
+            Self::ObjectBundle => {
+                "In Anytype, export your space as Any-Block v2, with files, and take the \
+                 .zip you get."
+            }
         }
     }
 
@@ -70,6 +76,7 @@ impl ImportSource {
             Self::HtmlExport => "Drop the exported .zip files here",
             Self::MarkdownFolder => "Drop your vault folder or its .zip here",
             Self::WorkspaceBackup => "Drop the backup .zip here",
+            Self::ObjectBundle => "Drop the exported .zip here",
         }
     }
 }
