@@ -32,7 +32,7 @@ use gpui::{Context, MouseDownEvent, Pixels, Point, Window, px};
 
 use super::Editor;
 use super::document_drop::DocumentDrop;
-use super::sidebar_drag::ROW_EDGE_SHARE;
+use super::sidebar_drag::{ROW_EDGE_SHARE, SidebarPlace};
 use crate::theme;
 
 /// How far the mouse may move, in pixels, between pressing and releasing
@@ -75,8 +75,9 @@ pub(super) struct BlockDrag {
     /// Whether the mouse is over the sidebar with a document: the drop is
     /// then in the tree.
     over_sidebar: bool,
-    /// Where the document would land in the tree, over the sidebar.
-    tree_drop: Option<PagePlace>,
+    /// Where the documents would land in the sidebar, over it: in the
+    /// tree or among the favourites.
+    tree_drop: Option<SidebarPlace>,
 }
 
 /// Where a block drag would land, as the haptic feedback follows it: a
@@ -85,7 +86,7 @@ pub(super) struct BlockDrag {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BlockDropTarget {
     Page(BlockPlace),
-    Tree(PagePlace),
+    Sidebar(SidebarPlace),
     IntoDocument(DocumentId),
 }
 
@@ -94,11 +95,11 @@ impl BlockDropTarget {
     /// blocks would land nowhere (no line drawn).
     fn new(
         drop: Option<BlockPlace>,
-        tree_drop: Option<PagePlace>,
+        tree_drop: Option<SidebarPlace>,
         into_document: Option<DocumentId>,
     ) -> Option<Self> {
         drop.map(Self::Page)
-            .or(tree_drop.map(Self::Tree))
+            .or(tree_drop.map(Self::Sidebar))
             .or(into_document.map(Self::IntoDocument))
     }
 }
@@ -176,7 +177,7 @@ impl Editor {
             self.page_block_to_go_into(drag, position)
         };
         let (drop, tree_drop) = if to_tree {
-            (None, self.sidebar_drop_at(&drag.documents, position))
+            (None, self.sidebar_place_at(&drag.documents, position))
         } else if into_document.is_some() {
             (None, None)
         } else {
@@ -207,7 +208,7 @@ impl Editor {
             drag.over_sidebar = over_sidebar;
             drag.position = position;
         }
-        self.follow_tree_place(tree_drop, cx);
+        self.follow_tree_place(tree_drop.and_then(SidebarPlace::tree_place), cx);
         if to_tree {
             self.scroll_sidebar_near_edges(position.y);
         } else {
@@ -226,7 +227,7 @@ impl Editor {
         if drag.over_sidebar {
             // Over the sidebar, the page blocks go to the tree, or stay.
             if let Some(place) = drag.tree_drop {
-                self.move_documents_in_tree(&drag.documents, place, cx);
+                self.drop_documents_in_sidebar(&drag.documents, place, cx);
             }
         } else if let Some(target) = drag.into_document {
             self.move_documents_in_tree(&drag.documents, PagePlace::Inside(target), cx);
@@ -425,7 +426,13 @@ impl Editor {
 
     /// Where the dragged page blocks' documents would land in the tree.
     pub(super) fn block_drag_tree_place(&self) -> Option<PagePlace> {
-        self.pane.block_drag.as_ref()?.tree_drop
+        self.pane.block_drag.as_ref()?.tree_drop?.tree_place()
+    }
+
+    /// Where the dragged page blocks' documents would land among the
+    /// favourites.
+    pub(super) fn block_drag_favourites_index(&self) -> Option<usize> {
+        self.pane.block_drag.as_ref()?.tree_drop?.favourites_index()
     }
 
     /// Over the sidebar, the dragged page blocks' documents and the

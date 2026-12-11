@@ -4,6 +4,8 @@
 //! - "Copy" puts the whole page in the clipboard: as a page (a paste in the
 //!   sidebar's tree gives back a copy of it, with its sub-pages) and as
 //!   Markdown, for other apps.
+//! - "Add to favourites" / "Remove from favourites" puts the document in
+//!   the sidebar's "Favourites" list or takes it out (see `favourites`).
 //! - "Duplicate" puts a copy right after the page.
 //! - "Rename" opens the page with its whole title selected: typing
 //!   replaces it.
@@ -182,6 +184,23 @@ impl Editor {
             editor.close_page_menu(cx);
             editor.open_in_new_tab(page, cx);
         }));
+        let is_favourite = self.workspace.is_favourite(page);
+        let favourite = menu::button(
+            "page-menu-favourite",
+            "icons/star.svg",
+            if is_favourite {
+                "Remove from favourites"
+            } else {
+                "Add to favourites"
+            },
+            Shortcut::None,
+            cx,
+        )
+        .debug_selector(|| "page-menu-favourite".to_string())
+        .on_click(cx.listener(move |editor, _, _, cx| {
+            editor.close_page_menu(cx);
+            editor.toggle_favourite(page, cx);
+        }));
         let rename = menu::button(
             "page-menu-rename",
             "icons/pencil-line.svg",
@@ -332,6 +351,7 @@ impl Editor {
         let import_here = self.with_menu_hover(import_here, ("page-menu", 5), cx);
         let duplicate = self.with_menu_hover(duplicate, ("page-menu", 1), cx);
         let rename = self.with_menu_hover(rename, ("page-menu", 2), cx);
+        let favourite = self.with_menu_hover(favourite, ("page-menu", 11), cx);
         let move_to = self.with_menu_hover(move_to, ("page-menu", 3), cx);
         let move_to_bin = self.with_menu_hover(move_to_bin, ("page-menu", 4), cx);
 
@@ -345,6 +365,7 @@ impl Editor {
                         .child(copy)
                         .when(!read_only, |group| {
                             group
+                                .child(favourite)
                                 .child(duplicate)
                                 .child(rename)
                                 .child(move_to)

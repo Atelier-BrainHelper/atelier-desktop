@@ -57,18 +57,19 @@ pub const SIDEBAR_CONTENT_INSET: f32 = 10.;
 pub const SIDEBAR_ROW_HEIGHT: f32 = 32.;
 /// Space between two page rows: with the row, two grid steps.
 pub const SIDEBAR_ROW_GAP: f32 = 4.;
-/// Space between the sidebar's sections (search, favourites, "Private"
-/// and its pages): one grid step.
+/// Space between the sidebar's sections (search, "Favourites",
+/// "Documents"): one grid step.
 pub const SIDEBAR_SECTION_GAP: f32 = DOT_PITCH;
-/// Height of the "Private" heading, with room around its name.
+/// Height of a section's heading ("Favourites", "Documents"), with room
+/// around its name.
 pub const SIDEBAR_HEADING_HEIGHT: f32 = 28.;
 /// Size of the sidebar's text: page titles and search.
 pub const SIDEBAR_TEXT_SIZE: f32 = 14.;
 /// Line height of the sidebar's text.
 pub const SIDEBAR_LINE_HEIGHT: f32 = 17.;
-/// Size of the "Private" heading, smaller than the pages under it.
+/// Size of a section's heading, smaller than the pages under it.
 pub const SIDEBAR_HEADING_TEXT_SIZE: f32 = 13.;
-/// Space between the "Private" heading and its first page: with the
+/// Space between a section's heading and its first row: with the
 /// heading, two grid steps, so that the pages stay between the dots.
 pub const SIDEBAR_HEADING_TO_ROWS_GAP: f32 = 2. * DOT_PITCH - SIDEBAR_HEADING_HEIGHT;
 /// Size of the sidebar's icons (navigation, footer).
@@ -89,12 +90,6 @@ pub const SIDEBAR_CONTROLS_HEIGHT: f32 = 36.;
 pub const SIDEBAR_FOOTER_ICONS_HEIGHT: f32 = 36.;
 /// Height of the workspace switcher.
 pub const SIDEBAR_SWITCHER_HEIGHT: f32 = 36.;
-/// How many favourite tiles the sidebar shows, and their size. The tiles
-/// are a placeholder for now: favourites don't exist yet.
-pub const FAVOURITE_TILE_COUNT: usize = 4;
-pub const FAVOURITE_TILE_WIDTH: f32 = 46.;
-pub const FAVOURITE_TILE_HEIGHT: f32 = 36.;
-pub const FAVOURITE_TILE_RADIUS: f32 = 6.;
 /// Space between the window's edges and the floating sidebar.
 pub const FLOATING_SIDEBAR_INSET: f32 = 16.;
 /// Rounding of the floating sidebar's corners.

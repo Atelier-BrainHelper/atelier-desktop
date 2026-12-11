@@ -1,6 +1,6 @@
-//! The flash of a block: when a search result is opened, the block where
-//! the query was found pulses twice in the accent colour, so the eye finds
-//! it (ADR 0027).
+//! The flash of a block: when a search result is opened, or a link to a
+//! block followed, that block pulses twice in the accent colour, so the eye
+//! finds it (ADR 0027, ADR 0062).
 //!
 //! The flash starts at the first frame that draws the page (opening a page
 //! may take a frame), brings the block into view if it is off screen, and
@@ -9,7 +9,7 @@
 
 use std::time::{Duration, Instant};
 
-use atelier_core::BlockId;
+use atelier_core::{BlockId, Caret, EditKind};
 use gpui::{Context, Window};
 
 use super::Editor;
@@ -48,6 +48,36 @@ impl Editor {
             opacity: 0.,
         });
         cx.notify();
+    }
+
+    /// Where a link to a block of the open page leads: opens the toggles
+    /// hiding it, puts the cursor at its start and makes it flash. Says so
+    /// when the block is gone.
+    pub(super) fn go_to_block(&mut self, block: BlockId, cx: &mut Context<Self>) {
+        let page = self.page();
+        let Some(block_index) = page.blocks.iter().position(|kept| kept.id == block) else {
+            self.show_notice("This block is no longer in the page");
+            cx.notify();
+            return;
+        };
+        if page.is_hidden(block_index) {
+            // As with a toggle's arrow, a read-only workspace opens them on
+            // the editor's own copy of the page.
+            if self.is_read_only() {
+                let saved_page = self.page().clone();
+                self.read_only_toggled_pages
+                    .entry(self.pane.shown_page)
+                    .or_insert(saved_page)
+                    .reveal(block_index);
+            } else {
+                self.start_undo_step(EditKind::Other);
+                self.edit_page(|page| page.reveal(block_index));
+            }
+        }
+        if self.page().blocks[block_index].kind.has_text() {
+            self.set_caret(Caret::new(block_index, 0), cx);
+        }
+        self.flash_block(block, cx);
     }
 
     /// Called once per frame, after the block list is up to date: starts

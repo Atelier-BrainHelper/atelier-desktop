@@ -341,7 +341,8 @@ mod tests {
         });
         std::fs::remove_dir_all(&folder).unwrap();
         editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.workspace.root_documents().len(), 2);
+            // The page that was there, the note, then the report.
+            assert_eq!(editor.workspace.root_documents().len(), 3);
         });
     }
 }

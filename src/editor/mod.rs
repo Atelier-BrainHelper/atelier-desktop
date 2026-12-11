@@ -104,6 +104,7 @@ mod equation_blocks;
 mod equation_editor;
 mod equation_render;
 mod export_screen;
+mod favourites;
 mod file_blocks;
 mod gallery;
 mod hover_trail;
@@ -653,10 +654,9 @@ pub struct Editor {
     export: Option<export_screen::ExportRun>,
     /// What the last export wrote, until the user dismisses it.
     export_report: Option<atelier_core::ExportReport>,
-    /// The report of the last import, until the user dismisses it.
+    /// What the last import did, until the user opens its report or
+    /// dismisses it.
     import_report: Option<atelier_core::ImportReport>,
-    /// Whether that report is open.
-    import_report_open: bool,
     /// The `/` menu, when open.
     slash_menu: Option<SlashMenu>,
     /// A `/` menu hidden because nothing matches what is typed: deleting
@@ -711,8 +711,17 @@ pub struct Editor {
     text_menu_popup: Option<TextMenuPopup>,
     /// Where the selected text was drawn, for the text menu.
     text_menu_place: text_menu::TextMenuPlace,
-    /// Whether the "Private" section of the sidebar shows its pages.
-    private_section_open: bool,
+    /// Whether the "Documents" section of the sidebar shows its pages.
+    documents_section_open: bool,
+    /// Whether the "Favourites" section of the sidebar shows its
+    /// favourites.
+    favourites_section_open: bool,
+    /// The rows of the "Favourites" list in the last frame, top to bottom,
+    /// for the documents dropped between them.
+    favourite_row_bounds: SidebarRowsBounds,
+    /// Where the "Favourites" list (heading and rows) was drawn in the last
+    /// frame: documents dropped there become favourites.
+    favourites_section_bounds: Rc<Cell<Option<gpui::Bounds<Pixels>>>>,
     /// How far the sidebar's list is scrolled.
     sidebar_scroll: ScrollHandle,
     /// How far the top bar's breadcrumb is scrolled, when it is wider than
@@ -916,7 +925,6 @@ impl Editor {
             export: None,
             export_report: None,
             import_report: None,
-            import_report_open: false,
             slash_menu: None,
             set_aside_slash_menu: None,
             mention_menu: None,
@@ -939,7 +947,10 @@ impl Editor {
             workspace_name_field: None,
             text_menu_popup: None,
             text_menu_place: Rc::default(),
-            private_section_open: true,
+            documents_section_open: true,
+            favourites_section_open: true,
+            favourite_row_bounds: Rc::default(),
+            favourites_section_bounds: Rc::default(),
             sidebar_scroll: ScrollHandle::new(),
             breadcrumb_scroll: ScrollHandle::new(),
             breadcrumb_scrolled_for: Cell::new(None),
@@ -4580,6 +4591,8 @@ impl Render for Editor {
         self.frame_number += 1;
         self.refresh_icon_picker();
         self.sidebar_row_bounds.borrow_mut().clear();
+        self.favourite_row_bounds.borrow_mut().clear();
+        self.favourites_section_bounds.set(None);
         // First: the side panel's pane may leave once its motion ends.
         if self.advance_panel_motion(Instant::now(), cx) {
             window.request_animation_frame();
@@ -5090,7 +5103,6 @@ impl Render for Editor {
             .children(self.render_document_drag_label(cx))
             .children(self.render_row_drag_label(cx))
             .children(self.render_card_drag_label(cx))
-            .children(self.render_import_report(cx))
             .children(self.render_settings_screen(cx))
             .children(self.render_export_dialog(cx))
             .children(self.render_import_dialog(cx))
