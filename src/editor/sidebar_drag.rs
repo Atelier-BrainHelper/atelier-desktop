@@ -215,10 +215,17 @@ impl Editor {
         self.follow_tree_place(self.sidebar_drag_tree_place(), cx);
         if over_sidebar {
             self.scroll_sidebar_near_edges(position.y);
-        } else if !self.shows_whiteboard() && !self.page().is_database() {
-            self.scroll_near_edges(position.y, cx);
         }
         cx.notify();
+    }
+
+    /// Whether a page dragged from the tree is over an ordinary page,
+    /// having moved.
+    pub(super) fn is_dragging_tree_page_over_page(&self) -> bool {
+        self.sidebar_drag.as_ref().is_some_and(|drag| drag.moved)
+            && !self.sidebar_drag_is_over_sidebar()
+            && !self.shows_whiteboard()
+            && !self.page().is_database()
     }
 
     /// The button was released: moves the page where the mark was. Returns

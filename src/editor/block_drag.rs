@@ -39,9 +39,6 @@ use crate::theme;
 /// the handle for it to still be a click (which opens the block menu).
 const CLICK_TOLERANCE: f32 = 4.;
 
-/// Distance from the top or bottom edge of the page where a drag scrolls.
-const DRAG_SCROLL_EDGE: f32 = 48.;
-
 /// The blocks being dragged, and where they would land now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct BlockDrag {
@@ -211,9 +208,15 @@ impl Editor {
         self.follow_tree_place(tree_drop.and_then(SidebarPlace::tree_place), cx);
         if to_tree {
             self.scroll_sidebar_near_edges(position.y);
-        } else {
-            self.scroll_near_edges(position.y, cx);
         }
+    }
+
+    /// Whether dragged blocks are over the page, having moved.
+    pub(super) fn is_dragging_blocks_over_page(&self) -> bool {
+        self.pane
+            .block_drag
+            .as_ref()
+            .is_some_and(|drag| drag.moved && !drag.over_sidebar)
     }
 
     /// The mouse button was released: moves the dragged blocks where the
@@ -365,22 +368,6 @@ impl Editor {
             (index, false) => index + 1,
         };
         Some(before)
-    }
-
-    /// During a drag, near the top or bottom edge of the page: scrolls it,
-    /// faster closer to the edge.
-    pub(super) fn scroll_near_edges(&mut self, mouse_y: Pixels, cx: &mut Context<Self>) {
-        let viewport = self.pane.block_list.viewport_bounds();
-        let edge = px(DRAG_SCROLL_EDGE);
-        let distance = if mouse_y < viewport.top() + edge {
-            -(viewport.top() + edge - mouse_y)
-        } else if mouse_y > viewport.bottom() - edge {
-            mouse_y - (viewport.bottom() - edge)
-        } else {
-            return;
-        };
-        self.pane.block_list.scroll_by(distance / 2.);
-        cx.notify();
     }
 
     /// Whether a block has a drag handle: every block of an ordinary page
