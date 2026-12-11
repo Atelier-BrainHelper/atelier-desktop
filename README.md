@@ -21,6 +21,13 @@
 > build it. Things change from one version to the next, and some features
 > are still missing. Keep a copy of anything you can't afford to lose.
 
+## Why Atelier
+
+I forget everything, so I've relied on Notion as a second brain for years.
+But my data never really felt like mine, and I couldn't gather my sketches,
+notes and projects in one map. So I'm building Atelier: simple, private,
+creative, and, I hope, one day shaped by its community.
+
 ## What it is
 
 Atelier is a place for your notes and your knowledge: write pages, organise
@@ -43,14 +50,22 @@ them in databases, and lay them out on whiteboards. Its principles:
 - **Pages** made of blocks: headings, lists, to-dos, toggles, quotes,
   callouts, code, equations, images and files, with mentions and backlinks between pages.
 - **Databases** with properties, and table, board and gallery views, with
-  sorts and filters; inside a page or on their own.
+  sorts and filters; inside a page or on their own; lock one, or copy rows
+  from one to another.
+- **Dates and reminders**: a date panel with end dates, and reminders that
+  ring as macOS notifications.
 - **Whiteboards** that hold pages and databases as cards you move around.
-- **Search** across titles and content, and a command palette (⌘K).
+- **Tabs, a side panel and search** across titles and content, with a
+  command palette (⌘K).
 - **A keyboard for everything**: shortcuts that follow your keyboard
   layout, a block menu from the keyboard, Markdown shortcuts while typing.
-- **Import** a workspace exported from Notion, **export** to Markdown or
-  HTML, **back up** and restore.
+- **Your look**: a calm, flat design, seven tints and a dark mode.
+- **Import** from Notion or an Obsidian vault, **export** to Markdown, CSV
+  or HTML, **back up** and restore.
 - **Updates** inside the app, signed, with your workspace upgraded safely.
+
+What comes next (favourite pages, whiteboard basics, sync between
+devices, an iPad version) is on its way.
 
 ## Install
 
@@ -67,17 +82,18 @@ Windows is not supported yet.
 
 ## How it is made
 
-Atelier is built in three repositories:
+Atelier is built in four repositories:
 
 | Repository | What it holds |
 |---|---|
 | `atelier-desktop` (this one) | The desktop app: windows, drawing, keyboard and mouse, built with [GPUI](https://gpui.rs), the UI framework of the Zed editor. |
-| `atelier-core` | Every rule and all the data: the block tree, databases, saving, encryption, search. It never depends on a UI library. Not public yet. |
-| `atelier-docs` | The product spec, the architecture with diagrams, and every design decision (ADRs). |
+| `atelier-core` | Every rule and all the data: the block tree, databases, saving, encryption, search. It never depends on a UI library. |
+| `atelier-docs` | The product spec, the architecture with diagrams, and every design decision (ADRs). Not public yet. |
+| `atelier-website` | The [website](https://atelier-workspace.github.io/atelier-website/), with the release notes of every version. |
 
-Because `atelier-core` isn't public yet, this repository can't be built on
-its own for now. [DEVELOPING.md](DEVELOPING.md) explains how the app is
-built, run and tested.
+The app builds the core from a clone of `atelier-core` next to this
+repository. [DEVELOPING.md](DEVELOPING.md) explains how the app is built,
+run and tested.
 
 **Made by a human, with Claude's help.** Atelier is developed with the help
 of Claude, Anthropic's AI, on the technical side (the Rust code): to get the

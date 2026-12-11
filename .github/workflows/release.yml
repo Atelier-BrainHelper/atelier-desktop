@@ -312,10 +312,10 @@ jobs:
           fi
 
           # Did the app's look change since the previous release? The site's
-          # sketch of the app copies src/theme.rs. No previous release: yes.
+          # sketch of the app copies src/theme/. No previous release: yes.
           theme_changed=true
           if previous="$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null)"; then
-            if git diff --quiet "${previous}" "${TAG}" -- src/theme.rs; then
+            if git diff --quiet "${previous}" "${TAG}" -- src/theme; then
               theme_changed=false
             fi
           fi

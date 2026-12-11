@@ -34,6 +34,7 @@ use atelier_core::{BlockPlace, CanvasPoint, DocumentId, PagePlace};
 use gpui::{AnyElement, Context, Pixels, Point, Task, div, prelude::*, px};
 
 use super::drag_label::drag_label;
+use super::sidebar_drag::SidebarPlace;
 use super::{Editor, displayed_icon, displayed_title};
 use crate::theme;
 
@@ -45,12 +46,24 @@ pub(super) const UNFOLD_DELAY: Duration = Duration::from_millis(600);
 pub(super) enum DocumentDrop {
     /// In the sidebar's tree.
     Tree(PagePlace),
+    /// Among the sidebar's favourites, before the one at this index: the
+    /// document stays where it is.
+    Favourites(usize),
     /// In the open page, its page block at this place.
     Page(BlockPlace),
     /// On the open whiteboard, its card's corner at this point.
     Whiteboard(CanvasPoint),
     /// In the open database, as its last row.
     Database,
+}
+
+impl From<SidebarPlace> for DocumentDrop {
+    fn from(place: SidebarPlace) -> Self {
+        match place {
+            SidebarPlace::Tree(place) => Self::Tree(place),
+            SidebarPlace::Favourites(index) => Self::Favourites(index),
+        }
+    }
 }
 
 impl DocumentDrop {
@@ -109,6 +122,17 @@ impl Editor {
             .or_else(|| self.card_press_tree_place())
     }
 
+    /// Where the carried documents would land among the favourites,
+    /// whatever drag carries them: before the favourite at this index.
+    pub(super) fn favourites_drop_index(&self) -> Option<usize> {
+        match self.sidebar_drag_drop() {
+            Some(DocumentDrop::Favourites(index)) => Some(index),
+            _ => self
+                .block_drag_favourites_index()
+                .or_else(|| self.card_press_favourites_index()),
+        }
+    }
+
     /// Where `document`, dragged from the tree, would land in the open
     /// document with the mouse at `position`. `None` where the core refuses
     /// it.
@@ -164,8 +188,12 @@ impl Editor {
         drop: DocumentDrop,
         cx: &mut Context<Self>,
     ) {
-        if let DocumentDrop::Tree(place) = drop {
-            return self.move_page_in_tree(document, place, cx);
+        match drop {
+            DocumentDrop::Tree(place) => return self.move_page_in_tree(document, place, cx),
+            DocumentDrop::Favourites(index) => {
+                return self.add_to_favourites_at(&[document], index, cx);
+            }
+            _ => {}
         }
         if self.refuses_for_import(document) {
             return cx.notify();
@@ -186,7 +214,7 @@ impl Editor {
                 DocumentDrop::Database => {
                     workspace.move_page_into_database(document, open_document)
                 }
-                DocumentDrop::Tree(_) => false,
+                DocumentDrop::Tree(_) | DocumentDrop::Favourites(_) => false,
             },
             cx,
         );
@@ -598,6 +626,60 @@ mod tests {
             );
             assert!(editor.shows_whiteboard());
         });
+    }
+
+    /// The middle of the "Favourites" heading, where carried documents
+    /// become favourites at the end of the list.
+    fn favourites_heading(cx: &mut VisualTestContext) -> Point<Pixels> {
+        cx.run_until_parked();
+        cx.debug_bounds("favourites-heading")
+            .expect("the heading is drawn")
+            .center()
+    }
+
+    #[gpui::test]
+    fn a_page_block_dropped_on_the_favourites_becomes_one_and_stays(cx: &mut TestAppContext) {
+        let (editor, cx, documents) = home_and_archive(cx);
+        let handle = handle_of_block(&editor, 2, cx);
+        press(handle, cx);
+        move_to(handle + point(px(0.), px(20.)), cx);
+        let heading = favourites_heading(cx);
+        move_to(heading, cx);
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.favourites_drop_index(), Some(0));
+            assert_eq!(editor.tree_drop_place(), None);
+        });
+        release(heading, cx);
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.workspace.favourites(), vec![documents.kyoto]);
+            assert_eq!(
+                editor.page().blocks[2].kind.linked_page(),
+                Some(documents.kyoto),
+                "still in its page"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn a_card_dropped_on_the_favourites_becomes_one_and_stays(cx: &mut TestAppContext) {
+        let (editor, cx, documents) = home_and_archive(cx);
+        let paris = open_board(&editor, &documents, cx);
+        let card = cx.debug_bounds("whiteboard-card-0").unwrap().center();
+        press(card, cx);
+        move_to(card + point(px(30.), px(0.)), cx);
+        let heading = favourites_heading(cx);
+        move_to(heading, cx);
+        release(heading, cx);
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.workspace.favourites(), vec![paris]);
+            let board = editor.workspace.whiteboard(documents.board).unwrap();
+            assert_eq!(
+                board.cards[0].position,
+                CanvasPoint::new(400., 200.),
+                "still on the board, at its place"
+            );
+        });
+        assert_eq!(children(&editor, documents.board, cx), [paris]);
     }
 
     #[gpui::test]

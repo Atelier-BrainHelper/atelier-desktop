@@ -6,7 +6,7 @@
 //!   content; choosing one opens it. Cmd+K opens the link field instead when text is
 //!   selected or the cursor is on a link (see `link_editor`).
 //! - **Move to** (the page menu): choosing a page moves the menu's page
-//!   inside it, as its last sub-page; "Private" moves it to the top level.
+//!   inside it, as its last sub-page; "Documents" moves it to the top level.
 //!   Only the places the core allows are listed (`Workspace::can_move_page`).
 //!   "Move to" in a whiteboard's cards' menu moves every selected card's
 //!   document there, side by side (`Workspace::move_pages`).
@@ -46,7 +46,7 @@ use crate::theme;
 const PALETTE_LENGTH: usize = 12;
 
 /// The name of the top level in "Move to", as in the sidebar.
-const TOP_LEVEL_NAME: &str = "Private";
+const TOP_LEVEL_NAME: &str = "Documents";
 
 /// What choosing a page does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,7 +97,7 @@ pub(super) enum PalettePurpose {
 pub(super) enum PaletteChoice {
     /// A page or a database.
     Page(DocumentId),
-    /// The top level of the sidebar ("Private"), for "Move to" only.
+    /// The top level of the sidebar ("Documents"), for "Move to" only.
     TopLevel,
     /// "New data source": a new database, for a view block.
     NewDataSource,

@@ -11,6 +11,9 @@
 //!   unfolded, since that is what is right under the line.
 //!
 //! A database takes no page inside it, so it only has a top and a bottom.
+//! Over the "Favourites" list, the page doesn't move: it becomes a
+//! favourite where the line shows (see `favourites`). A row of that list,
+//! dragged, only moves among the favourites.
 //! Out of the sidebar, the page can land in the open page, on the open
 //! whiteboard or in the open database (see `document_drop`). Releasing
 //! moves the page (one undo step); Escape cancels. What is allowed is the
@@ -45,9 +48,41 @@ pub(super) struct SidebarRowBounds {
 /// The rows of the last frame, top to bottom, filled while they are drawn.
 pub(super) type SidebarRowsBounds = Rc<RefCell<Vec<SidebarRowBounds>>>;
 
+/// Where documents carried over the sidebar would land.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SidebarPlace {
+    /// In the tree of the "Documents" list: the documents move there.
+    Tree(PagePlace),
+    /// In the "Favourites" list, before the favourite at this index (at
+    /// the end past the last one): the documents stay where they are and
+    /// become favourites.
+    Favourites(usize),
+}
+
+impl SidebarPlace {
+    /// The place in the tree, `None` among the favourites.
+    pub(super) fn tree_place(self) -> Option<PagePlace> {
+        match self {
+            Self::Tree(place) => Some(place),
+            Self::Favourites(_) => None,
+        }
+    }
+
+    /// The index among the favourites, `None` in the tree.
+    pub(super) fn favourites_index(self) -> Option<usize> {
+        match self {
+            Self::Favourites(index) => Some(index),
+            Self::Tree(_) => None,
+        }
+    }
+}
+
 /// A page being dragged from the sidebar.
 pub(super) struct SidebarDrag {
     page: DocumentId,
+    /// Whether the page was pressed in the "Favourites" list: it then only
+    /// moves among the favourites.
+    from_favourites: bool,
     start_position: Point<Pixels>,
     /// Where the mouse is now.
     position: Point<Pixels>,
@@ -78,6 +113,28 @@ impl Editor {
         event: &MouseDownEvent,
         cx: &mut Context<Self>,
     ) {
+        self.start_sidebar_drag_from(page, false, event, cx);
+    }
+
+    /// Mouse press on a row of the "Favourites" list: gets ready to move
+    /// that favourite among the others.
+    pub(super) fn start_favourite_drag(
+        &mut self,
+        page: DocumentId,
+        event: &MouseDownEvent,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_sidebar_drag_from(page, true, event, cx);
+    }
+
+    /// Mouse press on a row, in the tree or among the favourites.
+    fn start_sidebar_drag_from(
+        &mut self,
+        page: DocumentId,
+        from_favourites: bool,
+        event: &MouseDownEvent,
+        cx: &mut Context<Self>,
+    ) {
         self.sidebar_press_dragged = false;
         // The tree's order is the workspace's: it stays put when read-only.
         if event.modifiers.modified() || self.is_read_only() {
@@ -85,6 +142,7 @@ impl Editor {
         }
         self.sidebar_drag = Some(SidebarDrag {
             page,
+            from_favourites,
             start_position: event.position,
             position: event.position,
             moved: false,
@@ -134,9 +192,15 @@ impl Editor {
             return;
         }
         let dragged_page = drag.page;
-        let drop = if over_sidebar {
-            self.sidebar_drop_at(&[dragged_page], position)
-                .map(DocumentDrop::Tree)
+        let drop = if drag.from_favourites {
+            // A favourite only moves among the favourites.
+            over_sidebar
+                .then(|| self.favourites_drop_at(position))
+                .flatten()
+                .map(DocumentDrop::Favourites)
+        } else if over_sidebar {
+            self.sidebar_place_at(&[dragged_page], position)
+                .map(DocumentDrop::from)
         } else {
             self.open_document_drop_at(dragged_page, position)
         };
@@ -151,10 +215,17 @@ impl Editor {
         self.follow_tree_place(self.sidebar_drag_tree_place(), cx);
         if over_sidebar {
             self.scroll_sidebar_near_edges(position.y);
-        } else if !self.shows_whiteboard() && !self.page().is_database() {
-            self.scroll_near_edges(position.y, cx);
         }
         cx.notify();
+    }
+
+    /// Whether a page dragged from the tree is over an ordinary page,
+    /// having moved.
+    pub(super) fn is_dragging_tree_page_over_page(&self) -> bool {
+        self.sidebar_drag.as_ref().is_some_and(|drag| drag.moved)
+            && !self.sidebar_drag_is_over_sidebar()
+            && !self.shows_whiteboard()
+            && !self.page().is_database()
     }
 
     /// The button was released: moves the page where the mark was. Returns
@@ -215,6 +286,35 @@ impl Editor {
             && !self.expanded_in_sidebar.contains(&new_parent)
         {
             self.toggle_in_sidebar(new_parent, cx);
+        }
+    }
+
+    /// Where `dragged_pages` would land in the sidebar with the mouse at
+    /// `position`: among the favourites over their list, else in the tree
+    /// (see [`Editor::sidebar_drop_at`]).
+    pub(super) fn sidebar_place_at(
+        &self,
+        dragged_pages: &[DocumentId],
+        position: Point<Pixels>,
+    ) -> Option<SidebarPlace> {
+        if let Some(index) = self.favourites_drop_at(position) {
+            return Some(SidebarPlace::Favourites(index));
+        }
+        self.sidebar_drop_at(dragged_pages, position)
+            .map(SidebarPlace::Tree)
+    }
+
+    /// Drops `documents` at `place` in the sidebar: moves them in the tree
+    /// (one undo step), or makes them favourites there.
+    pub(super) fn drop_documents_in_sidebar(
+        &mut self,
+        documents: &[DocumentId],
+        place: SidebarPlace,
+        cx: &mut Context<Self>,
+    ) {
+        match place {
+            SidebarPlace::Tree(place) => self.move_documents_in_tree(documents, place, cx),
+            SidebarPlace::Favourites(index) => self.add_to_favourites_at(documents, index, cx),
         }
     }
 

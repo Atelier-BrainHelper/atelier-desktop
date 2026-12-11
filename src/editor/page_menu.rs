@@ -4,6 +4,8 @@
 //! - "Copy" puts the whole page in the clipboard: as a page (a paste in the
 //!   sidebar's tree gives back a copy of it, with its sub-pages) and as
 //!   Markdown, for other apps.
+//! - "Add to favourites" / "Remove from favourites" puts the document in
+//!   the sidebar's "Favourites" list or takes it out (see `favourites`).
 //! - "Duplicate" puts a copy right after the page.
 //! - "Rename" opens the page with its whole title selected: typing
 //!   replaces it.
@@ -182,6 +184,23 @@ impl Editor {
             editor.close_page_menu(cx);
             editor.open_in_new_tab(page, cx);
         }));
+        let is_favourite = self.workspace.is_favourite(page);
+        let favourite = menu::button(
+            "page-menu-favourite",
+            "icons/star.svg",
+            if is_favourite {
+                "Remove from favourites"
+            } else {
+                "Add to favourites"
+            },
+            Shortcut::None,
+            cx,
+        )
+        .debug_selector(|| "page-menu-favourite".to_string())
+        .on_click(cx.listener(move |editor, _, _, cx| {
+            editor.close_page_menu(cx);
+            editor.toggle_favourite(page, cx);
+        }));
         let rename = menu::button(
             "page-menu-rename",
             "icons/pencil-line.svg",
@@ -292,12 +311,47 @@ impl Editor {
             ("page-menu", 9),
             cx,
         );
+        let from_appflowy = self.with_menu_hover(
+            menu::button(
+                "page-menu-import-appflowy",
+                "icons/file-text.svg",
+                "AppFlowy Import",
+                Shortcut::None,
+                cx,
+            )
+            .debug_selector(|| "page-menu-import-appflowy".to_string())
+            .on_click(cx.listener(move |editor, _, _, cx| {
+                editor.close_page_menu(cx);
+                let source = ImportSource::WorkspaceBackup;
+                editor.choose_import_files(source, ImportDestination::Under(page), cx);
+            })),
+            ("page-menu", 10),
+            cx,
+        );
+        let from_anytype = self.with_menu_hover(
+            menu::button(
+                "page-menu-import-anytype",
+                "icons/file-text.svg",
+                "Anytype Import",
+                Shortcut::None,
+                cx,
+            )
+            .debug_selector(|| "page-menu-import-anytype".to_string())
+            .on_click(cx.listener(move |editor, _, _, cx| {
+                editor.close_page_menu(cx);
+                let source = ImportSource::ObjectBundle;
+                editor.choose_import_files(source, ImportDestination::Under(page), cx);
+            })),
+            ("page-menu", 11),
+            cx,
+        );
         let export = self.with_menu_hover(export, ("page-menu", 6), cx);
         let copy = self.with_menu_hover(copy, ("page-menu", 0), cx);
         let new_tab = self.with_menu_hover(new_tab, ("page-menu", 9), cx);
         let import_here = self.with_menu_hover(import_here, ("page-menu", 5), cx);
         let duplicate = self.with_menu_hover(duplicate, ("page-menu", 1), cx);
         let rename = self.with_menu_hover(rename, ("page-menu", 2), cx);
+        let favourite = self.with_menu_hover(favourite, ("page-menu", 11), cx);
         let move_to = self.with_menu_hover(move_to, ("page-menu", 3), cx);
         let move_to_bin = self.with_menu_hover(move_to_bin, ("page-menu", 4), cx);
 
@@ -311,10 +365,14 @@ impl Editor {
                         .child(copy)
                         .when(!read_only, |group| {
                             group
+                                .child(favourite)
                                 .child(duplicate)
                                 .child(rename)
                                 .child(move_to)
-                                .child(import_here)
+                                // A database holds rows only: nothing to import under it.
+                                .when(kind != DocumentKind::Database, |group| {
+                                    group.child(import_here)
+                                })
                         })
                         .child(export),
                 )
@@ -326,7 +384,13 @@ impl Editor {
             PageMenuPage::Import => menu::sections()
                 .child(menu::group().child(back_line))
                 .child(menu::separator(cx))
-                .child(menu::group().child(from_notion).child(from_obsidian)),
+                .child(
+                    menu::group()
+                        .child(from_notion)
+                        .child(from_obsidian)
+                        .child(from_appflowy)
+                        .child(from_anytype),
+                ),
         };
         // Each page slides in on its own, whatever it replaces.
         let content = match slide {
@@ -562,10 +626,25 @@ mod tests {
         assert!(is_drawn("page-menu", cx), "still the same menu");
         assert!(is_drawn("page-menu-import-notion", cx));
         assert!(is_drawn("page-menu-import-obsidian", cx));
+        assert!(is_drawn("page-menu-import-appflowy", cx));
+        assert!(is_drawn("page-menu-import-anytype", cx));
         assert!(!is_drawn("page-menu-copy", cx), "the first page gave way");
         editor.read_with(cx, |editor, _| {
             assert!(editor.has_page_menu_open_on(ideas));
         });
+    }
+
+    #[gpui::test]
+    fn a_databases_menu_offers_no_import(cx: &mut TestAppContext) {
+        let mut workspace = Workspace::new();
+        let today = workspace.create_page("Today");
+        let books = workspace.create_database("Books");
+        let (editor, cx) = open_editor_on(cx, workspace, today, Caret::new(0, 0));
+        click("sidebar-more-1", cx);
+        editor.read_with(cx, |editor, _| {
+            assert!(editor.has_page_menu_open_on(books));
+        });
+        assert!(!is_drawn("page-menu-import", cx));
     }
 
     #[gpui::test]

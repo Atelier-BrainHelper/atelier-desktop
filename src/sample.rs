@@ -264,7 +264,6 @@ pub fn fill_welcome(workspace: &mut Workspace) -> DocumentId {
     workspace.edit_page(welcome_page, |page| {
         page.blocks.extend([
             Block::new(Heading3, "Not there yet"),
-            Block::new(Numbered, "Favourites in the sidebar"),
             Block::new(Numbered, "Syncing between your devices"),
             Block::new(Numbered, "Unlocking with Touch ID (needs a signed app)"),
             Block::new(Numbered, "Reminders that ring on Linux"),

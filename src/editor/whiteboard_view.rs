@@ -61,6 +61,7 @@ use super::icon_picker::displayed_icon;
 use super::material;
 use super::menu::{self, Shortcut};
 use super::page_palette::PalettePurpose;
+use super::sidebar_drag::SidebarPlace;
 use super::text_field::TextField;
 use super::whiteboard_zoom::{ZoomMenu, board_centre_cross};
 use super::{Editor, displayed_title};
@@ -169,8 +170,9 @@ struct CardPress {
     /// Whether the dragged card is over the sidebar: it then goes back to
     /// its place, faded, and its document would land in the tree.
     over_sidebar: bool,
-    /// Where its document would land in the tree, over the sidebar.
-    tree_drop: Option<PagePlace>,
+    /// Where its document would land in the sidebar: in the tree or
+    /// among the favourites.
+    tree_drop: Option<SidebarPlace>,
     /// Whether the press drags every selected card along: pressed on a
     /// card selected with others.
     moves_selection: bool,
@@ -997,7 +999,7 @@ impl Editor {
         let pressed = *press;
         let documents = self.pressed_documents(pressed);
         let tree_drop = over_sidebar
-            .then(|| self.sidebar_drop_at(&documents, event.position))
+            .then(|| self.sidebar_place_at(&documents, event.position))
             .flatten();
         if let Some(press) = self
             .pane
@@ -1007,7 +1009,7 @@ impl Editor {
         {
             press.tree_drop = tree_drop;
         }
-        self.follow_tree_place(tree_drop, cx);
+        self.follow_tree_place(tree_drop.and_then(SidebarPlace::tree_place), cx);
         if over_sidebar {
             self.scroll_sidebar_near_edges(event.position.y);
         }
@@ -1051,7 +1053,22 @@ impl Editor {
 
     /// Where the dragged card's document would land in the tree.
     pub(super) fn card_press_tree_place(&self) -> Option<PagePlace> {
-        self.pane.whiteboard.as_ref()?.press?.tree_drop
+        self.pane
+            .whiteboard
+            .as_ref()?
+            .press?
+            .tree_drop?
+            .tree_place()
+    }
+
+    /// Where the dragged cards' documents would land among the favourites.
+    pub(super) fn card_press_favourites_index(&self) -> Option<usize> {
+        self.pane
+            .whiteboard
+            .as_ref()?
+            .press?
+            .tree_drop?
+            .favourites_index()
     }
 
     /// Over the sidebar, the dragged cards' documents and the pointer, for
@@ -1082,10 +1099,13 @@ impl Editor {
             // cards stay where they were.
             if let Some(place) = press.tree_drop {
                 let documents = self.pressed_documents(press);
-                if let Some(view) = &mut self.pane.whiteboard {
+                // Only a move to the tree takes the cards off the board.
+                if place.tree_place().is_some()
+                    && let Some(view) = &mut self.pane.whiteboard
+                {
                     view.selected_cards.retain(|each| !documents.contains(each));
                 }
-                self.move_documents_in_tree(&documents, place, cx);
+                self.drop_documents_in_sidebar(&documents, place, cx);
             }
         } else if press.moves_selection {
             if let Some(offset) = press.drag_offset() {

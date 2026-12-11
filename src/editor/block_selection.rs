@@ -38,7 +38,8 @@ use atelier_core::{
     encode_blocks,
 };
 use gpui::{
-    AnyElement, ClipboardItem, Context, MouseDownEvent, Pixels, Point, Window, div, prelude::*, px,
+    AnyElement, ClipboardItem, Context, MouseDownEvent, Pixels, Point, Window, div, point,
+    prelude::*, px,
 };
 
 use super::Editor;
@@ -71,8 +72,22 @@ pub(super) struct PendingMarquee {
 /// coordinates).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Marquee {
-    start: Point<Pixels>,
+    /// Where it started, held to the page's content so that it follows the
+    /// scrolling.
+    start: ListPoint,
+    /// The mouse, on screen.
     end: Point<Pixels>,
+}
+
+/// A point of the page's content: it moves with the page.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ListPoint {
+    /// Horizontal position on screen: the page never scrolls sideways.
+    x: Pixels,
+    /// The list item (a block's row, or the area under the last one).
+    item: usize,
+    /// Distance below the item's top.
+    offset_y: Pixels,
 }
 
 impl Editor {
@@ -411,7 +426,7 @@ impl Editor {
         window.focus(&self.focus_handle, cx);
         self.pane.block_selection = None;
         self.pane.marquee = Some(Marquee {
-            start: event.position,
+            start: self.list_point(event.position),
             end: event.position,
         });
         cx.notify();
@@ -512,36 +527,65 @@ impl Editor {
         self.set_caret(self.pane.caret, cx);
         self.pane.block_selection = None;
         self.pane.marquee = Some(Marquee {
-            start: pending.start,
+            start: self.list_point(pending.start),
             end: pending.start,
         });
         false
     }
 
-    /// The mouse moved while drawing the rectangle: selects the visible
-    /// blocks whose rows it crosses (never the title), or none.
+    /// The point of the page's content now under a point of the screen: in
+    /// the last drawn row that starts above it.
+    fn list_point(&self, position: Point<Pixels>) -> ListPoint {
+        let first_shown = self.pane.block_list.logical_scroll_top().item_ix;
+        let mut found = ListPoint {
+            x: position.x,
+            item: first_shown,
+            offset_y: px(0.),
+        };
+        for item in first_shown..self.pane.block_list.item_count() {
+            let Some(row) = self.pane.block_list.bounds_for_item(item) else {
+                break;
+            };
+            if item > first_shown && row.top() >= position.y {
+                break;
+            }
+            found.item = item;
+            found.offset_y = position.y - row.top();
+        }
+        found
+    }
+
+    /// The mouse moved, or the page scrolled, while drawing the rectangle:
+    /// selects the visible blocks whose rows it crosses (never the title),
+    /// or none.
     pub(super) fn update_marquee(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let end = self.list_point(position);
         let Some(marquee) = &mut self.pane.marquee else {
             return;
         };
         marquee.end = position;
-        let top = marquee.start.y.min(position.y);
-        let bottom = marquee.start.y.max(position.y);
-        let mut crossed: Option<(usize, usize)> = None;
-        for index in 1..self.page().blocks.len() {
-            if self.pane.hidden_blocks.get(index).copied().unwrap_or(false) {
-                continue;
-            }
-            let Some(row) = self.pane.block_list.bounds_for_item(index) else {
-                continue;
+        let start = marquee.start;
+        // Rows are compared by their place in the page, not on screen: the
+        // first one may have scrolled out of view.
+        let (top, bottom) =
+            if (start.item, f32::from(start.offset_y)) <= (end.item, f32::from(end.offset_y)) {
+                (start, end)
+            } else {
+                (end, start)
             };
-            if row.top() >= bottom {
-                break;
-            }
-            if row.bottom() > top {
-                crossed = Some(crossed.map_or((index, index), |(first, _)| (first, index)));
-            }
-        }
+        let is_shown = |index: &usize| {
+            !self
+                .pane
+                .hidden_blocks
+                .get(*index)
+                .copied()
+                .unwrap_or(false)
+        };
+        let mut rows =
+            (top.item.max(1)..=bottom.item.min(self.page().blocks.len() - 1)).filter(is_shown);
+        let crossed = rows
+            .next()
+            .map(|first| (first, rows.next_back().unwrap_or(first)));
         match crossed {
             Some((first, last)) => {
                 let selection = BlockSelection {
@@ -568,19 +612,35 @@ impl Editor {
         true
     }
 
+    /// Where a point of the page's content is on screen, held to the page's
+    /// edges once it scrolled out of view.
+    fn screen_y(&self, list_point: ListPoint) -> Pixels {
+        let viewport = self.pane.block_list.viewport_bounds();
+        match self.pane.block_list.bounds_for_item(list_point.item) {
+            Some(row) => (row.top() + list_point.offset_y)
+                .max(viewport.top())
+                .min(viewport.bottom()),
+            None if list_point.item < self.pane.block_list.logical_scroll_top().item_ix => {
+                viewport.top()
+            }
+            None => viewport.bottom(),
+        }
+    }
+
     /// The selection rectangle, drawn over everything while the mouse drags
     /// it.
     pub(super) fn render_marquee(&self, cx: &gpui::App) -> Option<AnyElement> {
         let marquee = self.pane.marquee?;
-        let left = marquee.start.x.min(marquee.end.x);
-        let top = marquee.start.y.min(marquee.end.y);
+        let start = point(marquee.start.x, self.screen_y(marquee.start));
+        let left = start.x.min(marquee.end.x);
+        let top = start.y.min(marquee.end.y);
         Some(
             div()
                 .absolute()
                 .left(left)
                 .top(top)
-                .w((marquee.start.x - marquee.end.x).abs())
-                .h((marquee.start.y - marquee.end.y).abs())
+                .w((start.x - marquee.end.x).abs())
+                .h((start.y - marquee.end.y).abs())
                 .bg(theme::palette(cx).block_selection())
                 .border_1()
                 .border_color(theme::palette(cx).accent)

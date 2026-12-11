@@ -23,7 +23,16 @@ use crate::theme;
 /// The folder, inside the system's temporary folder, where opened files
 /// are written.
 fn opened_files_folder() -> PathBuf {
-    std::env::temp_dir().join("atelier-opened-files")
+    let folder = std::env::temp_dir().join("atelier-opened-files");
+    // Tests run side by side and each editor empties the folder as it starts
+    // and quits: one folder per test thread keeps them apart.
+    #[cfg(test)]
+    let folder = folder.with_file_name(format!(
+        "atelier-opened-files-test-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    folder
 }
 
 /// Empties the folder of opened files: when the app quits, and when it
@@ -244,6 +253,16 @@ mod tests {
         let app: &mut TestAppContext = cx;
         app.update(|cx| cx.shutdown());
         assert!(!opened_files_folder().exists());
+    }
+
+    #[test]
+    fn a_test_running_beside_leaves_this_ones_copies() {
+        let opened = opened_files_folder();
+        std::fs::create_dir_all(&opened).unwrap();
+        // What an editor starting or quitting in another test does.
+        std::thread::spawn(forget_opened_files).join().unwrap();
+        assert!(opened.exists());
+        forget_opened_files();
     }
 
     #[test]

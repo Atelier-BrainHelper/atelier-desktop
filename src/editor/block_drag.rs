@@ -32,15 +32,12 @@ use gpui::{Context, MouseDownEvent, Pixels, Point, Window, px};
 
 use super::Editor;
 use super::document_drop::DocumentDrop;
-use super::sidebar_drag::ROW_EDGE_SHARE;
+use super::sidebar_drag::{ROW_EDGE_SHARE, SidebarPlace};
 use crate::theme;
 
 /// How far the mouse may move, in pixels, between pressing and releasing
 /// the handle for it to still be a click (which opens the block menu).
 const CLICK_TOLERANCE: f32 = 4.;
-
-/// Distance from the top or bottom edge of the page where a drag scrolls.
-const DRAG_SCROLL_EDGE: f32 = 48.;
 
 /// The blocks being dragged, and where they would land now.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,8 +72,9 @@ pub(super) struct BlockDrag {
     /// Whether the mouse is over the sidebar with a document: the drop is
     /// then in the tree.
     over_sidebar: bool,
-    /// Where the document would land in the tree, over the sidebar.
-    tree_drop: Option<PagePlace>,
+    /// Where the documents would land in the sidebar, over it: in the
+    /// tree or among the favourites.
+    tree_drop: Option<SidebarPlace>,
 }
 
 /// Where a block drag would land, as the haptic feedback follows it: a
@@ -85,7 +83,7 @@ pub(super) struct BlockDrag {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BlockDropTarget {
     Page(BlockPlace),
-    Tree(PagePlace),
+    Sidebar(SidebarPlace),
     IntoDocument(DocumentId),
 }
 
@@ -94,11 +92,11 @@ impl BlockDropTarget {
     /// blocks would land nowhere (no line drawn).
     fn new(
         drop: Option<BlockPlace>,
-        tree_drop: Option<PagePlace>,
+        tree_drop: Option<SidebarPlace>,
         into_document: Option<DocumentId>,
     ) -> Option<Self> {
         drop.map(Self::Page)
-            .or(tree_drop.map(Self::Tree))
+            .or(tree_drop.map(Self::Sidebar))
             .or(into_document.map(Self::IntoDocument))
     }
 }
@@ -176,7 +174,7 @@ impl Editor {
             self.page_block_to_go_into(drag, position)
         };
         let (drop, tree_drop) = if to_tree {
-            (None, self.sidebar_drop_at(&drag.documents, position))
+            (None, self.sidebar_place_at(&drag.documents, position))
         } else if into_document.is_some() {
             (None, None)
         } else {
@@ -207,12 +205,18 @@ impl Editor {
             drag.over_sidebar = over_sidebar;
             drag.position = position;
         }
-        self.follow_tree_place(tree_drop, cx);
+        self.follow_tree_place(tree_drop.and_then(SidebarPlace::tree_place), cx);
         if to_tree {
             self.scroll_sidebar_near_edges(position.y);
-        } else {
-            self.scroll_near_edges(position.y, cx);
         }
+    }
+
+    /// Whether dragged blocks are over the page, having moved.
+    pub(super) fn is_dragging_blocks_over_page(&self) -> bool {
+        self.pane
+            .block_drag
+            .as_ref()
+            .is_some_and(|drag| drag.moved && !drag.over_sidebar)
     }
 
     /// The mouse button was released: moves the dragged blocks where the
@@ -226,7 +230,7 @@ impl Editor {
         if drag.over_sidebar {
             // Over the sidebar, the page blocks go to the tree, or stay.
             if let Some(place) = drag.tree_drop {
-                self.move_documents_in_tree(&drag.documents, place, cx);
+                self.drop_documents_in_sidebar(&drag.documents, place, cx);
             }
         } else if let Some(target) = drag.into_document {
             self.move_documents_in_tree(&drag.documents, PagePlace::Inside(target), cx);
@@ -366,22 +370,6 @@ impl Editor {
         Some(before)
     }
 
-    /// During a drag, near the top or bottom edge of the page: scrolls it,
-    /// faster closer to the edge.
-    pub(super) fn scroll_near_edges(&mut self, mouse_y: Pixels, cx: &mut Context<Self>) {
-        let viewport = self.pane.block_list.viewport_bounds();
-        let edge = px(DRAG_SCROLL_EDGE);
-        let distance = if mouse_y < viewport.top() + edge {
-            -(viewport.top() + edge - mouse_y)
-        } else if mouse_y > viewport.bottom() - edge {
-            mouse_y - (viewport.bottom() - edge)
-        } else {
-            return;
-        };
-        self.pane.block_list.scroll_by(distance / 2.);
-        cx.notify();
-    }
-
     /// Whether a block has a drag handle: every block of an ordinary page
     /// but the title (a database page holds only its title), unless the
     /// workspace can only be read.
@@ -425,7 +413,13 @@ impl Editor {
 
     /// Where the dragged page blocks' documents would land in the tree.
     pub(super) fn block_drag_tree_place(&self) -> Option<PagePlace> {
-        self.pane.block_drag.as_ref()?.tree_drop
+        self.pane.block_drag.as_ref()?.tree_drop?.tree_place()
+    }
+
+    /// Where the dragged page blocks' documents would land among the
+    /// favourites.
+    pub(super) fn block_drag_favourites_index(&self) -> Option<usize> {
+        self.pane.block_drag.as_ref()?.tree_drop?.favourites_index()
     }
 
     /// Over the sidebar, the dragged page blocks' documents and the

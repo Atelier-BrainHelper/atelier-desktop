@@ -1,6 +1,6 @@
 //! How a page unfolds in the sidebar's tree (ADR 0015), in two beats: the
 //! rows below are pushed down first, then the sub-pages fade into the room
-//! that opened. Folding plays the same path backward. The "Private" section
+//! that opened. Folding plays the same path backward. The "Documents" section
 //! opens and closes its pages the same way.
 //!
 //! One progress value per moving page carries both beats, so a click in the
@@ -49,12 +49,14 @@ fn ease_out(amount: f32) -> f32 {
     1. - (1. - amount.clamp(0., 1.)).powi(3)
 }
 
-/// What folds or unfolds: the pages under one page, or the whole "Private"
-/// section.
+/// What folds or unfolds: the pages under one page, or a whole section
+/// ("Documents" or "Favourites").
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum FoldTarget {
-    /// The "Private" section's pages, under its heading.
-    PrivateSection,
+    /// The "Documents" section's pages, under its heading.
+    DocumentsSection,
+    /// The "Favourites" section's favourites, under its heading.
+    FavouritesSection,
     /// The sub-pages (and view blocks) under this page.
     Page(DocumentId),
 }

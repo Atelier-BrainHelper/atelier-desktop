@@ -99,11 +99,13 @@ mod date_editor;
 mod decoded_images;
 mod document_drop;
 mod drag_label;
+mod edge_scroll;
 mod emoji_colors;
 mod equation_blocks;
 mod equation_editor;
 mod equation_render;
 mod export_screen;
+mod favourites;
 mod file_blocks;
 mod gallery;
 mod hover_trail;
@@ -653,10 +655,9 @@ pub struct Editor {
     export: Option<export_screen::ExportRun>,
     /// What the last export wrote, until the user dismisses it.
     export_report: Option<atelier_core::ExportReport>,
-    /// The report of the last import, until the user dismisses it.
+    /// What the last import did, until the user opens its report or
+    /// dismisses it.
     import_report: Option<atelier_core::ImportReport>,
-    /// Whether that report is open.
-    import_report_open: bool,
     /// The `/` menu, when open.
     slash_menu: Option<SlashMenu>,
     /// A `/` menu hidden because nothing matches what is typed: deleting
@@ -711,10 +712,23 @@ pub struct Editor {
     text_menu_popup: Option<TextMenuPopup>,
     /// Where the selected text was drawn, for the text menu.
     text_menu_place: text_menu::TextMenuPlace,
-    /// Whether the "Private" section of the sidebar shows its pages.
-    private_section_open: bool,
+    /// Whether the "Documents" section of the sidebar shows its pages.
+    documents_section_open: bool,
+    /// Whether the "Favourites" section of the sidebar shows its
+    /// favourites.
+    favourites_section_open: bool,
+    /// The rows of the "Favourites" list in the last frame, top to bottom,
+    /// for the documents dropped between them.
+    favourite_row_bounds: SidebarRowsBounds,
+    /// Where the "Favourites" list (heading and rows) was drawn in the last
+    /// frame: documents dropped there become favourites.
+    favourites_section_bounds: Rc<Cell<Option<gpui::Bounds<Pixels>>>>,
     /// How far the sidebar's list is scrolled.
     sidebar_scroll: ScrollHandle,
+    /// The page scrolling by itself under a gesture (see `edge_scroll`).
+    edge_scroll: Option<edge_scroll::EdgeScroll>,
+    /// Where the mouse button was last pressed.
+    press_position: Point<Pixels>,
     /// How far the top bar's breadcrumb is scrolled, when it is wider than
     /// its room.
     breadcrumb_scroll: ScrollHandle,
@@ -916,7 +930,6 @@ impl Editor {
             export: None,
             export_report: None,
             import_report: None,
-            import_report_open: false,
             slash_menu: None,
             set_aside_slash_menu: None,
             mention_menu: None,
@@ -939,8 +952,13 @@ impl Editor {
             workspace_name_field: None,
             text_menu_popup: None,
             text_menu_place: Rc::default(),
-            private_section_open: true,
+            documents_section_open: true,
+            favourites_section_open: true,
+            favourite_row_bounds: Rc::default(),
+            favourites_section_bounds: Rc::default(),
             sidebar_scroll: ScrollHandle::new(),
+            edge_scroll: None,
+            press_position: Point::default(),
             breadcrumb_scroll: ScrollHandle::new(),
             breadcrumb_scrolled_for: Cell::new(None),
             sidebar_folds: SidebarFolds::default(),
@@ -2648,6 +2666,14 @@ impl Editor {
     /// extends the selection (text inside the block where the drag started,
     /// whole blocks beyond it).
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.follow_pointer(event, cx);
+        if event.pressed_button == Some(MouseButton::Left) {
+            self.follow_edge_scroll(event.position, cx);
+        }
+    }
+
+    /// Hands a mouse move to the gesture going on, if any.
+    fn follow_pointer(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
         self.set_shift_held(event.modifiers.shift, cx);
         if self.sidebar_motion.pointer_moved(
             f32::from(event.position.x),
@@ -2733,23 +2759,33 @@ impl Editor {
             return;
         }
         if self.pane.is_selecting && event.pressed_button == Some(MouseButton::Left) {
-            if self.drag_across_blocks(event.position.y, cx) {
-                return;
-            }
-            let caret_block = self.pane.caret.block;
-            // Below the title, a drag that started there selects to its end.
-            let below_the_title = caret_block == 0
-                && self
-                    .block_layout(0)
-                    .is_some_and(|title| event.position.y > title.bounds().bottom());
-            let offset = if below_the_title {
-                self.page().blocks[0].text.len()
-            } else {
-                self.offset_at_position(caret_block, event.position)
-            };
-            if offset != self.pane.caret.offset {
-                self.select_to(offset, cx);
-            }
+            self.extend_text_selection(event.position, cx);
+        }
+    }
+
+    /// Extends the selection being dragged to the mouse: text inside the
+    /// block where it started, whole blocks beyond it.
+    fn extend_text_selection(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.drag_across_blocks(position.y, cx) {
+            return;
+        }
+        let caret_block = self.pane.caret.block;
+        // Scrolled out of view: its text can't be pointed at.
+        if self.block_layout(caret_block).is_none() {
+            return;
+        }
+        // Below the title, a drag that started there selects to its end.
+        let below_the_title = caret_block == 0
+            && self
+                .block_layout(0)
+                .is_some_and(|title| position.y > title.bounds().bottom());
+        let offset = if below_the_title {
+            self.page().blocks[0].text.len()
+        } else {
+            self.offset_at_position(caret_block, position)
+        };
+        if offset != self.pane.caret.offset {
+            self.select_to(offset, cx);
         }
     }
 
@@ -2757,6 +2793,7 @@ impl Editor {
     /// blocks.
     fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.pane.is_selecting = false;
+        self.stop_edge_scroll();
         self.release_cover();
         self.finish_sidebar_drag(cx);
         self.finish_row_drag(cx);
@@ -4580,6 +4617,8 @@ impl Render for Editor {
         self.frame_number += 1;
         self.refresh_icon_picker();
         self.sidebar_row_bounds.borrow_mut().clear();
+        self.favourite_row_bounds.borrow_mut().clear();
+        self.favourites_section_bounds.set(None);
         // First: the side panel's pane may leave once its motion ends.
         if self.advance_panel_motion(Instant::now(), cx) {
             window.request_animation_frame();
@@ -4945,6 +4984,10 @@ impl Render for Editor {
                     editor.turn_into(BlockKind::Toggle { open: true }, cx)
                 },
             ))
+            // Before whatever is under the mouse handles the press.
+            .capture_any_mouse_down(cx.listener(|editor, event: &MouseDownEvent, _, _| {
+                editor.press_position = event.position;
+            }))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_modifiers_changed(cx.listener(|editor, event: &ModifiersChangedEvent, _, cx| {
                 editor.set_shift_held(event.modifiers.shift, cx);
@@ -5090,7 +5133,6 @@ impl Render for Editor {
             .children(self.render_document_drag_label(cx))
             .children(self.render_row_drag_label(cx))
             .children(self.render_card_drag_label(cx))
-            .children(self.render_import_report(cx))
             .children(self.render_settings_screen(cx))
             .children(self.render_export_dialog(cx))
             .children(self.render_import_dialog(cx))

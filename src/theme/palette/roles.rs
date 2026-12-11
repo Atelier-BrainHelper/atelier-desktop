@@ -107,7 +107,7 @@ impl Palette {
         mix(self.app_background, floating, floating_amount)
     }
 
-    /// The fill of the sidebar's search field and favourite tiles: a
+    /// The fill of the sidebar's search field: a
     /// field on the sheet when pinned, a field of the Paper when floating
     /// (an opaque field would vanish into the dark Paper), and in between
     /// while it moves (`floating_amount` from 0 to 1).

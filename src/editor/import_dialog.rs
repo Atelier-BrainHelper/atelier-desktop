@@ -34,6 +34,8 @@ impl ImportSource {
         match self {
             Self::HtmlExport => "import-tab-notion",
             Self::MarkdownFolder => "import-tab-obsidian",
+            Self::WorkspaceBackup => "import-tab-appflowy",
+            Self::ObjectBundle => "import-tab-anytype",
         }
     }
 
@@ -42,6 +44,8 @@ impl ImportSource {
         match self {
             Self::HtmlExport => "Notion",
             Self::MarkdownFolder => "Obsidian",
+            Self::WorkspaceBackup => "AppFlowy",
+            Self::ObjectBundle => "Anytype",
         }
     }
 
@@ -55,6 +59,14 @@ impl ImportSource {
                 "Take your vault folder as it is, or compress it. Notes, links, files, \
                  boards and canvases are brought over."
             }
+            Self::WorkspaceBackup => {
+                "In AppFlowy, go to Settings, Manage data, then Backup, and take the .zip \
+                 you get."
+            }
+            Self::ObjectBundle => {
+                "In Anytype, export your space as Any-Block v2, with files, and take the \
+                 .zip you get."
+            }
         }
     }
 
@@ -63,6 +75,8 @@ impl ImportSource {
         match self {
             Self::HtmlExport => "Drop the exported .zip files here",
             Self::MarkdownFolder => "Drop your vault folder or its .zip here",
+            Self::WorkspaceBackup => "Drop the backup .zip here",
+            Self::ObjectBundle => "Drop the exported .zip here",
         }
     }
 }
@@ -327,7 +341,8 @@ mod tests {
         });
         std::fs::remove_dir_all(&folder).unwrap();
         editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.workspace.root_documents().len(), 2);
+            // The page that was there, the note, then the report.
+            assert_eq!(editor.workspace.root_documents().len(), 3);
         });
     }
 }
