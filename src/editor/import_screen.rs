@@ -339,7 +339,10 @@ fn count_label(count: usize, thing: &str) -> String {
 mod tests {
     use super::*;
     use crate::editor::test_support::{click, is_drawn, open_editor_on};
-    use atelier_core::{Caret, TextStyle, Workspace, document_address, linked_document};
+    use atelier_core::{
+        Block, BlockId, BlockKind, Caret, TextStyle, Workspace, block_address, document_address,
+        linked_document,
+    };
     use gpui::TestAppContext;
 
     /// A test export of the core repository, cloned next to this one.
@@ -441,6 +444,66 @@ mod tests {
             assert_eq!(editor.pane.shown_page, page);
         });
         assert_eq!(cx.opened_url(), None, "the browser is left alone");
+    }
+
+    /// A page whose second block hides in a closed toggle.
+    fn page_with_a_hidden_block(workspace: &mut Workspace) -> (DocumentId, BlockId) {
+        let page = workspace.create_page("Trip");
+        let blocks = [
+            Block::new(BlockKind::Toggle { open: false }, "Plans"),
+            Block::new(BlockKind::Paragraph, "Day 1").at_depth(1),
+        ];
+        let hidden = blocks[1].id;
+        workspace.edit_page(page, |page| page.blocks.extend(blocks));
+        (page, hidden)
+    }
+
+    #[gpui::test]
+    fn a_link_to_a_block_opens_its_toggle_and_flashes_it(cx: &mut TestAppContext) {
+        let mut workspace = Workspace::new();
+        let notes = workspace.create_page("Notes");
+        let (page, block) = page_with_a_hidden_block(&mut workspace);
+        let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        editor.update(cx, |editor, cx| {
+            editor.open_link(&block_address(page, block), cx);
+            assert_eq!(editor.pane.shown_page, page);
+            let index = editor
+                .page()
+                .blocks
+                .iter()
+                .position(|kept| kept.id == block)
+                .unwrap();
+            assert!(!editor.page().is_hidden(index), "the toggle opened");
+            assert_eq!(editor.pane.caret, Caret::new(index, 0));
+            assert_eq!(editor.flashed_block(), Some(block));
+        });
+    }
+
+    #[gpui::test]
+    fn a_link_to_a_block_opens_in_a_new_tab_with_the_modifier(cx: &mut TestAppContext) {
+        let mut workspace = Workspace::new();
+        let notes = workspace.create_page("Notes");
+        let (page, block) = page_with_a_hidden_block(&mut workspace);
+        let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        editor.update(cx, |editor, cx| {
+            editor.press_wants_new_tab = true;
+            editor.open_link(&block_address(page, block), cx);
+            assert_eq!(editor.tabs.count(), 2);
+            assert_eq!(editor.flashed_block(), Some(block));
+        });
+    }
+
+    #[gpui::test]
+    fn a_link_to_a_block_that_is_gone_opens_the_page_and_says_so(cx: &mut TestAppContext) {
+        let mut workspace = Workspace::new();
+        let notes = workspace.create_page("Notes");
+        let page = workspace.create_page("Trip");
+        let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        editor.update(cx, |editor, cx| {
+            editor.open_link(&block_address(page, BlockId::new()), cx);
+            assert_eq!(editor.pane.shown_page, page);
+            assert!(editor.notice.is_some());
+        });
     }
 
     #[gpui::test]

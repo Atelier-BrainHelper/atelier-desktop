@@ -7,14 +7,17 @@
 //! Only `http`, `https` and `mailto` addresses ever open outside
 //! (`is_openable_address` in the core): a link to a file or a script, typed
 //! or pasted from elsewhere, stays text that does nothing. `atelier://`
-//! addresses (ADR 0062) show a document of the workspace instead.
+//! addresses (ADR 0062) show a document of the workspace instead, and make
+//! the block they name flash.
 //!
 //! The field takes the keyboard like a database cell does (see
 //! `cell_editing`): typing, Enter (apply), Escape (cancel).
 
 use std::ops::Range;
 
-use atelier_core::{Caret, EditKind, is_internal_address, is_openable_address, linked_document};
+use atelier_core::{
+    Caret, EditKind, is_internal_address, is_openable_address, linked_block, linked_document,
+};
 use gpui::{AnyElement, Context, Pixels, Point, anchored, deferred, div, point, prelude::*, px};
 
 use super::Editor;
@@ -164,6 +167,10 @@ impl Editor {
             self.show_notice("This page is in the Bin");
         } else {
             self.follow_link(document, in_new_tab, cx);
+            let shown = self.history.current_document() == document;
+            if shown && let Some(block) = linked_block(url) {
+                self.go_to_block(block, cx);
+            }
         }
     }
 
