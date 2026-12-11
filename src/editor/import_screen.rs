@@ -1,6 +1,6 @@
 //! Importing from another app (ADR 0024, step 5): choosing what to import
 //! (exported `.zip` files, or a folder of notes), the progress at the bottom
-//! of the sidebar, cancelling, and the report.
+//! of the sidebar, cancelling, and the way to the report.
 //!
 //! A whole workspace is imported from the Settings panel, to the top level;
 //! a page and its sub-pages from a page's menu, under that page. The core's
@@ -8,15 +8,15 @@
 //! keeps working meanwhile; nothing reaches the tree until it ends, as one
 //! undo step. While it runs, the page receiving it and that page's
 //! ancestors can't be moved or deleted (`ImportJob::protects`).
+//!
+//! The report itself is a page the core writes (ADR 0062): once the import
+//! ends, the bottom of the sidebar offers to open it in a new tab.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use atelier_core::{DocumentId, EditKind, ExportFiles, ImportDestination, ImportJob, ImportReport};
-use gpui::{
-    AnyElement, ClipboardItem, Context, CursorStyle, FontWeight, PathPromptOptions, Task, div,
-    prelude::*, px,
-};
+use atelier_core::{DocumentId, EditKind, ExportFiles, ImportDestination, ImportJob};
+use gpui::{AnyElement, Context, CursorStyle, PathPromptOptions, Task, div, prelude::*, px};
 
 use super::trash::Confirmation;
 use super::{Editor, displayed_title};
@@ -207,29 +207,21 @@ impl Editor {
 
     // --- The report ---------------------------------------------------------------
 
-    /// "View report": opens the report of the last import.
+    /// "View report": opens the report's page in a new tab.
     fn open_import_report(&mut self, cx: &mut Context<Self>) {
-        self.import_report_open = true;
-        cx.notify();
+        if let Some(page) = self
+            .import_report
+            .take()
+            .and_then(|report| report.report_page)
+        {
+            self.open_in_new_tab(page, cx);
+        }
     }
 
-    /// "Done": closes the report and forgets it.
-    pub(super) fn close_import_report(&mut self, cx: &mut Context<Self>) {
-        self.import_report_open = false;
+    /// The "×" of a finished import: forgets it. The report's page stays.
+    fn dismiss_import_status(&mut self, cx: &mut Context<Self>) {
         self.import_report = None;
         cx.notify();
-    }
-
-    /// "Copy report": the report as text, for an email or a note.
-    fn copy_import_report(&mut self, cx: &mut Context<Self>) {
-        if let Some(report) = &self.import_report {
-            let text = report_text(report, |page| {
-                self.workspace
-                    .info(page)
-                    .map(|info| displayed_title(&info.title).to_string())
-            });
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
-        }
     }
 
     // --- Drawing ------------------------------------------------------------------
@@ -291,6 +283,17 @@ impl Editor {
             );
         }
         let report = self.import_report.as_ref()?;
+        let button = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .debug_selector(move || id.to_string())
+                .px(px(4.))
+                .rounded(px(4.))
+                .text_color(theme::palette(cx).text)
+                .cursor(CursorStyle::PointingHand)
+                .hover(|style| style.bg(theme::palette(cx).hover))
+                .child(label)
+        };
         Some(
             div()
                 .id("import-finished")
@@ -306,168 +309,21 @@ impl Editor {
                 ))
                 .child(
                     div()
-                        .id("import-view-report")
-                        .debug_selector(|| "import-view-report".to_string())
-                        .px(px(4.))
-                        .rounded(px(4.))
-                        .text_color(theme::palette(cx).text)
-                        .cursor(CursorStyle::PointingHand)
-                        .hover(|style| style.bg(theme::palette(cx).hover))
-                        .child("View report")
-                        .on_click(cx.listener(|editor, _, _, cx| editor.open_import_report(cx))),
-                )
-                .into_any_element(),
-        )
-    }
-
-    /// The report of the last import, when open: what was imported, then
-    /// every conversion, page by page (a click opens the page).
-    pub(super) fn render_import_report(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.import_report_open {
-            return None;
-        }
-        let report = self.import_report.as_ref()?;
-        let button = |id: &'static str, label: &'static str| {
-            div()
-                .id(id)
-                .debug_selector(move || id.to_string())
-                .px(px(12.))
-                .py(px(6.))
-                .rounded(px(6.))
-                .cursor(CursorStyle::PointingHand)
-                .hover(|style| style.bg(theme::palette(cx).hover))
-                .child(label)
-        };
-        let pages = report.pages.iter().enumerate().map(|(index, page_notes)| {
-            let page = page_notes.page;
-            let title = self
-                .workspace
-                .info(page)
-                .map_or(page_notes.title.as_str(), |info| info.title.as_str());
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .child(
-                    div()
-                        .id(("import-report-page", index))
-                        .debug_selector(move || format!("import-report-page-{index}"))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .cursor(CursorStyle::PointingHand)
-                        .hover(|style| style.text_color(theme::palette(cx).accent))
-                        .child(displayed_title(title).to_string())
-                        .on_click(cx.listener(move |editor, _, _, cx| {
-                            editor.import_report_open = false;
-                            editor.open_document(page, cx);
-                        })),
-                )
-                .children(page_notes.notes.iter().map(|note| {
-                    div()
-                        .pl(px(12.))
-                        .text_color(theme::palette(cx).text_muted)
-                        .child(format!("• {}", sentence(note)))
-                }))
-        });
-        Some(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(theme::palette(cx).backdrop)
-                .child(
-                    div()
-                        .id("import-report")
-                        .debug_selector(|| "import-report".to_string())
-                        .occlude()
-                        .w(px(520.))
-                        .max_h(px(560.))
-                        .p(px(20.))
                         .flex()
-                        .flex_col()
-                        .gap(px(12.))
-                        .bg(theme::palette(cx).surface)
-                        .rounded(px(10.))
-                        .shadow(vec![theme::palette(cx).overlay_shadow(1.)])
-                        .text_size(px(14.))
-                        .on_mouse_down_out(cx.listener(|editor, _, _, cx| {
-                            editor.import_report_open = false;
-                            cx.notify();
+                        .items_center()
+                        .gap(px(2.))
+                        .children(report.report_page.map(|_| {
+                            button("import-view-report", "View report").on_click(
+                                cx.listener(|editor, _, _, cx| editor.open_import_report(cx)),
+                            )
                         }))
-                        .child(
-                            div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_size(px(16.))
-                                .child("Import finished"),
-                        )
-                        .child(
-                            div()
-                                .text_color(theme::palette(cx).text_muted)
-                                .child(format!(
-                                    "{} imported. Everything that was converted or left out is listed below.",
-                                    count_label(report.created.len(), "document")
-                                )),
-                        )
-                        .children(report.notes.iter().map(|note| {
-                            div().text_color(theme::palette(cx).text_muted).child(sentence(note))
-                        }))
-                        .child(
-                            div()
-                                .id("import-report-pages")
-                                .flex_1()
-                                .min_h_0()
-                                .overflow_y_scroll()
-                                .flex()
-                                .flex_col()
-                                .gap(px(10.))
-                                .children(pages),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .justify_end()
-                                .gap(px(8.))
-                                .child(button("import-report-copy", "Copy report").on_click(
-                                    cx.listener(|editor, _, _, cx| editor.copy_import_report(cx)),
-                                ))
-                                .child(
-                                    button("import-report-done", "Done")
-                                        .bg(theme::palette(cx).cta)
-                                        .text_color(theme::palette(cx).cta_text)
-                                        .on_click(cx.listener(|editor, _, _, cx| {
-                                            editor.close_import_report(cx);
-                                        })),
-                                ),
-                        ),
+                        .child(button("import-dismiss", "×").on_click(
+                            cx.listener(|editor, _, _, cx| editor.dismiss_import_status(cx)),
+                        )),
                 )
                 .into_any_element(),
         )
     }
-}
-
-/// The report as text: a line per page, its notes below.
-fn report_text(
-    report: &ImportReport,
-    current_title: impl Fn(DocumentId) -> Option<String>,
-) -> String {
-    let mut text = format!(
-        "Import: {} imported\n",
-        count_label(report.created.len(), "document")
-    );
-    for note in &report.notes {
-        text.push_str(&format!("{}\n", sentence(note)));
-    }
-    for page in &report.pages {
-        let title = current_title(page.page).unwrap_or_else(|| page.title.clone());
-        text.push_str(&format!("\n{title}\n"));
-        for note in &page.notes {
-            text.push_str(&format!("- {}\n", sentence(note)));
-        }
-    }
-    text
 }
 
 /// "1 document", "16 documents".
@@ -479,20 +335,11 @@ fn count_label(count: usize, thing: &str) -> String {
     }
 }
 
-/// A note as a sentence: a capital first letter.
-fn sentence(note: &str) -> String {
-    let mut characters = note.chars();
-    match characters.next() {
-        Some(first) => first.to_uppercase().chain(characters).collect(),
-        None => String::new(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::editor::test_support::{click, is_drawn, open_editor_on};
-    use atelier_core::{Caret, ImportedPageNotes, Workspace};
+    use atelier_core::{Caret, TextStyle, Workspace, document_address, linked_document};
     use gpui::TestAppContext;
 
     /// A test export of the core repository, cloned next to this one.
@@ -526,14 +373,89 @@ mod tests {
         cx.run_until_parked();
         assert!(is_drawn("import-finished", cx));
         editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.workspace.root_documents().len(), 9);
+            // The page that was there, eight imported, then the report.
+            assert_eq!(editor.workspace.root_documents().len(), 10);
             assert_eq!(editor.workspace.validate(), Ok(()));
         });
+        let report_page = editor.read_with(cx, |editor, _| {
+            editor.import_report.as_ref().unwrap().report_page.unwrap()
+        });
         click("import-view-report", cx);
-        assert!(is_drawn("import-report", cx));
-        click("import-report-done", cx);
-        assert!(!is_drawn("import-report", cx));
         assert!(!is_drawn("import-finished", cx));
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.tabs.count(), 2, "the report has its own tab");
+            assert_eq!(editor.pane.shown_page, report_page);
+        });
+    }
+
+    #[gpui::test]
+    fn a_finished_import_can_be_dismissed_and_keeps_its_report(cx: &mut TestAppContext) {
+        let mut workspace = Workspace::new();
+        let notes = workspace.create_page("Notes");
+        let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        editor.update(cx, |editor, cx| {
+            editor.start_import(
+                ImportSource::HtmlExport,
+                vec![fixture("workspace.zip")],
+                ImportDestination::TopLevel,
+                cx,
+            );
+            work_to_the_end(editor, cx);
+        });
+        cx.run_until_parked();
+        let report_page = editor.read_with(cx, |editor, _| {
+            editor.import_report.as_ref().unwrap().report_page.unwrap()
+        });
+        click("import-dismiss", cx);
+        assert!(!is_drawn("import-finished", cx));
+        editor.read_with(cx, |editor, _| {
+            assert!(editor.workspace.info(report_page).is_some());
+        });
+    }
+
+    #[gpui::test]
+    fn a_page_link_of_the_report_opens_the_page(cx: &mut TestAppContext) {
+        let mut workspace = Workspace::new();
+        let notes = workspace.create_page("Notes");
+        let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        editor.update(cx, |editor, cx| {
+            editor.start_import(
+                ImportSource::HtmlExport,
+                vec![fixture("workspace.zip")],
+                ImportDestination::TopLevel,
+                cx,
+            );
+            work_to_the_end(editor, cx);
+            editor.open_import_report(cx);
+            let (url, page) = editor
+                .page()
+                .blocks
+                .iter()
+                .flat_map(|block| &block.marks)
+                .find_map(|mark| match &mark.style {
+                    TextStyle::Link { url } => Some((url.clone(), linked_document(url)?)),
+                    _ => None,
+                })
+                .expect("the report links to a page");
+            editor.open_link(&url, cx);
+            assert_eq!(editor.pane.shown_page, page);
+        });
+        assert_eq!(cx.opened_url(), None, "the browser is left alone");
+    }
+
+    #[gpui::test]
+    fn a_link_to_a_page_in_the_bin_says_so(cx: &mut TestAppContext) {
+        let mut workspace = Workspace::new();
+        let notes = workspace.create_page("Notes");
+        let gone = workspace.create_page("Gone");
+        let (editor, cx) = open_editor_on(cx, workspace, notes, Caret::new(0, 0));
+        editor.update(cx, |editor, cx| {
+            editor.move_page_to_trash(gone, cx);
+            editor.notice = None;
+            editor.open_link(&document_address(gone), cx);
+            assert_eq!(editor.pane.shown_page, notes);
+            assert!(editor.notice.is_some());
+        });
     }
 
     #[gpui::test]
@@ -573,7 +495,8 @@ mod tests {
             assert!(editor.notice.is_some());
             work_to_the_end(editor, cx);
             // The import landed under it; once over, the page is free again.
-            assert_eq!(editor.workspace.info(notes).unwrap().children.len(), 1);
+            // What was imported, then the report.
+            assert_eq!(editor.workspace.info(notes).unwrap().children.len(), 2);
             editor.move_page_to_trash(notes, cx);
             assert!(editor.workspace.is_in_trash(notes));
         });
@@ -641,8 +564,9 @@ mod tests {
         });
         std::fs::remove_dir_all(&folder).unwrap();
         editor.read_with(cx, |editor, _| {
-            // "Packing" and the folder "Trips", under the page chosen.
-            assert_eq!(editor.workspace.info(notes).unwrap().children.len(), 2);
+            // "Packing", the folder "Trips" and the report, under the page
+            // chosen.
+            assert_eq!(editor.workspace.info(notes).unwrap().children.len(), 3);
             assert_eq!(editor.workspace.validate(), Ok(()));
         });
     }
@@ -668,26 +592,9 @@ mod tests {
         });
         std::fs::remove_dir_all(&folder).unwrap();
         editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.workspace.info(notes).unwrap().children.len(), 1);
+            // "Trips" and the report.
+            assert_eq!(editor.workspace.info(notes).unwrap().children.len(), 2);
             assert_eq!(editor.workspace.validate(), Ok(()));
         });
-    }
-
-    #[test]
-    fn the_report_reads_as_text_with_a_line_per_page() {
-        let page = DocumentId::new();
-        let report = ImportReport {
-            created: vec![page, DocumentId::new()],
-            pages: vec![ImportedPageNotes {
-                page,
-                title: "Trip".into(),
-                notes: vec!["tabs became toggles".into()],
-            }],
-            notes: Vec::new(),
-        };
-        assert_eq!(
-            report_text(&report, |_| Some("Trip to Kyoto".into())),
-            "Import: 2 documents imported\n\nTrip to Kyoto\n- Tabs became toggles\n"
-        );
     }
 }
