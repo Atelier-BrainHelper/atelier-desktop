@@ -348,7 +348,10 @@ impl Editor {
                                 .child(duplicate)
                                 .child(rename)
                                 .child(move_to)
-                                .child(import_here)
+                                // A database holds rows only: nothing to import under it.
+                                .when(kind != DocumentKind::Database, |group| {
+                                    group.child(import_here)
+                                })
                         })
                         .child(export),
                 )
@@ -608,6 +611,19 @@ mod tests {
         editor.read_with(cx, |editor, _| {
             assert!(editor.has_page_menu_open_on(ideas));
         });
+    }
+
+    #[gpui::test]
+    fn a_databases_menu_offers_no_import(cx: &mut TestAppContext) {
+        let mut workspace = Workspace::new();
+        let today = workspace.create_page("Today");
+        let books = workspace.create_database("Books");
+        let (editor, cx) = open_editor_on(cx, workspace, today, Caret::new(0, 0));
+        click("sidebar-more-1", cx);
+        editor.read_with(cx, |editor, _| {
+            assert!(editor.has_page_menu_open_on(books));
+        });
+        assert!(!is_drawn("page-menu-import", cx));
     }
 
     #[gpui::test]
