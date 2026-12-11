@@ -654,10 +654,9 @@ pub struct Editor {
     export: Option<export_screen::ExportRun>,
     /// What the last export wrote, until the user dismisses it.
     export_report: Option<atelier_core::ExportReport>,
-    /// The report of the last import, until the user dismisses it.
+    /// What the last import did, until the user opens its report or
+    /// dismisses it.
     import_report: Option<atelier_core::ImportReport>,
-    /// Whether that report is open.
-    import_report_open: bool,
     /// The `/` menu, when open.
     slash_menu: Option<SlashMenu>,
     /// A `/` menu hidden because nothing matches what is typed: deleting
@@ -926,7 +925,6 @@ impl Editor {
             export: None,
             export_report: None,
             import_report: None,
-            import_report_open: false,
             slash_menu: None,
             set_aside_slash_menu: None,
             mention_menu: None,
@@ -5105,7 +5103,6 @@ impl Render for Editor {
             .children(self.render_document_drag_label(cx))
             .children(self.render_row_drag_label(cx))
             .children(self.render_card_drag_label(cx))
-            .children(self.render_import_report(cx))
             .children(self.render_settings_screen(cx))
             .children(self.render_export_dialog(cx))
             .children(self.render_import_dialog(cx))

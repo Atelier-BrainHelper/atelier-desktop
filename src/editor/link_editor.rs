@@ -4,16 +4,20 @@
 //! Pasting an address over selected text makes it a link at once, and
 //! Cmd+click (Ctrl+click) on a link opens it in the browser.
 //!
-//! Only `http`, `https` and `mailto` addresses ever open
+//! Only `http`, `https` and `mailto` addresses ever open outside
 //! (`is_openable_address` in the core): a link to a file or a script, typed
-//! or pasted from elsewhere, stays text that does nothing.
+//! or pasted from elsewhere, stays text that does nothing. `atelier://`
+//! addresses (ADR 0062) show a document of the workspace instead, and make
+//! the block they name flash.
 //!
 //! The field takes the keyboard like a database cell does (see
 //! `cell_editing`): typing, Enter (apply), Escape (cancel).
 
 use std::ops::Range;
 
-use atelier_core::{Caret, EditKind, is_openable_address};
+use atelier_core::{
+    Caret, EditKind, is_internal_address, is_openable_address, linked_block, linked_document,
+};
 use gpui::{AnyElement, Context, Pixels, Point, anchored, deferred, div, point, prelude::*, px};
 
 use super::Editor;
@@ -139,11 +143,34 @@ impl Editor {
         true
     }
 
-    /// Opens `url` if it is an address the app may open (a link to a file
-    /// or a script does nothing).
+    /// Opens `url`: an address inside Atelier shows its document (in a new
+    /// tab with Cmd, Ctrl elsewhere); a web or mail address opens outside;
+    /// any other (a file, a script) does nothing.
     pub(super) fn open_link(&mut self, url: &str, cx: &mut Context<Self>) {
-        if is_openable_address(url) {
+        if is_internal_address(url) {
+            self.open_internal_link(url, cx);
+        } else if is_openable_address(url) {
             cx.open_url(url);
+        }
+    }
+
+    /// Shows the document an `atelier://` address leads to, or says why it
+    /// can't.
+    fn open_internal_link(&mut self, url: &str, cx: &mut Context<Self>) {
+        let in_new_tab = std::mem::take(&mut self.press_wants_new_tab);
+        let Some(document) = linked_document(url) else {
+            return;
+        };
+        if self.workspace.info(document).is_none() {
+            self.show_notice("This page has been deleted");
+        } else if self.workspace.is_in_trash(document) {
+            self.show_notice("This page is in the Bin");
+        } else {
+            self.follow_link(document, in_new_tab, cx);
+            let shown = self.history.current_document() == document;
+            if shown && let Some(block) = linked_block(url) {
+                self.go_to_block(block, cx);
+            }
         }
     }
 
